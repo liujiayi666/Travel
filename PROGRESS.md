@@ -53,6 +53,7 @@
 | 25 | 2026-11-18 | 完成 A10.1 验收：受控多步 Agent loop、allowlist 与 max_steps 终止顺序、稳定超限映射和取消/lease 边界；commit `038d9a9` |
 | 26 | 2026-11-19 | 完成 A10.2 验收：Provider usage 归一化、累计 token 预算、成本估算、超限前置终止与稳定错误映射；commit `a3ddfd4` |
 | 27 | 2026-11-25 | 完成 A10.3 验收：AgentRun/ToolCall 持久化、全终态生命周期、失败 runId 和 owner-scoped trace 查询；commits `9c9f88e`、`e8715a6` |
+| 28 | 2026-11-27 | 完成 A10.4.1/A10.4.2a/A10.4.2b1 验收：MCP stdio Server、Client/Adapter 边界、完整目录与 allowlist、Manager 生命周期和失败回滚；commit `1676e64` |
 
 ## 易错本
 
@@ -141,6 +142,13 @@
 - “地点找不到/无预报”是预期领域结果，应转 `ToolResult(status="error")` 并由第二次 LLM 安全降级；工具/Provider 故障才走 502/504 且不落库
 - HTTPX 的 timeout 是 connect/read/write/pool 等单操作限制，不是整次 GET wall clock；attempt 预算必须有独立 `asyncio.timeout`
 - 测试应复用 production 类型、角色 union 和 ToolDefinition；只有对外错误码、HTTP 状态和预期文本可作为契约字面量保留
+- MCP SDK 2.x 已把 `FastMCP` 改为 `mcp.server.mcpserver.MCPServer`；`mcp` 只够实现 Client/Server，`mcp[cli]` 只用于 Inspector 等开发 CLI
+- `@asynccontextmanager` 的函数应标注 `AsyncGenerator[T]`；`AsyncIterator[T]` 丢失生成器在退出时恢复、取消和关闭资源的语义
+- MCP `tools/list` 是分页协议；必须读取全部页并检查页数/工具总数，任何目录不完整状态都整体失败，不能把截断或部分列表注册给模型
+- MCP 原始工具名与应用公开名必须分离：`remote_name` 只用于 Server 调用，`public_name` 才进入 ToolDefinition、Registry、模型 ToolCall 和 Trace
+- Pydantic 与 jsonschema 有两个不同的 `ValidationError`；参数校验必须捕获 `jsonschema.exceptions.ValidationError`，工具定义/字段校验才使用 Pydantic
+- MCP Server 的业务 `is_error=True` 是可交给模型恢复的工具结果；参数本地 Schema 错误应在调用前终止；未知调用失败与明确连接失败也必须分开
+- MCP Manager 必须在完整发现、allowlist 和公开名冲突检查都成功后才提交工具列表；任一 Server 失败通过 `AsyncExitStack` 关闭此前连接，不能部分注册
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -525,13 +533,72 @@
 - 学到：查询 API 用 Run + Conversation owner 双条件过滤，缺失和越权同返 404；响应只暴露白名单元数据，不包含 Prompt、Message 或工具正文。
 - 面试向：我用 PostgreSQL 保存 AgentRun 状态和 ToolCall span 摘要，把成功 exchange 原子化、失败终态独立持久化，并让成功/失败都用服务端 runId 关联可观测数据；查询接口再通过 owner-scoped 404 和字段白名单提供安全可追溯的 Agent 排障能力。
 
-#### A10.4 固定 Agent Eval 回归集
+#### A10.4 MCP 最小闭环 — 进行中
+
+- 训练能力：区分 LLM Function Calling 与 MCP 的 Host/Client/Server 边界；把外部 MCP SDK 类型、异常和生命周期限制在工具层，不泄漏到 Orchestrator 或 LLM Provider。
+- 数据流：模型产生应用 `ToolCall` → Registry allowlist → `McpToolAdapter` → `McpClient` → stdio MCP Server → 归一化 `ToolResult`。
+- Server 边界：本地 `backend/mcp_servers/travel_places/server.py` 使用真实 MCP SDK 和 stdio JSON-RPC，业务数据为确定性 fixture；它不是 FastAPI 进程内代码。
+- 客户端边界：`app/agent/tools/mcp/client.py`、`adapter.py`、`manager.py` 分别负责 SDK 隔离、单工具转换与连接/目录生命周期。
+- 明确不做：MCP resources、prompts、sampling、elicitation、OAuth 和动态 Server 选择。
+
+##### A10.4.1 本地 stdio 协议闭环 — ✓ 2026-11-27（commit `1676e64`）
+
+- 可运行 happy path：SDK Client 启动本地 Server，发现 `search_places`，返回结构化博物馆数据。
+- 可运行 failure path：缺少必填参数时返回 `isError=True`，不产生结构化结果。
+- 可复查证据：`backend/tests/agent/test_mcp_stdio_contract.py`；真实子进程 stdio 契约测试通过。
+- 关键代码：`backend/mcp_servers/travel_places/server.py`。
+- 学到：MCP Server 是独立 stdio JSON-RPC 进程；工具发现与调用必须通过真实协议测试，不能把直接函数调用当成 MCP 证据。
+- 学到：`mcp` SDK 足够实现 Client/Server；`mcp[cli]` 只是开发依赖，不应进入生产运行依赖。
+
+##### A10.4.2a Client 与 Adapter 契约 — ✓ 2026-11-27（commit `1676e64`）
+
+- `SdkMcpClient` 完整遍历分页目录，限制页数与工具总数；目录不完整时整体失败，绝不返回部分列表。
+- 工具名与参数在 Host 侧校验；公开名与 MCP 原始名分离。
+- Adapter 区分参数错误、MCP 业务错误、调用失败和连接失败，生成来源与观测时间。
+- 可复查证据：`backend/tests/agent/test_mcp_client.py`、`backend/tests/agent/test_mcp_adapter.py`。
+- 学到：MCP 目录没有完整读取时必须 fail closed；`max_tool_pages` 防无限分页，`max_tools` 防目录膨胀，allowlist 在完整目录确认后再应用。
+- 学到：非法参数在 Host Schema 层直接拒绝，不产生 MCP 请求；Server 明确返回 `is_error=True` 时才作为可恢复 ToolResult 交给模型。
+- 学到：未知 MCP 调用错误与明确连接断开分别映射为 `mcp_call_failed` 和 `mcp_connection_failed`，不能用断连倒推参数错误。
+
+##### A10.4.2b1 Manager 与资源生命周期 — ✓ 2026-11-27（commit `1676e64`）
+
+- Manager 在应用级生命周期内建立连接，完整发现工具，按 allowlist 过滤并生成 Adapter。
+- 目录缺失、重复工具名、公开名称冲突和连接失败均 fail closed；失败时关闭此前已建立的连接，不注册部分工具。
+- `AsyncExitStack` 负责逆序关闭；`aclose()` 幂等。
+- 可复查证据：`backend/tests/agent/test_mcp_manager.py`，包含真实本地 stdio Server 发现测试。
+- 当前验证：MCP 专项 24 passed；完整 backend 213 passed；Ruff check/format 通过。
+- 学到：Manager 是应用级资源协调器，不是每请求工厂；成功时只提交完整 Tool 集合，失败时通过同一 ExitStack 回滚所有已进入连接。
+- 学到：第二个 Server 启动失败时，第一个连接不会泄漏；启动成功后才保存 `tools` 与 `exit_stack`，形成原子启动边界。
+
+##### A10.4.2b2 FastAPI 接线 — 下一步
+
+- 将 Manager 加入 `ToolRuntime`，在 FastAPI lifespan 中 `start()`/`aclose()`。
+- 把 Manager 返回的完整工具列表与现有天气工具一起注册进 `ToolRegistry`。
+- 验证启动失败关闭 HTTP/MCP 资源、应用关闭清理连接，以及非流式 Conversation API 能实际调用 MCP 工具。
+
+#### A10.5 多工具与多 ToolCall — 后续
+
+- 扩展 Provider 契约以支持有序多 ToolCall。
+- 先做 allowlist、数量、call ID 和参数预检，再执行；只并行安全的只读工具，写工具默认串行。
+- 技术失败取消同批未完成调用；可恢复领域错误作为 ToolResult 交给模型。
+
+#### A10.6 远程 MCP — 后续
+
+- 接入 Streamable HTTP、认证头、结果大小、重连和关闭边界。
+- 不对结果未知的写工具自动重放。
+
+#### A10.7 工具事件 SSE — 后续
+
+- 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
+- 前端只消费应用事件，不解析 MCP 或供应商原始事件。
+
+#### A10.8 固定 Agent Eval 回归集 — 延后
 
 - 训练能力：用可重复场景证明可靠性和安全边界，不以一次真实模型演示或整段措辞相同作为通过标准。
-- 场景：直接回答、正常单/多工具、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection 和“无数据不得伪造事实”。
+- 场景：直接回答、正常单/多工具、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连和“无数据不得伪造事实”。
 - 数据契约：每个场景包含输入、预算、预期终态、预期工具轨迹、禁止出现的越权/无依据事实和必要的人工标注；断言结构化行为，不比较完整自然语言回答。
 - 可运行命令：`cd backend && uv run pytest tests/evals` 使用 fake Provider、fake tool 和可控 clock，不访问网络、不需要 API Key；少量真实 Provider smoke 单独手动运行。
-- 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps` 或 groundedness 行为时至少一个 eval 能稳定失败。
+- 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps`、目录完整性或 groundedness 行为时至少一个 eval 能稳定失败。
 - 明确不做：模型裁判替代确定性断言、通用安全 benchmark 和需要付费网络的 CI 必跑用例。
 
 ### A11 RAG 知识检索工具 — 后续
@@ -568,7 +635,7 @@
 
 ## 下一步
 
-下一步进入 A10.4：建立固定 Agent Eval 回归集，用 fake Provider、fake Tool 和确定性断言覆盖正常、工具失败、非法参数、批量/并行工具已知限制、上限、Provider 失败、取消、注入和 groundedness。
+下一步进入 A10.4.2b2：把 `McpToolManager` 接入 `ToolRuntime` 和 FastAPI lifespan，将 MCP Adapter 与天气工具一起注册进 Registry，并完成一次真实 Conversation API 工具调用。A10.4.1、A10.4.2a、A10.4.2b1 当前只是技术验证通过，尚未提交和正式验收，不能标为完成。
 
 后续顺序：
 
@@ -584,7 +651,7 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace 与 Eval — 进行中（A10.1—A10.3 ✓）
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.3 ✓；A10.4 技术验证中）
 14. A7.4.1：Runtime 一致性收尾 — 暂缓
 15. A11：RAG 知识检索工具
 16. A12：Conversation 历史治理与高级压缩

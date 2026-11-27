@@ -331,6 +331,17 @@
       </ul>
       <blockquote>把运行状态与工具摘要持久化为 Conversation 下的事实，用服务端 runId 串联成功和失败路径；以事务一致性保证 Message/Run 不分裂，以 owner-scoped 白名单查询提供安全可追溯的 Agent 排障能力。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">1676e64</span><time>2026-11-27</time><h2>A10.4 MCP 工具客户端与生命周期</h2></header>
+      <ul>
+        <li>用独立 stdio MCP Server、<code>SdkMcpClient</code>、<code>McpToolAdapter</code> 和 <code>McpToolManager</code> 实现真实 JSON-RPC 工具发现与调用；SDK 类型不进入 Orchestrator 或 Provider</li>
+        <li>MCP 目录必须完整分页读取；超过页数或工具总数即 fail closed，随后才按 allowlist 生成应用公开名，避免部分目录污染 Registry</li>
+        <li>参数由 Host 的 JSON Schema 在调用前校验；Server 业务错误转为可恢复 ToolResult，超时、未知调用和明确连接断开使用不同技术错误边界</li>
+        <li>Manager 在应用级生命周期建立连接，通过 <code>AsyncExitStack</code> 原子启动和关闭；后续 Server 失败会清理此前连接，<code>aclose()</code> 幂等</li>
+        <li>证据：<code>test_mcp_client.py</code>、<code>test_mcp_adapter.py</code>、<code>test_mcp_manager.py</code>、<code>test_mcp_stdio_contract.py</code>；MCP 专项 24 passed，完整 backend 213 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>用真实 MCP 协议承载可控 fixture 工具，在应用边界完整发现并验证目录，把外部 SDK、外部 Schema 和连接生命周期封装在 Adapter/Manager 内；任何不完整目录或无完整启动证据的连接都整体失败，而不是向模型暴露部分能力。</blockquote>
+    </article>
   </div>
 </div>
 </body>
