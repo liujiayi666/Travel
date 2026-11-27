@@ -14,10 +14,13 @@ dependencies = [
     "email-validator>=2.3.0",
     "openai>=3.42.1",
     "httpx>=0.28",
+    "mcp>=2.3.0",
+    "jsonschema>=4.26",
 ]
 
 [dependency-groups]
 dev = [
+    "mcp[cli]>=2.3.0",
     "pytest>=8",
     "ruff>=0.8",
 ]

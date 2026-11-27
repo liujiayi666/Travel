@@ -36,3 +36,23 @@ class ToolTimeoutError(ToolError):
 
 class ToolExecutionError(ToolError):
     code = "tool_execution_error"
+
+
+class McpConnectionError(ToolExecutionError):
+    code = "mcp_connection_failed"
+
+
+class McpInvalidToolDefinitionError(ToolExecutionError):
+    code = "mcp_invalid_tool_definition"
+
+
+class McpInvalidResultError(ToolExecutionError):
+    code = "mcp_invalid_result"
+
+
+class McpToolCatalogLimitError(ToolExecutionError):
+    code = "mcp_tool_catalog_limit"
+
+
+class McpCallError(ToolExecutionError):
+    code = "mcp_call_failed"
