@@ -80,8 +80,17 @@ class FakeAsyncStream:
         self.closed = True
 
 
-def make_provider(client: AsyncOpenAI) -> OpenAICompatibleProvider:
-    return OpenAICompatibleProvider(client, "test-model", MAX_TOKENS)
+def make_provider(
+    client: AsyncOpenAI,
+    *,
+    reconcile_output_tokens_with_total: bool = False,
+) -> OpenAICompatibleProvider:
+    return OpenAICompatibleProvider(
+        client,
+        "test-model",
+        MAX_TOKENS,
+        reconcile_output_tokens_with_total=reconcile_output_tokens_with_total,
+    )
 
 
 def make_message(
@@ -118,6 +127,21 @@ async def test_provider_returns_assistant_message_and_maps_messages_to_sdk() -> 
             "content": "杭州周末去哪玩？",
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_provider_reconciles_reported_total_tokens_into_output_usage() -> None:
+    client, _ = make_client(
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="回答"))],
+            usage=SimpleNamespace(prompt_tokens=12, completion_tokens=4, total_tokens=20),
+        )
+    )
+    provider = make_provider(client, reconcile_output_tokens_with_total=True)
+
+    response = await provider.complete(LlmRequest(messages=[make_message("杭州周末去哪玩？")]))
+
+    assert response.usage == LlmUsage(input_tokens=12, output_tokens=8)
 
 
 @pytest.mark.anyio

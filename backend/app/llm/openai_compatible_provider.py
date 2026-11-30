@@ -23,10 +23,18 @@ from app.llm.errors import LlmInvalidRequestError, LlmProviderError, LlmTimeoutE
 
 
 class OpenAICompatibleProvider:
-    def __init__(self, client: AsyncOpenAI, model: str, max_tokens: int) -> None:
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        model: str,
+        max_tokens: int,
+        *,
+        reconcile_output_tokens_with_total: bool = False,
+    ) -> None:
         self._client = client
         self.model = model
         self.max_tokens = max_tokens
+        self._reconcile_output_tokens_with_total = reconcile_output_tokens_with_total
 
     async def complete(self, request: LlmRequest) -> LlmResponse:
         if not request.messages:
@@ -52,7 +60,10 @@ class OpenAICompatibleProvider:
         content = completion.choices[0].message.content
         upstream_message = completion.choices[0].message
         tool_calls = getattr(upstream_message, "tool_calls", None) or []
-        usage = to_llm_usage(completion.usage)
+        usage = to_llm_usage(
+            completion.usage,
+            reconcile_output_tokens_with_total=self._reconcile_output_tokens_with_total,
+        )
         if len(tool_calls) > 1:
             # TODO: implement on A10
             raise LlmProviderError("Language model returned more than one tool call")
@@ -70,6 +81,7 @@ class OpenAICompatibleProvider:
                     id=upstream_call.id,
                     name=upstream_call.function.name,
                     arguments=parsed_arguments,
+                    provider_metadata=to_provider_metadata(upstream_call),
                 )
             except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
                 raise LlmProviderError("Language model returned an invalid tool call") from exc
@@ -121,21 +133,22 @@ class OpenAICompatibleProvider:
 def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:
     if isinstance(message, LlmToolCallMessage):
         call = message.tool_call
+        tool_call: dict[str, Any] = {
+            "id": call.id,
+            "type": "function",
+            "function": {
+                "name": call.name,
+                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+            },
+        }
+        if call.provider_metadata is not None:
+            tool_call["extra_content"] = call.provider_metadata
         return cast(
             ChatCompletionMessageParam,
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {
-                            "name": call.name,
-                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
-                        },
-                    }
-                ],
+                "tool_calls": [tool_call],
             },
         )
 
@@ -180,14 +193,39 @@ def to_sdk_tool(tool: ToolDefinition) -> ChatCompletionToolParam:
     )
 
 
-def to_llm_usage(upstream_usage: CompletionUsage | None) -> LlmUsage:
+def to_provider_metadata(upstream_call: Any) -> dict[str, Any] | None:
+    extra_content = getattr(upstream_call, "extra_content", None)
+    if extra_content is None:
+        model_extra = getattr(upstream_call, "model_extra", None)
+        if isinstance(model_extra, dict):
+            extra_content = model_extra.get("extra_content")
+    if extra_content is None:
+        return None
+    if not isinstance(extra_content, dict):
+        raise TypeError("Provider tool metadata must be a JSON object")
+    return extra_content
+
+
+def to_llm_usage(
+    upstream_usage: CompletionUsage | None,
+    *,
+    reconcile_output_tokens_with_total: bool = False,
+) -> LlmUsage:
     if upstream_usage is None:
         raise LlmProviderError("Language model returned no usage")
 
     try:
+        output_tokens = upstream_usage.completion_tokens
+        if reconcile_output_tokens_with_total:
+            total_tokens = getattr(upstream_usage, "total_tokens", None)
+            if total_tokens is not None:
+                output_tokens = max(
+                    output_tokens,
+                    total_tokens - upstream_usage.prompt_tokens,
+                )
         return LlmUsage(
             input_tokens=upstream_usage.prompt_tokens,
-            output_tokens=upstream_usage.completion_tokens,
+            output_tokens=output_tokens,
         )
     except (AttributeError, TypeError, ValidationError):
         raise LlmProviderError("Language model returned invalid usage")
