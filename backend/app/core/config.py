@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     tool_request_timeout: float = Field(default=3.0, gt=0)
     tool_max_attempts: int = Field(default=3, ge=1, le=5)
     tool_retry_base_delay: float = Field(default=0.2, gt=0, le=5)
+
+    mcp_timeout: float = Field(default=10.0, gt=0)
+    mcp_max_tool_pages: int = Field(default=10, ge=1, le=50)
+    mcp_max_tools: int = Field(default=10, ge=1, le=100)
+
     agent_run_timeout: float = Field(default=60.0, gt=0)
     agent_max_steps: int = Field(default=5, ge=1, le=10)
 
@@ -70,6 +75,8 @@ class Settings(BaseSettings):
     def validate_timeout_layers(self) -> Self:
         if self.tool_timeout <= self.tool_request_timeout:
             raise ValueError("tool_timeout must be greater than tool_request_timeout")
+        if self.mcp_timeout > self.tool_timeout:
+            raise ValueError("mcp_timeout must not exceed tool_timeout")
 
         retry_wait_seconds = self.tool_retry_base_delay * (2 ** (self.tool_max_attempts - 1) - 1)
         single_phase_budget = (

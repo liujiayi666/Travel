@@ -13,21 +13,22 @@ from app.llm.dependencies import create_llm_runtime
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    llm_runtime = create_llm_runtime()
-    tool_runtime = create_tool_runtime()
-    app.state.llm_runtime = llm_runtime
-    app.state.tool_runtime = tool_runtime
-
-    if llm_runtime is not None:
-        app.state.llm_provider = llm_runtime.provider
-        app.state.llm_client = llm_runtime.client
-
     async with AsyncExitStack() as stack:
-        stack.push_async_callback(tool_runtime.client.aclose)
+        llm_runtime = create_llm_runtime()
 
         if llm_runtime is not None:
             stack.push_async_callback(llm_runtime.client.close)
-            app.state.llm_runtime = llm_runtime
+
+        tool_runtime = await create_tool_runtime()
+        stack.push_async_callback(tool_runtime.client.aclose)
+        stack.push_async_callback(tool_runtime.mcp_manager.aclose)
+
+        app.state.llm_runtime = llm_runtime
+        app.state.tool_runtime = tool_runtime
+
+        if llm_runtime is not None:
+            app.state.llm_provider = llm_runtime.provider
+            app.state.llm_client = llm_runtime.client
 
         yield
 
