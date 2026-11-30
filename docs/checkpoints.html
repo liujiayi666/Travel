@@ -388,6 +388,18 @@
       </ul>
       <blockquote>把“验证整批”与“执行整批”严格分阶段，先排除非法参数和未授权工具，再以确定性顺序执行；串行不是性能终态，而是引入并发前先固定副作用、Trace、失败和消息配对语义的安全基线。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">be0a02a</span><time>2026-11-30</time><h2>A10.5.3 只读工具安全并行</h2></header>
+      <ul>
+        <li>Tool 增加显式 <code>parallel_safe</code>；原生只读天气工具声明安全，MCP 工具默认串行并由 Host 白名单单独开启，不信任外部 annotation</li>
+        <li>只有整批工具都安全时并行；混合批次整批退化串行，因为没有依赖图时无法证明只读和写工具的并发顺序不会改变结果</li>
+        <li>并行使用 TaskGroup，技术失败取消兄弟任务；已完成结果、失败异常和 cancelled 尝试分别归并，Trace 仍按 ToolCall 顺序稳定记录</li>
+        <li>ToolResult 消息按调用顺序回填，而不是按任务实际完成顺序；Run deadline 会取消全部未完成并行工具</li>
+        <li>技术失败最终让 Run failed、无半轮 Message 并释放 lease；已完成的只读结果与 Trace 保留用于诊断</li>
+        <li>证据：真实重叠、混合安全退化串行、兄弟失败取消、deadline 全取消、MCP 安全白名单和完整 backend 256 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把并发权保留在 Host：默认串行，显式声明只读安全后才允许并行；并行失败时取消兄弟任务但保序归并结果与 Trace，从而同时获得确定的消息契约和明确的副作用边界。</blockquote>
+    </article>
   </div>
 </div>
 </body>

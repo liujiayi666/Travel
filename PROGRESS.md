@@ -58,6 +58,7 @@
 | 30 | 2026-11-30 | 完成 A10.4.2b2b 验收：Conversation API 经 fake Provider 和真实 McpToolAdapter 完成 MCP ToolCall、ToolResult 回填、二次 completion、Trace 与原子持久化；commit `1211850` |
 | 31 | 2026-11-30 | 完成 A10.5.0/A10.5.1 验收：可信 AgentRuntimeContext、服务端当前日期注入、Provider 多 ToolCall 归一化与单调用兼容链路；commits `bf6f15f`、`1f9973b` |
 | 32 | 2026-11-30 | 完成 A10.5.2 验收：多 ToolCall 全量预检、每步调用上限、call ID 唯一性、稳定串行执行、Trace 顺序与失败无半轮持久化；commits `fce5ead`、`d987c3b` |
+| 33 | 2026-11-30 | 完成 A10.5.3 验收：显式并行安全策略、MCP 默认串行安全白名单、只读批次并行、兄弟任务取消、deadline 清理和稳定结果顺序；commit `be0a02a` |
 
 ## 易错本
 
@@ -163,6 +164,9 @@
 - `for tool in tools: await tool.execute(...)` 是串行执行；并发需要 TaskGroup/gather 和明确的只读安全策略，写工具不能默认并行
 - 多 ToolCall 的执行必须拆成“全部 validate”与“随后 execute”两个阶段；逐项 validate 后立即 execute 会在后续参数非法时留下前面工具的部分副作用
 - 多工具串行执行的 Trace 按调用顺序记录；第一个成功、第二个技术失败时保留两条 ToolCall 摘要，但 Run failed、无半轮 Message，已产生的外部副作用不能自动回滚
+- `parallel_safe` 是 Host 执行策略，不是工具名猜测或 MCP 的 `readOnlyHint`；默认必须串行，只有明确配置的只读、无共享状态、可取消工具才可并行
+- 一个混合批次只要包含 `parallel_safe=False` 就整批串行；没有工具依赖图时，不能证明只读工具与写工具的相对顺序不会影响结果
+- 并行任务技术失败时，已完成结果、失败异常和未完成取消分别处理；Trace 仍按模型 ToolCall 顺序记录，不能按任务完成顺序
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
@@ -640,17 +644,23 @@
 - 学到：串行的价值首先是确定执行、Trace、失败和取消语义；并发必须等 A10.5.3 明确只读安全策略后再引入。
 - 学到：预检只能阻止尚未执行的非法批次，不能回滚已经执行成功的外部工具副作用；写工具仍需确认和串行策略。
 
-#### A10.5.3 只读工具安全并行 — 下一步
+#### A10.5.3 只读工具安全并行 — ✓ 2026-11-30（commit `be0a02a`）
 
 - 为 Tool 增加显式的并发安全声明；不能根据“看起来是只读”自动猜测。
 - 全部调用预检成功后，只并行 Host 标记为安全的工具；写工具保持串行。
 - 技术失败时取消同批未完成调用，稳定归并 Trace，并保证结果消息顺序与 ToolCall 一致。
 - 覆盖兄弟任务取消、部分成功、结果乱序返回但消息顺序稳定和 deadline 边界。
+- MCP 工具默认不安全；`parallel_safe_tools` 必须显式配置且属于 allowlist，不能信任 Server annotation。
+- 可复查测试：`test_parallel_safe_batch_overlaps_and_preserves_result_order`、`test_mixed_safety_batch_falls_back_to_serial_execution`、`test_parallel_technical_failure_cancels_sibling_and_orders_trace`、`test_agent_deadline_cancels_all_parallel_tools`、`test_build_server_tools_rejects_parallel_safe_tool_outside_allowlist`。
+- 当前验证：完整 backend 256 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：并行安全的判断依据是只读、无共享可变状态、无兄弟顺序依赖、可取消和资源边界明确，不是“GET 请求”或 MCP 自报只读。
+- 学到：`caller_cancelled=True` 只表示外部取消或 deadline；普通兄弟任务取消不会写入 failures，而是在 Trace 中记录 `cancelled`。
 
-#### A10.6 远程 MCP — 后续
+#### A10.6 远程 MCP — 下一步
 
 - 接入 Streamable HTTP、认证头、结果大小、重连和关闭边界。
 - 不对结果未知的写工具自动重放。
+- 验证远程工具默认串行，只有配置显式声明的只读工具可进入并行批次。
 
 #### A10.7 工具事件 SSE — 后续
 
@@ -700,7 +710,7 @@
 
 ## 下一步
 
-下一步进入 A10.5.3：在 A10.5.2 的全量预检和稳定消息顺序之上，引入显式只读并发安全策略、兄弟任务取消与并行 Trace 证据。
+下一步进入 A10.6：在现有 MCP stdio Adapter 之后接入 Streamable HTTP，补充认证、超时、响应大小、连接恢复和远程工具默认串行策略。
 
 后续顺序：
 
