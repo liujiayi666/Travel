@@ -109,7 +109,8 @@ async def run_agent(
                 if step == max_steps:
                     raise AgentMaxStepsReachedError(max_steps)
 
-                for call, tool in zip(tool_calls, tools, strict=True):  # 最短的为准 对应位置
+                prepared_calls = list(zip(tool_calls, tools, strict=True))
+                for call, tool in prepared_calls:
                     validation_started_at = datetime.now(UTC)
                     validation_started_monotonic = time.perf_counter()
 
@@ -148,7 +149,7 @@ async def run_agent(
 
                 tool_results: list[ToolResult] = []
 
-                for call, tool in zip(tool_calls, tools, strict=True):
+                for call, tool in prepared_calls:
                     started_at = datetime.now(UTC)
                     started_monotonic = time.perf_counter()
 
