@@ -331,6 +331,87 @@
       </ul>
       <blockquote>把运行状态与工具摘要持久化为 Conversation 下的事实，用服务端 runId 串联成功和失败路径；以事务一致性保证 Message/Run 不分裂，以 owner-scoped 白名单查询提供安全可追溯的 Agent 排障能力。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">1676e64</span><time>2026-11-27</time><h2>A10.4 MCP 工具客户端与生命周期</h2></header>
+      <ul>
+        <li>用独立 stdio MCP Server、<code>SdkMcpClient</code>、<code>McpToolAdapter</code> 和 <code>McpToolManager</code> 实现真实 JSON-RPC 工具发现与调用；SDK 类型不进入 Orchestrator 或 Provider</li>
+        <li>MCP 目录必须完整分页读取；超过页数或工具总数即 fail closed，随后才按 allowlist 生成应用公开名，避免部分目录污染 Registry</li>
+        <li>参数由 Host 的 JSON Schema 在调用前校验；Server 业务错误转为可恢复 ToolResult，超时、未知调用和明确连接断开使用不同技术错误边界</li>
+        <li>Manager 在应用级生命周期建立连接，通过 <code>AsyncExitStack</code> 原子启动和关闭；后续 Server 失败会清理此前连接，<code>aclose()</code> 幂等</li>
+        <li>证据：<code>test_mcp_client.py</code>、<code>test_mcp_adapter.py</code>、<code>test_mcp_manager.py</code>、<code>test_mcp_stdio_contract.py</code>；MCP 专项 24 passed，完整 backend 213 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>用真实 MCP 协议承载可控 fixture 工具，在应用边界完整发现并验证目录，把外部 SDK、外部 Schema 和连接生命周期封装在 Adapter/Manager 内；任何不完整目录或无完整启动证据的连接都整体失败，而不是向模型暴露部分能力。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">56c8e33</span><time>2026-11-30</time><h2>A10.4.2b2a ToolRuntime 与 lifespan 接线</h2></header>
+      <ul>
+        <li>把 McpToolManager 纳入 ToolRuntime，天气工具和 MCP Adapter 在应用启动时合并到同一个 ToolRegistry；请求路径继续只读取已完成的 runtime</li>
+        <li>McpServerConfig 指向独立 stdio Server 文件，MCP timeout 与目录页数/总数来自后端配置并受外层 Tool 预算约束</li>
+        <li>lifespan 在等待 ToolRuntime 启动前先进入 AsyncExitStack 并登记 LLM client close；MCP 启动失败时 LLM client 不会泄漏</li>
+        <li>ToolRuntime 构造失败由工厂回滚 HTTP/MCP 资源；成功后才把长期资源交给 lifespan，按 MCP Manager → HTTP client → LLM client 的 LIFO 顺序关闭</li>
+        <li>证据：<code>test_llm_lifespan.py</code> 与 <code>test_tool_dependencies.py</code>；目标 7 passed，完整 backend 219 passed，Ruff check/format 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>用构造期事务回滚和运行期 ExitStack 分别管理“未完成 Runtime”与“长期资源”，并按 LIFO 固定关闭顺序；模型与工具是 Orchestrator 的并列依赖，AgentRun 的调用顺序不能拿来推断资源关闭顺序。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">1211850</span><time>2026-11-30</time><h2>A10.4.2b2b Conversation API 完整 MCP 调用</h2></header>
+      <ul>
+        <li>fake Provider 通过真实 Conversation Route/Service/Orchestrator 产生 MCP ToolCall，Registry 使用真实 McpToolAdapter，证明从模型决策到 Adapter 执行的完整边界</li>
+        <li>成功路径把 MCP structuredContent 转成 ToolResult，回填第二次 Provider 请求，并原子保存 user/assistant Message；runId 查询可看到 MCP 公开工具轨迹</li>
+        <li>Host JSON Schema 参数错误在调用 MCP 前终止，返回 <code>tool_invalid_arguments</code>；没有工具副作用和历史消息</li>
+        <li>MCP 业务 <code>is_error=True</code> 作为可恢复 ToolResult 交给模型降级；连接/调用技术故障则产生 failed AgentRun、稳定 502，并在 finally 释放 lease</li>
+        <li>证据：四条 MCP Conversation API 测试、完整 backend 223 passed、Ruff 与提交钩子的 frontend tests/build 全部通过</li>
+      </ul>
+      <blockquote>把“参数前置拒绝、可恢复工具结果、技术异常”分成三个边界：本地 Schema 错误不触发 MCP，Server 领域错误回填模型，运行期技术失败进入 failed Run；只有完整 exchange 才原子持久化。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">bf6f15f · 1f9973b</span><time>2026-11-30</time><h2>A10.5.0–1 可信 Runtime Context 与多 ToolCall 契约</h2></header>
+      <ul>
+        <li>服务端创建不可变 AgentRuntimeContext，按请求捕获 timezone-aware 当前时间；只有日期和时区派生的可信文本进入 system prompt，用户/会话身份不泄漏给模型</li>
+        <li>Tool 执行契约接收服务端 Context，为后续用户级和 Trip 权限工具提供唯一可信身份入口；当前 permissions 字段暂不提前设计</li>
+        <li>LlmResponse 改为有序 tool_calls tuple，Provider 完整解析多个调用并保留 Gemini provider metadata；任一调用非法时整批失败</li>
+        <li>一条 assistant ToolCalls 消息可表示模型的一次多调用决策；工具执行后每条结果使用独立 tool 消息和 call ID 配对</li>
+        <li>Orchestrator 暂时只接受单个 ToolCall，多个调用明确失败，避免静默执行第一个；批量预检和执行留给 A10.5.2</li>
+        <li>证据：新增多调用顺序、整批失败、Gemini metadata replay、Runtime Context 日期/隐私测试；完整 backend 245 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把可信执行上下文与模型消息上下文分开，让模型只能看到派生日期而不接触内部身份；同时先建立有序多 ToolCall 协议，再在下一层实现全批次预检和受控执行，避免“Provider 能返回多个”就直接产生不可回滚的部分工具副作用。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">fce5ead · d987c3b</span><time>2026-11-30</time><h2>A10.5.2 批量预检与稳定串行执行</h2></header>
+      <ul>
+        <li>多 ToolCall 在执行前统一检查每步数量上限、call ID 唯一性、全部 allowlist、最后一步限制和全部参数 Schema；任一检查失败都不会执行该批次</li>
+        <li>Tool 契约拆成无副作用的 <code>validate()</code> 和实际的 <code>execute()</code>；只有整批 validate 成功后才开始按 Provider 顺序串行执行</li>
+        <li>执行后追加一条批量 assistant ToolCalls 消息和按顺序配对的多条 tool 结果消息，保证 OpenAI-compatible 上下文结构正确</li>
+        <li>调用超限使用稳定 <code>agent_tool_call_limit</code>；失败 Run 落库且 lease 释放，但超限或预检失败不会产生工具副作用或半轮 Message</li>
+        <li>技术失败发生在后续工具时，保留此前成功与当前失败的 ToolCall Trace，但 Run failed、无 Message；已产生的外部副作用不能自动回滚</li>
+        <li>证据：批次顺序、全量预检、数量上限、重复 call ID、失败 Run 和 HTTP 错误映射测试；完整 backend 251 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把“验证整批”与“执行整批”严格分阶段，先排除非法参数和未授权工具，再以确定性顺序执行；串行不是性能终态，而是引入并发前先固定副作用、Trace、失败和消息配对语义的安全基线。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">be0a02a</span><time>2026-11-30</time><h2>A10.5.3 只读工具安全并行</h2></header>
+      <ul>
+        <li>Tool 增加显式 <code>parallel_safe</code>；原生只读天气工具声明安全，MCP 工具默认串行并由 Host 白名单单独开启，不信任外部 annotation</li>
+        <li>只有整批工具都安全时并行；混合批次整批退化串行，因为没有依赖图时无法证明只读和写工具的并发顺序不会改变结果</li>
+        <li>并行使用 TaskGroup，技术失败取消兄弟任务；已完成结果、失败异常和 cancelled 尝试分别归并，Trace 仍按 ToolCall 顺序稳定记录</li>
+        <li>ToolResult 消息按调用顺序回填，而不是按任务实际完成顺序；Run deadline 会取消全部未完成并行工具</li>
+        <li>技术失败最终让 Run failed、无半轮 Message 并释放 lease；已完成的只读结果与 Trace 保留用于诊断</li>
+        <li>证据：真实重叠、混合安全退化串行、兄弟失败取消、deadline 全取消、MCP 安全白名单和完整 backend 256 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把并发权保留在 Host：默认串行，显式声明只读安全后才允许并行；并行失败时取消兄弟任务但保序归并结果与 Trace，从而同时获得确定的消息契约和明确的副作用边界。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">2745615</span><time>2026-11-30</time><h2>A10.6.1 Streamable HTTP MCP Transport</h2></header>
+      <ul>
+        <li>把 MCP 公共安全/目录策略与 stdio、Streamable HTTP transport 字段拆开，Manager 通过统一 client factory 分发连接</li>
+        <li>接入 MCP SDK v2 Streamable HTTP 与独立的 httpx2 client；HTTP session、SSE stream、terminate 和 client 关闭由 async context 统一管理</li>
+        <li>URL 配置拒绝非 HTTP(S)、内嵌账号密码和非 loopback 明文 HTTP，并限制单个 SSE event 的最大字节数</li>
+        <li>连接初始化的 timeout、协议异常和连接失败稳定映射到 ToolTimeout/MCP connection 错误，避免 SDK ExceptionGroup 泄漏</li>
+        <li>本地 HTTP MCP Server 通过随机空闲端口完成真实 list_tools、call_tool 和结构化地点结果，证明 transport 可替换而 Agent Tool 契约不变</li>
+        <li>证据：HTTP 专项 7 passed，完整 backend 263 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>Streamable HTTP 只是 MCP Client 下的 transport 变化；Host 仍通过统一 Client、Adapter、Registry 和 ToolResult 契约暴露能力，从而避免远程传输细节污染 Agent 核心。</blockquote>
+    </article>
   </div>
 </div>
 </body>

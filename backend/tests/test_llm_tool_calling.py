@@ -13,7 +13,7 @@ from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
     LlmRequest,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -112,14 +112,16 @@ async def test_provider_normalizes_openai_tool_call() -> None:
         )
     )
 
-    assert response.tool_call == ToolCall(
-        id="call_weather_1",
-        name="get_weather",
-        arguments={
-            "destination": "Hangzhou",
-            "start_date": "2026-11-20",
-            "end_date": "2026-11-20",
-        },
+    assert response.tool_calls == (
+        ToolCall(
+            id="call_weather_1",
+            name="get_weather",
+            arguments={
+                "destination": "Hangzhou",
+                "start_date": "2026-11-20",
+                "end_date": "2026-11-20",
+            },
+        ),
     )
     assert response.usage == LlmUsage(input_tokens=12, output_tokens=4)
 
@@ -152,18 +154,18 @@ async def test_provider_preserves_and_replays_gemini_thought_signature() -> None
         LlmRequest(messages=[LlmMessage(role="user", content="杭州天气")])
     )
 
-    assert response.tool_call is not None
-    assert response.tool_call.provider_metadata == provider_metadata
+    assert len(response.tool_calls) == 1
+    assert response.tool_calls[0].provider_metadata == provider_metadata
     replayed = cast(
         dict[str, Any],
-        to_sdk_message(LlmToolCallMessage(tool_call=response.tool_call)),
+        to_sdk_message(LlmToolCallsMessage(tool_calls=response.tool_calls)),
     )
     assert replayed["tool_calls"][0]["extra_content"] == provider_metadata
 
 
 @pytest.mark.anyio
-async def test_provider_rejects_parallel_tool_calls_in_single_tool_mode() -> None:
-    call = SimpleNamespace(
+async def test_provider_normalizes_multiple_tool_calls_in_order() -> None:
+    first_call = SimpleNamespace(
         id="call_1",
         type="function",
         function=SimpleNamespace(
@@ -171,20 +173,69 @@ async def test_provider_rejects_parallel_tool_calls_in_single_tool_mode() -> Non
             arguments='{"destination":"Hangzhou"}',
         ),
     )
+    second_call = SimpleNamespace(
+        id="call_2",
+        type="function",
+        function=SimpleNamespace(
+            name="search_places",
+            arguments='{"destination":"Hangzhou"}',
+        ),
+    )
     client, _ = make_client(
         make_completion(
             SimpleNamespace(
                 content=None,
-                tool_calls=[call, call],
+                tool_calls=[first_call, second_call],
             )
         )
     )
     provider = make_provider(client)
 
-    with pytest.raises(LlmProviderError, match="more than one tool call"):
+    response = await provider.complete(
+        LlmRequest(
+            messages=[LlmMessage(role="user", content="天气和地点都查一下")],
+        )
+    )
+
+    assert [call.id for call in response.tool_calls] == ["call_1", "call_2"]
+    assert [call.name for call in response.tool_calls] == [
+        "get_weather",
+        "search_places",
+    ]
+
+
+@pytest.mark.anyio
+async def test_provider_rejects_entire_batch_when_any_tool_call_is_invalid() -> None:
+    valid_call = SimpleNamespace(
+        id="call_valid",
+        type="function",
+        function=SimpleNamespace(
+            name="get_weather",
+            arguments='{"destination":"Hangzhou"}',
+        ),
+    )
+    invalid_call = SimpleNamespace(
+        id="call_invalid",
+        type="function",
+        function=SimpleNamespace(
+            name="search_places",
+            arguments="{not json",
+        ),
+    )
+    client, _ = make_client(
+        make_completion(
+            SimpleNamespace(
+                content=None,
+                tool_calls=[valid_call, invalid_call],
+            )
+        )
+    )
+    provider = make_provider(client)
+
+    with pytest.raises(LlmProviderError, match="invalid tool call"):
         await provider.complete(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="两个城市天气")],
+                messages=[LlmMessage(role="user", content="天气和地点都查一下")],
             )
         )
 
@@ -266,7 +317,7 @@ def test_tool_call_and_result_map_to_openai_messages() -> None:
         observed_at=datetime.now(UTC),
     )
 
-    assert to_sdk_message(LlmToolCallMessage(tool_call=call)) == {
+    assert to_sdk_message(LlmToolCallsMessage(tool_calls=(call,))) == {
         "role": "assistant",
         "content": None,
         "tool_calls": [

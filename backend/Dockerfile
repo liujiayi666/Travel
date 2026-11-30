@@ -33,6 +33,7 @@ COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app docker ./docker
 COPY --chown=app:app app ./app
+COPY --chown=app:app mcp_servers ./mcp_servers
 
 USER app
 

@@ -339,7 +339,18 @@ LlmProvider                         ToolRegistry
 - 整个循环共享一个 Run deadline；用户取消必须停止循环并沿 Provider/Tool 调用链传播，不能留下永久 running 状态。
 - `completed`、`failed`、`cancelled`、`max_steps_reached` 是运行终态，不是 HTTP 状态。Conversation 只在获得完整最终回答后原子保存本轮 Message。
 
-A10 分四个学习切片：A10.1 受控循环与终止状态；A10.2 deadline、usage 与成本预算；A10.3 AgentRun/ToolCall trace；A10.4 固定 eval。工具事件 SSE 不在这些前置切片中伪装成已完成能力，后续单独接入。
+A10 按以下顺序演进：
+
+- A10.1 受控循环与终止状态。
+- A10.2 deadline、usage 与成本预算。
+- A10.3 AgentRun/ToolCall trace。
+- A10.4 MCP 最小闭环：本地 MCP Server、Client 边界和单个只读工具。
+- A10.5 多工具与多 ToolCall：原生工具与 MCP 工具混合路由，安全并行和确定性结果顺序。
+- A10.6 远程 MCP：Streamable HTTP、认证、超时、恢复、资源上限和生命周期。
+- A10.7 工具事件 SSE：内部 Agent 事件与前端工具状态。
+- A10.8 固定 eval：在工具来源和协议稳定后补齐跨场景回归集。
+
+完成 A10.3 时，每一步仍只接受一个 `ToolCall`；A10.5 明确扩大该契约。工具事件 SSE 不在前置切片中伪装成已完成能力，A10.8 eval 也必须与单元/契约测试区分：每一步仍必须测试成功和失败路径，后移的只是跨场景回归套件。
 
 ### 8.3 A10.2 Usage 与 Run 预算
 
@@ -363,6 +374,56 @@ Provider 返回 response + usage
 返回内容仅包含 Run 白名单元数据和已执行 ToolCall 摘要：状态、provider/model、时间/耗时、steps、token、成本、稳定失败码及工具名/状态/错误码。不得返回 Prompt、Message 正文、工具参数/结果正文、Session token 或 Conversation lease。
 
 PostgreSQL 保存运行生命周期和工具摘要；结构化日志用同一 `runId` 关联过程事件。A10.3 先覆盖非流式 Agent 路径，SSE `runId` 仍只是传输关联 ID，工具事件 SSE 后续单独实现。
+
+### 8.5 A10.4 MCP 最小闭环
+
+A10.4 训练 MCP Host、Client、Server 分层，以及 MCP 与 LLM Function Calling 的边界。模型仍然只产生应用自己的 `ToolCall`；后端 Registry、Orchestrator、权限、预算和 trace 不依赖 MCP SDK。MCP 只负责工具发现和跨进程/跨服务调用，不替代模型工具调用协议。
+
+```text
+LLM
+  → application ToolCall
+  → ToolRegistry allowlist
+  → McpToolAdapter
+  → MCP ClientSession
+  → local stdio MCP Server
+  → normalized ToolResult
+```
+
+首切片只接入一个本地只读工具 `search_places`：
+
+- MCP Server 使用确定性 fixture，避免把网络、API Key 和第三方服务稳定性混进协议学习。
+- 后端作为 MCP Host/Client，在应用 lifespan 中建立和关闭连接；不能每个请求创建 Session 或子进程。
+- MCP SDK 类型只存在于 gateway/adapter 内，注册进 Registry 的仍是应用 `Tool`。
+- 外部工具名映射为稳定的应用名 `mcp_<server>_<tool>`；原始名只由 adapter 在调用时使用，名称冲突在启动时 fail closed。
+- 只注册配置中的 allowlist。模型和用户都不能选择 Server URL、启动任意命令或扩大工具集。
+- MCP 工具描述、JSON Schema 和返回内容都是不可信输入。Host 校验参数对象 Schema，限制描述/结果大小，并只接受可归一化结果。
+- 首切片优先读取 MCP `structuredContent` 并映射到现有 `ToolResult.data`；不支持的 content 格式作为 `mcp_invalid_result` 失败，不做宽松文本猜测。
+- MCP 连接失败、调用超时、协议错误、进程退出和非法结果映射到稳定的工具/Provider 错误边界。取消必须关闭待处理调用并传播到 Orchestrator。
+- Trace 只记录规范化工具名、状态、耗时和错误码，不记录工具参数、结果正文、认证头或完整 MCP 消息。
+- 首切片不支持 MCP `resources`、`prompts`、sampling、elicitation、OAuth 或由模型动态发现新 Server。
+
+客户端文件边界固定在 `app/agent/tools/mcp/`：
+
+- `client.py` 定义应用侧 `McpClient` 接口、归一化描述符和调用结果，并包装 SDK `Client`；SDK 类型不能越过此文件。
+- `manager.py` 负责应用生命周期、连接配置、工具发现、allowlist、应用工具名映射和资源关闭。
+- `adapter.py` 为每个允许的 MCP 工具实现现有 `Tool`，负责参数预检、原始结果归一化和稳定错误映射。
+
+MCP Server 仍位于独立目录 `mcp_servers/travel_places/server.py`，不能移入 FastAPI 的 `app/` 包。
+
+可运行 happy path：登录用户询问地点推荐，fake Provider 提议 `mcp_travel_places_search_places`；adapter 调用本地 Server，返回结构化地点、来源和观测时间，第二次 LLM 基于 `ToolResult` 完成回答。
+
+可运行 failure path：工具不在 allowlist 时不连接 Server；Server 退出、调用超时或返回非结构化内容时 Run 稳定失败，Conversation lease 释放且不保存半轮 exchange。
+
+可观察证据：真实本地 stdio 子进程契约测试证明发现和调用成功；fake transport 测试证明超时、断连、非法 Schema、非法结果与取消；AgentRun trace 可见规范化工具名、终态和耗时，但不含参数或结果正文。
+
+明确不做：多 ToolCall、并行执行、远程 HTTP MCP、工具事件 SSE 和固定 eval 回归集；这些分别由 A10.5—A10.8 实现。
+
+### 8.6 A10.5—A10.8 演进边界
+
+- A10.5 把 `LlmResponse` 从单 `tool_call` 扩展为有序 `tool_calls`，并同步修改 assistant tool-call 消息契约。所有调用先做 allowlist、call ID 唯一性、数量和参数预检；只有 Host 标记为并行安全的只读工具才并行执行。结果按调用顺序稳定返回。可恢复领域错误交给模型；技术型失败取消同批未完成调用并终止 Run。写工具以后默认串行并要求用户确认。
+- A10.6 在 adapter 下增加 Streamable HTTP transport，认证信息和 Server 地址只来自后端配置。连接恢复不能自动重放结果未知的工具调用；对只读调用和对有副作用调用使用不同 retry policy。所有连接、请求和结果都有上限并在 lifespan 关闭。
+- A10.7 定义应用自己的 Agent 事件，再由 SSE route 转为 `tool.started`、`tool.completed` 等传输事件；前端不解析 MCP 或供应商原始事件。Stop 必须同时停止传输订阅、待执行工具和上游模型调用。
+- A10.8 用 fake Provider、native/MCP fake tools 和可控 clock 建立跨场景 eval，覆盖正常混合工具、并行、注入、非法批量、技术失败、取消、MCP 断连和上限。真实 MCP/Provider smoke 单独手动运行。
 
 ## 9. 核心数据模型
 
@@ -632,7 +693,9 @@ outputTokens
 - 单个工具闭环稳定后，再扩展 Agent loop。
 - Agent loop 状态机、最大步骤/时长/token、取消和终止状态。
 - AgentRun / ToolCall trace、成本和延迟记录。
-- 固定 eval 场景：正常、工具失败、非法参数、达到上限、Provider 失败和取消。
+- 先接入本地 MCP Server 与应用 Tool Adapter，证明工具发现、调用、超时、断连和生命周期边界。
+- 再扩展多工具路由与并行 ToolCall，随后接入远程 Streamable HTTP MCP 和工具事件 SSE。
+- 在工具来源与协议稳定后补齐固定 eval 场景：正常、混合工具、失败、非法参数、达到上限、Provider 失败和取消。
 
 完成标准：Agent 能完成受控工具调用，失败和超限不会永久挂起，回归场景可重复运行。
 

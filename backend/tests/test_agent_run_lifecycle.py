@@ -8,8 +8,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolResult
-from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
+from app.agent.errors import (
+    AgentMaxStepsReachedError,
+    AgentTokenBudgetExceededError,
+    AgentToolCallLimitError,
+)
 from app.agent.models import AgentRun, AgentToolCall
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
@@ -86,11 +91,23 @@ def make_tool_call(sequence: int) -> ToolCall:
 
 class RecordingWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,
@@ -114,7 +131,10 @@ class OneToolThenAnswerProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         self.requests.append(request)
         if len(self.requests) == 1:
-            return LlmResponse(tool_call=make_tool_call(1), usage=TEST_USAGE)
+            return LlmResponse(
+                tool_calls=(make_tool_call(1),),
+                usage=TEST_USAGE,
+            )
         return LlmResponse(
             message=LlmAssistantMessage(content="杭州当天最高约 19°C。"),
             usage=TEST_USAGE,
@@ -137,7 +157,10 @@ class ToolThenFailProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         self.requests.append(request)
         if len(self.requests) == 1:
-            return LlmResponse(tool_call=make_tool_call(1), usage=TEST_USAGE)
+            return LlmResponse(
+                tool_calls=(make_tool_call(1),),
+                usage=TEST_USAGE,
+            )
         raise LlmProviderError("provider failed after tool execution")
 
     async def stream(
@@ -159,8 +182,29 @@ class AlwaysToolProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.usages) - 1)
         return LlmResponse(
-            tool_call=make_tool_call(len(self.requests)),
+            tool_calls=(make_tool_call(len(self.requests)),),
             usage=self.usages[index],
+        )
+
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmTextDelta, None]:
+        raise AssertionError("Lifecycle test must use complete()")
+        yield LlmTextDelta(text="unreachable")
+
+
+class BatchOverLimitProvider:
+    model = "test-model"
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        return LlmResponse(
+            tool_calls=(
+                make_tool_call(1),
+                make_tool_call(2),
+                make_tool_call(3),
+            ),
+            usage=TEST_USAGE,
         )
 
     async def stream(
@@ -353,6 +397,38 @@ async def test_send_message_records_max_steps_without_executing_last_tool(
     assert run.step_count == 2
     assert len(weather_tool.calls) == 1
     assert len(tool_calls) == 1
+    assert messages == []
+    await assert_lease_released(session_factory, conversation_id=conversation_id)
+
+
+@pytest.mark.anyio
+async def test_send_message_records_tool_batch_limit_without_execution(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id, conversation_id = await persist_owner_and_conversation(session_factory)
+    weather_tool = RecordingWeatherTool()
+    monkeypatch.setattr(settings, "agent_max_tool_calls_per_step", 2)
+
+    async with session_factory() as session:
+        with pytest.raises(AgentToolCallLimitError):
+            await send_message(
+                session,
+                BatchOverLimitProvider(),
+                user_id=user_id,
+                conversation_id=conversation_id,
+                content="一次查询多个城市天气",
+                tool_registry=ToolRegistry([weather_tool]),
+            )
+
+    run = await load_run(session_factory, conversation_id=conversation_id)
+    tool_calls = await load_tool_calls(session_factory, agent_run_id=run.id)
+    messages = await load_messages(session_factory, conversation_id=conversation_id)
+
+    assert run.status == "failed"
+    assert run.failure_code == "agent_tool_call_limit"
+    assert weather_tool.calls == []
+    assert tool_calls == []
     assert messages == []
     await assert_lease_released(session_factory, conversation_id=conversation_id)
 

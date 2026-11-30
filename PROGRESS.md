@@ -53,6 +53,14 @@
 | 25 | 2026-11-18 | 完成 A10.1 验收：受控多步 Agent loop、allowlist 与 max_steps 终止顺序、稳定超限映射和取消/lease 边界；commit `038d9a9` |
 | 26 | 2026-11-19 | 完成 A10.2 验收：Provider usage 归一化、累计 token 预算、成本估算、超限前置终止与稳定错误映射；commit `a3ddfd4` |
 | 27 | 2026-11-25 | 完成 A10.3 验收：AgentRun/ToolCall 持久化、全终态生命周期、失败 runId 和 owner-scoped trace 查询；commits `9c9f88e`、`e8715a6` |
+| 28 | 2026-11-27 | 完成 A10.4.1/A10.4.2a/A10.4.2b1 验收：MCP stdio Server、Client/Adapter 边界、完整目录与 allowlist、Manager 生命周期和失败回滚；commit `1676e64` |
+| 29 | 2026-11-30 | 完成 A10.4.2b2a 验收：McpToolManager 接入 ToolRuntime 与 FastAPI lifespan，MCP/天气工具合并进 Registry，启动失败与 LIFO 关闭顺序有测试；commit `56c8e33` |
+| 30 | 2026-11-30 | 完成 A10.4.2b2b 验收：Conversation API 经 fake Provider 和真实 McpToolAdapter 完成 MCP ToolCall、ToolResult 回填、二次 completion、Trace 与原子持久化；commit `1211850` |
+| 31 | 2026-11-30 | 完成 A10.5.0/A10.5.1 验收：可信 AgentRuntimeContext、服务端当前日期注入、Provider 多 ToolCall 归一化与单调用兼容链路；commits `bf6f15f`、`1f9973b` |
+| 32 | 2026-11-30 | 完成 A10.5.2 验收：多 ToolCall 全量预检、每步调用上限、call ID 唯一性、稳定串行执行、Trace 顺序与失败无半轮持久化；commits `fce5ead`、`d987c3b` |
+| 33 | 2026-11-30 | 完成 A10.5.3 验收：显式并行安全策略、MCP 默认串行安全白名单、只读批次并行、兄弟任务取消、deadline 清理和稳定结果顺序；commit `be0a02a` |
+| 34 | 2026-11-30 | 完成 A10.6.1 验收：Streamable HTTP MCP transport、本地 HTTP Server、URL 安全校验、连接错误映射和真实 HTTP 发现/调用契约测试；commit `2745615` |
+| 35 | 2026-11-30 | PR #38 后续加固：并行 caller cancellation 优先级、地点推荐 grounded 约束和 Compose 可选本地 env；commits `11c88e7`、`708ad82`、`cdfe44e` |
 
 ## 易错本
 
@@ -141,6 +149,30 @@
 - “地点找不到/无预报”是预期领域结果，应转 `ToolResult(status="error")` 并由第二次 LLM 安全降级；工具/Provider 故障才走 502/504 且不落库
 - HTTPX 的 timeout 是 connect/read/write/pool 等单操作限制，不是整次 GET wall clock；attempt 预算必须有独立 `asyncio.timeout`
 - 测试应复用 production 类型、角色 union 和 ToolDefinition；只有对外错误码、HTTP 状态和预期文本可作为契约字面量保留
+- MCP SDK 2.x 已把 `FastMCP` 改为 `mcp.server.mcpserver.MCPServer`；`mcp` 只够实现 Client/Server，`mcp[cli]` 只用于 Inspector 等开发 CLI
+- `@asynccontextmanager` 的函数应标注 `AsyncGenerator[T]`；`AsyncIterator[T]` 丢失生成器在退出时恢复、取消和关闭资源的语义
+- MCP `tools/list` 是分页协议；必须读取全部页并检查页数/工具总数，任何目录不完整状态都整体失败，不能把截断或部分列表注册给模型
+- MCP 原始工具名与应用公开名必须分离：`remote_name` 只用于 Server 调用，`public_name` 才进入 ToolDefinition、Registry、模型 ToolCall 和 Trace
+- Pydantic 与 jsonschema 有两个不同的 `ValidationError`；参数校验必须捕获 `jsonschema.exceptions.ValidationError`，工具定义/字段校验才使用 Pydantic
+- MCP Server 的业务 `is_error=True` 是可交给模型恢复的工具结果；参数本地 Schema 错误应在调用前终止；未知调用失败与明确连接失败也必须分开
+- MCP Manager 必须在完整发现、allowlist 和公开名冲突检查都成功后才提交工具列表；任一 Server 失败通过 `AsyncExitStack` 关闭此前连接，不能部分注册
+- 应用启动必须先进入 `AsyncExitStack` 并登记早期资源，再等待后续资源启动；否则 ToolRuntime/MCP 启动失败时，先创建的 LLM client 无法被关闭
+- ToolRuntime 采用“完整返回或整体失败”：构造期资源只有工厂能访问，失败由工厂回滚；成功后才把长期资源所有权交给 lifespan ExitStack
+- ExitStack 按登记顺序的逆序关闭；当前登记为 LLM → HTTP tool client → MCP Manager，因此关闭为 MCP Manager → HTTP tool client → LLM
+- 运行时调用顺序与资源关闭顺序是两条独立线：AgentRun 先由 completion 得到 ToolCall，再执行工具并注入 ToolResult，最后再次 completion；LLM 不直接调用工具 client
+- 服务端当前日期必须按请求动态注入 system context；模块导入时缓存日期会跨天过期，`user_id`/`conversation_id`/未来 permissions 不能进入模型 prompt
+- 一条 assistant 消息可以携带多个 ToolCall；每个 ToolResult 必须是独立的 `role="tool"` 消息并用 `tool_call_id` 配对，不能把工具结果混入 assistant 内容
+- Provider 能完整解析多个 ToolCall 不代表 Orchestrator 能执行批次；批次执行前必须先做全量预检，否则可能在第二个调用失败时留下第一个调用的副作用
+- `for tool in tools: await tool.execute(...)` 是串行执行；并发需要 TaskGroup/gather 和明确的只读安全策略，写工具不能默认并行
+- 多 ToolCall 的执行必须拆成“全部 validate”与“随后 execute”两个阶段；逐项 validate 后立即 execute 会在后续参数非法时留下前面工具的部分副作用
+- 多工具串行执行的 Trace 按调用顺序记录；第一个成功、第二个技术失败时保留两条 ToolCall 摘要，但 Run failed、无半轮 Message，已产生的外部副作用不能自动回滚
+- `parallel_safe` 是 Host 执行策略，不是工具名猜测或 MCP 的 `readOnlyHint`；默认必须串行，只有明确配置的只读、无共享状态、可取消工具才可并行
+- 一个混合批次只要包含 `parallel_safe=False` 就整批串行；没有工具依赖图时，不能证明只读工具与写工具的相对顺序不会影响结果
+- 并行任务技术失败时，已完成结果、失败异常和未完成取消分别处理；Trace 仍按模型 ToolCall 顺序记录，不能按任务完成顺序
+- MCP SDK v2 Streamable HTTP transport 使用 `httpx2`，与天气工具使用的 `httpx` 是不同依赖；传输差异必须封装在 MCP Manager/Client
+- 远程 MCP URL 不得内嵌账号密码，非 loopback 的 HTTP 必须拒绝；认证头使用 `SecretStr`，不能进入模型、响应或日志
+- Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
+- MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -525,13 +557,141 @@
 - 学到：查询 API 用 Run + Conversation owner 双条件过滤，缺失和越权同返 404；响应只暴露白名单元数据，不包含 Prompt、Message 或工具正文。
 - 面试向：我用 PostgreSQL 保存 AgentRun 状态和 ToolCall span 摘要，把成功 exchange 原子化、失败终态独立持久化，并让成功/失败都用服务端 runId 关联可观测数据；查询接口再通过 owner-scoped 404 和字段白名单提供安全可追溯的 Agent 排障能力。
 
-#### A10.4 固定 Agent Eval 回归集
+#### A10.4 MCP 最小闭环 — 进行中
+
+- 训练能力：区分 LLM Function Calling 与 MCP 的 Host/Client/Server 边界；把外部 MCP SDK 类型、异常和生命周期限制在工具层，不泄漏到 Orchestrator 或 LLM Provider。
+- 数据流：模型产生应用 `ToolCall` → Registry allowlist → `McpToolAdapter` → `McpClient` → stdio MCP Server → 归一化 `ToolResult`。
+- Server 边界：本地 `backend/mcp_servers/travel_places/server.py` 使用真实 MCP SDK 和 stdio JSON-RPC，业务数据为确定性 fixture；它不是 FastAPI 进程内代码。
+- 客户端边界：`app/agent/tools/mcp/client.py`、`adapter.py`、`manager.py` 分别负责 SDK 隔离、单工具转换与连接/目录生命周期。
+- 明确不做：MCP resources、prompts、sampling、elicitation、OAuth 和动态 Server 选择。
+
+##### A10.4.1 本地 stdio 协议闭环 — ✓ 2026-11-27（commit `1676e64`）
+
+- 可运行 happy path：SDK Client 启动本地 Server，发现 `search_places`，返回结构化博物馆数据。
+- 可运行 failure path：缺少必填参数时返回 `isError=True`，不产生结构化结果。
+- 可复查证据：`backend/tests/agent/test_mcp_stdio_contract.py`；真实子进程 stdio 契约测试通过。
+- 关键代码：`backend/mcp_servers/travel_places/server.py`。
+- 学到：MCP Server 是独立 stdio JSON-RPC 进程；工具发现与调用必须通过真实协议测试，不能把直接函数调用当成 MCP 证据。
+- 学到：`mcp` SDK 足够实现 Client/Server；`mcp[cli]` 只是开发依赖，不应进入生产运行依赖。
+
+##### A10.4.2a Client 与 Adapter 契约 — ✓ 2026-11-27（commit `1676e64`）
+
+- `SdkMcpClient` 完整遍历分页目录，限制页数与工具总数；目录不完整时整体失败，绝不返回部分列表。
+- 工具名与参数在 Host 侧校验；公开名与 MCP 原始名分离。
+- Adapter 区分参数错误、MCP 业务错误、调用失败和连接失败，生成来源与观测时间。
+- 可复查证据：`backend/tests/agent/test_mcp_client.py`、`backend/tests/agent/test_mcp_adapter.py`。
+- 学到：MCP 目录没有完整读取时必须 fail closed；`max_tool_pages` 防无限分页，`max_tools` 防目录膨胀，allowlist 在完整目录确认后再应用。
+- 学到：非法参数在 Host Schema 层直接拒绝，不产生 MCP 请求；Server 明确返回 `is_error=True` 时才作为可恢复 ToolResult 交给模型。
+- 学到：未知 MCP 调用错误与明确连接断开分别映射为 `mcp_call_failed` 和 `mcp_connection_failed`，不能用断连倒推参数错误。
+
+##### A10.4.2b1 Manager 与资源生命周期 — ✓ 2026-11-27（commit `1676e64`）
+
+- Manager 在应用级生命周期内建立连接，完整发现工具，按 allowlist 过滤并生成 Adapter。
+- 目录缺失、重复工具名、公开名称冲突和连接失败均 fail closed；失败时关闭此前已建立的连接，不注册部分工具。
+- `AsyncExitStack` 负责逆序关闭；`aclose()` 幂等。
+- 可复查证据：`backend/tests/agent/test_mcp_manager.py`，包含真实本地 stdio Server 发现测试。
+- 当前验证：MCP 专项 24 passed；完整 backend 213 passed；Ruff check/format 通过。
+- 学到：Manager 是应用级资源协调器，不是每请求工厂；成功时只提交完整 Tool 集合，失败时通过同一 ExitStack 回滚所有已进入连接。
+- 学到：第二个 Server 启动失败时，第一个连接不会泄漏；启动成功后才保存 `tools` 与 `exit_stack`，形成原子启动边界。
+
+##### A10.4.2b2a ToolRuntime 与 FastAPI lifespan — ✓ 2026-11-30（commit `56c8e33`）
+
+- 将 Manager 加入 `ToolRuntime`，在 FastAPI lifespan 中 `start()`/`aclose()`。
+- 把 Manager 返回的完整工具列表与现有天气工具一起注册进 `ToolRegistry`。
+- 可复查测试：`backend/tests/test_llm_lifespan.py`、`backend/tests/test_tool_dependencies.py`。
+- 可运行证据：MCP 配置指向真实 Server 文件；registry 包含 `get_weather` 和 `mcp_travel_places_search_places`；ToolRuntime 启动或 registry 构造失败会关闭 HTTP/MCP 资源；lifespan 启动失败会关闭 LLM client。
+- 关闭顺序证据：`mcp_manager → tool_client → llm_client`。
+- 当前验证：目标测试 7 passed；完整 backend 219 passed；Ruff check/format 通过。
+- 学到：应用进入 lifespan 后应尽早建立 ExitStack 并登记已创建资源，再启动可能失败的后续依赖，避免构造失败泄漏。
+- 学到：构造期资源回滚由 factory 负责，成功返回后的运行期资源由 lifespan ExitStack 负责。
+
+##### A10.4.2b2b Conversation API 完整 MCP 调用 — ✓ 2026-11-30（commit `1211850`）
+
+- 通过非流式 Conversation API 和 fake Provider 触发 MCP ToolCall。
+- 证明 Orchestrator 从 Registry 执行 `McpToolAdapter`、取得 MCP ToolResult、再次调用 Provider，并原子保存本轮交换。
+- 覆盖 MCP 业务错误可恢复、参数错误不调用 MCP、连接/超时错误不保存半轮消息。
+- 可复查测试：`test_send_message_executes_mcp_tool_and_persists_final_exchange`、`test_mcp_tool_business_error_is_recoverable_by_model`、`test_mcp_invalid_arguments_fail_before_client_call`、`test_mcp_technical_failure_does_not_persist_partial_exchange`。
+- 可运行证据：成功响应和 `/api/runs/{runId}` 都记录 `mcp_travel_places_search_places`；第二次 Provider 请求包含配对的 ToolCall/ToolResult；历史仅保存完整 user/assistant exchange。
+- 失败证据：非法参数不会调用 MCP Client；业务 `is_error=True` 仍由模型完成降级；技术失败返回稳定 502、failed Run 落库、无半轮 Message，lease 最终释放。
+- 当前验证：MCP Conversation API 4 passed；完整 backend 223 passed；Ruff check/format 通过。
+- 学到：可恢复业务结果是 ToolResult，不是异常；运行期技术故障才是 ToolError 异常并产生 failed AgentRun。
+- 学到：Schema 结构合法不代表事实正确；groundedness 仍要通过 ToolResult 约束、提示词和后续 eval 验证。
+
+### A10.5 多工具与多 ToolCall — 进行中
+
+#### A10.5.0 AgentRuntimeContext 与可信当前日期 — ✓ 2026-11-30（commit `bf6f15f`）
+
+- 训练能力：把服务端可信执行上下文与 LLM 消息上下文分离。
+- 数据边界：Context 包含 `user_id`、`conversation_id`、timezone-aware `current_time` 和 IANA `timezone`；permissions 等出现真实受权限工具再加。
+- Prompt 边界：只把当前日期和时区派生为 system prompt 文本；内部用户身份、会话 ID 不进入模型。
+- 可复查证据：`backend/tests/agent/test_agent_context.py` 覆盖非法时区、naive time、跨天更新、身份不泄漏和系统安全约束。
+- 可运行证据：“北京今天天气”的 system context 使用服务端当天日期；Tool 通过 `execute(call, context)` 接收可信 Context。
+
+#### A10.5.1 Provider 多 ToolCall 契约 — ✓ 2026-11-30（commit `1f9973b`）
+
+- 训练能力：一次模型响应可携带有序多个 ToolCall，但 Provider 只归一化，不决定执行并发或业务授权。
+- 契约：`LlmResponse.tool_calls` 为有序非空 tuple；上下文使用 `LlmToolCallsMessage`；旧 `LlmToolCallMessage` 直接删除，不做持久化兼容。
+- 归一化：所有 ToolCall 必须成功解析后才返回，保留 call ID、顺序、arguments 和 Gemini provider metadata；任一调用非法时整批失败。
+- 当前执行边界：Orchestrator 暂时显式要求恰好一个 ToolCall；多个调用稳定失败，不静默只执行第一个。
+- 可复查测试：`test_provider_normalizes_multiple_tool_calls_in_order`、`test_provider_rejects_entire_batch_when_any_tool_call_is_invalid`、`test_provider_preserves_and_replays_gemini_thought_signature`、`test_tool_call_and_result_map_to_openai_messages`。
+- 当前验证：目标 85 passed；完整 backend 245 passed；Ruff check/format 和提交钩子全部通过。
+- 学到：ToolCall 属于 assistant 消息；ToolResult 属于独立的 tool 消息，通过 call ID 一一配对。
+
+#### A10.5.2 批量预检与稳定串行执行 — ✓ 2026-11-30（commits `fce5ead`、`d987c3b`）
+
+- 训练能力：在模型一次提议多个工具时，由服务端掌握全量预检、执行顺序和终止权。
+- 预检顺序：每步上限 → call ID 唯一性 → 全部 allowlist → `max_steps` → 全部参数 Schema；任一预检失败时不执行该批次任何工具。
+- 执行语义：当前批次按 Provider 返回顺序串行执行；可恢复领域错误作为 ToolResult 继续，技术型失败立即终止 Run。
+- 上下文：追加一条 `LlmToolCallsMessage` 和按调用顺序排列的多条 `LlmToolResultMessage`。
+- 可复查测试：`test_agent_loop_executes_one_batch_of_tool_calls_in_order`、`test_agent_loop_preflights_every_tool_before_executing_any`、`test_agent_loop_rejects_tool_batch_over_limit_before_validation`、`test_agent_loop_rejects_duplicate_call_ids_before_validation`、`test_send_message_records_tool_batch_limit_without_execution`、`test_agent_tool_call_limit_maps_to_stable_response`。
+- 当前验证：完整 backend 251 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：串行的价值首先是确定执行、Trace、失败和取消语义；并发必须等 A10.5.3 明确只读安全策略后再引入。
+- 学到：预检只能阻止尚未执行的非法批次，不能回滚已经执行成功的外部工具副作用；写工具仍需确认和串行策略。
+
+#### A10.5.3 只读工具安全并行 — ✓ 2026-11-30（commit `be0a02a`）
+
+- 为 Tool 增加显式的并发安全声明；不能根据“看起来是只读”自动猜测。
+- 全部调用预检成功后，只并行 Host 标记为安全的工具；写工具保持串行。
+- 技术失败时取消同批未完成调用，稳定归并 Trace，并保证结果消息顺序与 ToolCall 一致。
+- 覆盖兄弟任务取消、部分成功、结果乱序返回但消息顺序稳定和 deadline 边界。
+- MCP 工具默认不安全；`parallel_safe_tools` 必须显式配置且属于 allowlist，不能信任 Server annotation。
+- 可复查测试：`test_parallel_safe_batch_overlaps_and_preserves_result_order`、`test_mixed_safety_batch_falls_back_to_serial_execution`、`test_parallel_technical_failure_cancels_sibling_and_orders_trace`、`test_agent_deadline_cancels_all_parallel_tools`、`test_build_server_tools_rejects_parallel_safe_tool_outside_allowlist`。
+- 当前验证：完整 backend 256 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：并行安全的判断依据是只读、无共享可变状态、无兄弟顺序依赖、可取消和资源边界明确，不是“GET 请求”或 MCP 自报只读。
+- 学到：`caller_cancelled=True` 只表示外部取消或 deadline；普通兄弟任务取消不会写入 failures，而是在 Trace 中记录 `cancelled`。
+
+### A10.6 远程 MCP — 进行中
+
+#### A10.6.1 Streamable HTTP Transport 最小闭环 — ✓ 2026-11-30（commit `2745615`）
+
+- 接入 MCP SDK v2 Streamable HTTP transport、httpx2 client、SSE event 大小限制和关闭链。
+- stdio 与 HTTP 共用 allowlist、工具命名、并行策略、Adapter、Registry 和 Trace。
+- 配置边界：`McpServerPolicy` 统一目录/超时/并行策略；stdio 与 HTTP 只拆 transport 字段。
+- URL 安全：只允许 HTTP/HTTPS；拒绝内嵌账号密码；非 loopback HTTP 拒绝；SSE 事件大小有上限。
+- 生命周期：HTTP client、Streamable transport、MCP session 和清理链由 async context 管理；连接初始化错误稳定映射为 timeout/connection 错误。
+- 可复查测试：`test_manager_discovers_and_calls_streamable_http_server`、`test_http_connection_failure_is_a_manager_start_error`、`test_streamable_http_config_rejects_unsafe_url`、`test_streamable_http_config_rejects_invalid_event_size`。
+- 当前验证：HTTP 专项 7 passed；完整 backend 263 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：远程 transport 只改变 Client 内部连接方式，Adapter、Registry、Orchestrator、ToolResult 和 Trace 契约保持不变。
+
+#### A10.6.2 远程 MCP 应用配置与认证 — 下一步
+
+- 从后端配置构造远程 MCP Server，不把 URL 或认证头交给用户/模型。
+- 验证认证头不进入日志、异常、ToolResult 或前端。
+- 增加远程 Server 的不可用、认证失败、重定向拒绝和关闭清理测试。
+- 在配置层继续强制远程工具默认串行，只有显式只读白名单可并行。
+
+#### A10.7 工具事件 SSE — 后续
+
+- 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
+- 前端只消费应用事件，不解析 MCP 或供应商原始事件。
+
+#### A10.8 固定 Agent Eval 回归集 — 延后
 
 - 训练能力：用可重复场景证明可靠性和安全边界，不以一次真实模型演示或整段措辞相同作为通过标准。
-- 场景：直接回答、正常单/多工具、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection 和“无数据不得伪造事实”。
+- 场景：直接回答、正常单/多工具、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连和“无数据不得伪造事实”。
 - 数据契约：每个场景包含输入、预算、预期终态、预期工具轨迹、禁止出现的越权/无依据事实和必要的人工标注；断言结构化行为，不比较完整自然语言回答。
 - 可运行命令：`cd backend && uv run pytest tests/evals` 使用 fake Provider、fake tool 和可控 clock，不访问网络、不需要 API Key；少量真实 Provider smoke 单独手动运行。
-- 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps` 或 groundedness 行为时至少一个 eval 能稳定失败。
+- 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps`、目录完整性或 groundedness 行为时至少一个 eval 能稳定失败。
 - 明确不做：模型裁判替代确定性断言、通用安全 benchmark 和需要付费网络的 CI 必跑用例。
 
 ### A11 RAG 知识检索工具 — 后续
@@ -568,7 +728,7 @@
 
 ## 下一步
 
-下一步进入 A10.4：建立固定 Agent Eval 回归集，用 fake Provider、fake Tool 和确定性断言覆盖正常、工具失败、非法参数、批量/并行工具已知限制、上限、Provider 失败、取消、注入和 groundedness。
+下一步进入 A10.6.2：把 Streamable HTTP Remote MCP 接入后端配置与认证边界，验证密钥不泄漏、远程工具默认串行和连接失败收敛。
 
 后续顺序：
 
@@ -584,7 +744,7 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace 与 Eval — 进行中（A10.1—A10.3 ✓）
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 进行中）
 14. A7.4.1：Runtime 一致性收尾 — 暂缓
 15. A11：RAG 知识检索工具
 16. A12：Conversation 历史治理与高级压缩

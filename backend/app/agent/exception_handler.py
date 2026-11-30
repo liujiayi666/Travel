@@ -8,6 +8,7 @@ from app.agent.errors import (
     AgentRunError,
     AgentRunNotFoundError,
     AgentTokenBudgetExceededError,
+    AgentToolCallLimitError,
     get_agent_run_error_metadata,
 )
 
@@ -95,6 +96,31 @@ def install_agent_error_handler(app: FastAPI) -> None:
             content={
                 "code": exc.code,
                 "detail": "The agent exceeded its token budget.",
+                **run_id_fields,
+            },
+            headers=run_id_headers,
+        )
+
+    @app.exception_handler(AgentToolCallLimitError)
+    async def handle_agent_tool_call_limit(
+        request: Request,
+        exc: AgentToolCallLimitError,
+    ) -> JSONResponse:
+        logger.warning(
+            "Agent tool call limit exceeded",
+            extra={
+                "error_code": exc.code,
+                "error_type": type(exc).__name__,
+                "path": request.url.path,
+            },
+        )
+
+        run_id_fields, run_id_headers = get_agent_run_error_metadata(exc)
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "code": exc.code,
+                "detail": "The agent requested too many tools in one step.",
                 **run_id_fields,
             },
             headers=run_id_headers,

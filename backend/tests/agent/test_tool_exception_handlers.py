@@ -5,6 +5,11 @@ from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 
 from app.agent.tools.errors import (
+    McpCallError,
+    McpConnectionError,
+    McpInvalidResultError,
+    McpInvalidToolDefinitionError,
+    McpToolCatalogLimitError,
     ToolError,
     ToolExecutionError,
     ToolInvalidArgumentsError,
@@ -40,6 +45,36 @@ from app.agent.tools.exception_handlers import install_tool_error_handler
             status.HTTP_502_BAD_GATEWAY,
             "tool_execution_error",
             "The tool request failed.",
+        ),
+        (
+            McpCallError("private MCP call details"),
+            status.HTTP_502_BAD_GATEWAY,
+            "mcp_call_failed",
+            "The tool request failed.",
+        ),
+        (
+            McpConnectionError("private MCP connection details"),
+            status.HTTP_502_BAD_GATEWAY,
+            "mcp_connection_failed",
+            "The tool service is unavailable.",
+        ),
+        (
+            McpInvalidResultError("private MCP result details"),
+            status.HTTP_502_BAD_GATEWAY,
+            "mcp_invalid_result",
+            "The tool returned an invalid response.",
+        ),
+        (
+            McpToolCatalogLimitError("private MCP catalog details"),
+            status.HTTP_502_BAD_GATEWAY,
+            "mcp_tool_catalog_limit",
+            "The tool catalog exceeded its configured limit.",
+        ),
+        (
+            McpInvalidToolDefinitionError("private MCP definition details"),
+            status.HTTP_502_BAD_GATEWAY,
+            "mcp_invalid_tool_definition",
+            "The tool configuration is invalid.",
         ),
         (
             ToolError("unexpected private details"),

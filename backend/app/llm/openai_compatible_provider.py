@@ -15,7 +15,7 @@ from app.llm.contracts import (
     LlmRequest,
     LlmResponse,
     LlmTextDelta,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -59,34 +59,20 @@ class OpenAICompatibleProvider:
             raise LlmProviderError("Language model returned no choices")
         content = completion.choices[0].message.content
         upstream_message = completion.choices[0].message
-        tool_calls = getattr(upstream_message, "tool_calls", None) or []
+        upstream_tool_calls = getattr(upstream_message, "tool_calls", None) or []
         usage = to_llm_usage(
             completion.usage,
             reconcile_output_tokens_with_total=self._reconcile_output_tokens_with_total,
         )
-        if len(tool_calls) > 1:
-            # TODO: implement on A10
-            raise LlmProviderError("Language model returned more than one tool call")
-        if tool_calls:
-            upstream_call = tool_calls[0]
-            if upstream_call.type != "function":
-                raise LlmProviderError("Unsupported tool call type")
+        if upstream_tool_calls:
+            tool_calls = tuple(
+                to_application_tool_call(upstream_call) for upstream_call in upstream_tool_calls
+            )
+            return LlmResponse(
+                tool_calls=tool_calls,
+                usage=usage,
+            )
 
-            try:
-                parsed_arguments = json.loads(upstream_call.function.arguments)
-                if not isinstance(parsed_arguments, dict):
-                    raise TypeError("Tool arguments must be a JSON object")
-
-                tool_call = ToolCall(
-                    id=upstream_call.id,
-                    name=upstream_call.function.name,
-                    arguments=parsed_arguments,
-                    provider_metadata=to_provider_metadata(upstream_call),
-                )
-            except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
-                raise LlmProviderError("Language model returned an invalid tool call") from exc
-
-            return LlmResponse(tool_call=tool_call, usage=usage)
         if content is None or not content.strip():
             raise LlmProviderError("Language model returned no text")
         return LlmResponse(
@@ -131,24 +117,13 @@ class OpenAICompatibleProvider:
 
 
 def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:
-    if isinstance(message, LlmToolCallMessage):
-        call = message.tool_call
-        tool_call: dict[str, Any] = {
-            "id": call.id,
-            "type": "function",
-            "function": {
-                "name": call.name,
-                "arguments": json.dumps(call.arguments, ensure_ascii=False),
-            },
-        }
-        if call.provider_metadata is not None:
-            tool_call["extra_content"] = call.provider_metadata
+    if isinstance(message, LlmToolCallsMessage):
         return cast(
             ChatCompletionMessageParam,
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [tool_call],
+                "tool_calls": to_sdk_tool_calls(message.tool_calls),
             },
         )
 
@@ -170,6 +145,7 @@ def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:
     assert isinstance(message, LlmMessage)
     if message.role not in ("system", "user", "assistant"):
         raise LlmInvalidRequestError(f"Unsupported message role: {message.role}")
+
     return cast(
         ChatCompletionMessageParam,
         {
@@ -191,6 +167,32 @@ def to_sdk_tool(tool: ToolDefinition) -> ChatCompletionToolParam:
             },
         },
     )
+
+
+def to_sdk_tool_calls(
+    tool_calls: tuple[ToolCall, ...],
+) -> list[dict[str, Any]]:
+    converted: list[dict[str, Any]] = []
+
+    for call in tool_calls:
+        tool_call: dict[str, Any] = {
+            "id": call.id,
+            "type": "function",
+            "function": {
+                "name": call.name,
+                "arguments": json.dumps(
+                    call.arguments,
+                    ensure_ascii=False,
+                ),
+            },
+        }
+
+        if call.provider_metadata is not None:
+            tool_call["extra_content"] = call.provider_metadata
+
+        converted.append(tool_call)
+
+    return converted
 
 
 def to_provider_metadata(upstream_call: Any) -> dict[str, Any] | None:
@@ -229,3 +231,22 @@ def to_llm_usage(
         )
     except (AttributeError, TypeError, ValidationError):
         raise LlmProviderError("Language model returned invalid usage")
+
+
+def to_application_tool_call(upstream_call: Any) -> ToolCall:
+    if upstream_call.type != "function":
+        raise LlmProviderError("Unsupported tool call type")
+
+    try:
+        parsed_arguments = json.loads(upstream_call.function.arguments)
+        if not isinstance(parsed_arguments, dict):
+            raise TypeError("Tool arguments must be a JSON object")
+
+        return ToolCall(
+            id=upstream_call.id,
+            name=upstream_call.function.name,
+            arguments=parsed_arguments,
+            provider_metadata=to_provider_metadata(upstream_call),
+        )
+    except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
+        raise LlmProviderError("Language model returned an invalid tool call") from exc

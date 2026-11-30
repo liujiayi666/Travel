@@ -4,7 +4,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
+from app.agent.context import AgentRuntimeContext
+from app.agent.contracts import ToolCall, ToolResult
+from app.agent.errors import (
+    AgentMaxStepsReachedError,
+    AgentTokenBudgetExceededError,
+    AgentToolCallLimitError,
+)
+from app.agent.tools.base import Tool
 from app.agent.tools.errors import ToolError
 from app.agent.tools.registry import ToolRegistry
 from app.agent.trace import AgentRunTrace
@@ -15,7 +22,7 @@ from app.llm.contracts import (
     LlmPricing,
     LlmProvider,
     LlmRequest,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -30,20 +37,205 @@ class AgentRunResult:
     estimated_cost_usd: Decimal | None
 
 
+type PreparedToolCall = tuple[ToolCall, Tool]
+
+
+def _record_failed_tool(
+    trace: AgentRunTrace,
+    *,
+    call: ToolCall,
+    error_code: str,
+    started_at: datetime,
+    started_monotonic: float,
+) -> None:
+    trace.record_tool(
+        call_id=call.id,
+        tool_name=call.name,
+        status="failed",
+        error_code=error_code,
+        started_at=started_at,
+        started_monotonic=started_monotonic,
+    )
+
+
+async def _execute_serial_tools(
+    prepared_calls: list[PreparedToolCall],
+    *,
+    context: AgentRuntimeContext,
+    trace: AgentRunTrace,
+) -> list[ToolResult]:
+    tool_results: list[ToolResult] = []
+
+    for call, tool in prepared_calls:
+        started_at = datetime.now(UTC)
+        started_monotonic = time.perf_counter()
+
+        try:
+            tool_result = await tool.execute(call, context)
+        except asyncio.CancelledError:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code="cancelled",
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        except ToolError as exc:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code=exc.code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        except Exception:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code="tool_execution_error",
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        else:
+            trace.record_tool(
+                call_id=call.id,
+                tool_name=call.name,
+                status=tool_result.status,
+                error_code=tool_result.error_code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            tool_results.append(tool_result)
+
+    return tool_results
+
+
+async def _execute_parallel_tools(
+    prepared_calls: list[PreparedToolCall],
+    *,
+    context: AgentRuntimeContext,
+    trace: AgentRunTrace,
+) -> list[ToolResult]:
+    attempts = [
+        (
+            call,
+            tool,
+            datetime.now(UTC),
+            time.perf_counter(),
+        )
+        for call, tool in prepared_calls
+    ]
+    results: dict[int, ToolResult] = {}
+    failures: dict[int, BaseException] = {}
+    caller_cancelled = False
+
+    async def execute_one(
+        index: int,
+        call: ToolCall,
+        tool: Tool,
+    ) -> None:
+        try:
+            result = await tool.execute(call, context)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            failures[index] = exc
+            raise
+        else:
+            results[index] = result
+
+    tasks = [
+        asyncio.create_task(execute_one(index, call, tool))
+        for index, (call, tool, _, _) in enumerate(attempts)
+    ]
+
+    try:
+        _, pending = await asyncio.wait(
+            tasks,
+            return_when=asyncio.FIRST_EXCEPTION,
+        )
+    except asyncio.CancelledError:
+        caller_cancelled = True
+    else:
+        for task in pending:
+            task.cancel()
+
+    if caller_cancelled:
+        for task in tasks:
+            task.cancel()
+
+    try:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    except asyncio.CancelledError:
+        caller_cancelled = True
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # Trace order follows model ToolCall order, not completion order.
+    for index, (call, _, started_at, started_monotonic) in enumerate(attempts):
+        result = results.get(index)
+        if result is not None:
+            trace.record_tool(
+                call_id=call.id,
+                tool_name=call.name,
+                status=result.status,
+                error_code=result.error_code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            continue
+
+        failure = failures.get(index)
+        if failure is None:
+            error_code = "cancelled"
+        elif isinstance(failure, ToolError):
+            error_code = failure.code
+        else:
+            error_code = "tool_execution_error"
+
+        _record_failed_tool(
+            trace,
+            call=call,
+            error_code=error_code,
+            started_at=started_at,
+            started_monotonic=started_monotonic,
+        )
+
+    if caller_cancelled:
+        raise asyncio.CancelledError()
+
+    if failures:
+        raise failures[min(failures)]
+
+    if len(results) != len(attempts):
+        raise asyncio.CancelledError()
+
+    return [results[index] for index in range(len(attempts))]
+
+
 async def run_agent(
     provider: LlmProvider,
     registry: ToolRegistry,
     request: LlmRequest,
+    context: AgentRuntimeContext,
     *,
     max_steps: int,
     max_total_tokens: int,
     pricing: LlmPricing | None = None,
     trace: AgentRunTrace,
+    max_tool_calls_per_step: int,
 ) -> AgentRunResult:
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
     if max_total_tokens < 1:
         raise ValueError("max_total_tokens must be at least 1")
+
+    if max_tool_calls_per_step < 1:
+        raise ValueError("max_tool_calls_per_step must be at least 1")
 
     messages: list[LlmContextMessage] = list(request.messages)
     usage = LlmUsage(input_tokens=0, output_tokens=0)
@@ -81,60 +273,80 @@ async def run_agent(
                         estimated_cost_usd=estimated_cost_usd,
                     )
 
-                tool_call = response.tool_call
-                if tool_call is None:
-                    raise LlmProviderError("Language model returned no usable output")
+                tool_calls = response.tool_calls
 
-                tool = registry.get(tool_call.name)  # 先确定工具是否合法
+                if len(tool_calls) > max_tool_calls_per_step:
+                    raise AgentToolCallLimitError(
+                        max_tool_calls=max_tool_calls_per_step,
+                        actual_tool_calls=len(tool_calls),
+                    )
 
-                if step == max_steps:  # 再判断步数
+                call_ids = [call.id for call in tool_calls]
+                if len(call_ids) != len(set(call_ids)):
+                    raise LlmProviderError("Language model returned duplicate tool call ids")
+
+                tools = [registry.get(call.name) for call in tool_calls]
+
+                if step == max_steps:
                     raise AgentMaxStepsReachedError(max_steps)
-                started_at = datetime.now(UTC)
-                started_monotonic = time.perf_counter()
 
-                try:
-                    tool_result = await tool.execute(tool_call)
-                except asyncio.CancelledError:
-                    trace.record_tool(
-                        call_id=tool_call.id,
-                        tool_name=tool_call.name,
-                        status="failed",
-                        error_code="cancelled",
-                        started_at=started_at,
-                        started_monotonic=started_monotonic,
+                prepared_calls = list(zip(tool_calls, tools, strict=True))
+                for call, tool in prepared_calls:
+                    validation_started_at = datetime.now(UTC)
+                    validation_started_monotonic = time.perf_counter()
+
+                    try:
+                        await tool.validate(call, context)
+                    except asyncio.CancelledError:
+                        trace.record_tool(
+                            call_id=call.id,
+                            tool_name=call.name,
+                            status="failed",
+                            error_code="cancelled",
+                            started_at=validation_started_at,
+                            started_monotonic=validation_started_monotonic,
+                        )
+                        raise
+                    except ToolError as exc:
+                        trace.record_tool(
+                            call_id=call.id,
+                            tool_name=call.name,
+                            status="failed",
+                            error_code=exc.code,
+                            started_at=validation_started_at,
+                            started_monotonic=validation_started_monotonic,
+                        )
+                        raise
+                    except Exception:
+                        trace.record_tool(
+                            call_id=call.id,
+                            tool_name=call.name,
+                            status="failed",
+                            error_code="tool_execution_error",
+                            started_at=validation_started_at,
+                            started_monotonic=validation_started_monotonic,
+                        )
+                        raise
+
+                should_run_parallel = len(prepared_calls) > 1 and all(
+                    tool.parallel_safe for _, tool in prepared_calls
+                )
+
+                if should_run_parallel:
+                    tool_results = await _execute_parallel_tools(
+                        prepared_calls,
+                        context=context,
+                        trace=trace,
                     )
-                    raise
-                except ToolError as exc:
-                    trace.record_tool(
-                        call_id=tool_call.id,
-                        tool_name=tool_call.name,
-                        status="failed",
-                        error_code=exc.code,
-                        started_at=started_at,
-                        started_monotonic=started_monotonic,
-                    )
-                    raise
-                except Exception:
-                    trace.record_tool(
-                        call_id=tool_call.id,
-                        tool_name=tool_call.name,
-                        status="failed",
-                        error_code="tool_execution_error",
-                        started_at=started_at,
-                        started_monotonic=started_monotonic,
-                    )
-                    raise
                 else:
-                    trace.record_tool(
-                        call_id=tool_call.id,
-                        tool_name=tool_call.name,
-                        status=tool_result.status,
-                        error_code=tool_result.error_code,
-                        started_at=started_at,
-                        started_monotonic=started_monotonic,
+                    tool_results = await _execute_serial_tools(
+                        prepared_calls,
+                        context=context,
+                        trace=trace,
                     )
-                messages.append(LlmToolCallMessage(tool_call=tool_call))
-                messages.append(LlmToolResultMessage(tool_result=tool_result))
+
+                messages.append(LlmToolCallsMessage(tool_calls=tool_calls))
+                messages.extend(LlmToolResultMessage(tool_result=result) for result in tool_results)
         raise AssertionError("agent loop exited without a terminal state")
     except TimeoutError as exc:
         raise LlmTimeoutError("Agent run timed out") from exc

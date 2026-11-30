@@ -5,6 +5,7 @@ from typing import Any, Protocol, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools.errors import (
     ToolError,
@@ -254,6 +255,7 @@ WEATHER_DEFINITION = ToolDefinition(
 
 class WeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(
         self,
@@ -264,14 +266,21 @@ class WeatherTool:
         self._client = client
         self._timeout = timeout
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    def _parse_query(self, call: ToolCall) -> WeatherQuery:
         if call.name != self.definition.name:
             raise ToolExecutionError("Tool name does not match weather executor")
 
         try:
-            query = WeatherQuery.model_validate(call.arguments)
+            return WeatherQuery.model_validate(call.arguments)
         except ValidationError as exc:
             raise ToolInvalidArgumentsError("Weather tool arguments are invalid") from exc
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        query = self._parse_query(call)
 
         try:
             async with asyncio.timeout(self._timeout):
@@ -298,3 +307,10 @@ class WeatherTool:
             source=SOURCE_NAME,
             observed_at=datetime.now(UTC),
         )
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        self._parse_query(call)

@@ -47,11 +47,11 @@ class LlmAssistantMessage(BaseModel):
     content: str = Field(min_length=1)
 
 
-class LlmToolCallMessage(BaseModel):
+class LlmToolCallsMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["assistant"] = "assistant"
-    tool_call: ToolCall
+    tool_calls: tuple[ToolCall, ...] = Field(min_length=1)
 
 
 class LlmToolResultMessage(BaseModel):
@@ -61,7 +61,7 @@ class LlmToolResultMessage(BaseModel):
     tool_result: ToolResult
 
 
-LlmContextMessage = LlmMessage | LlmToolCallMessage | LlmToolResultMessage
+LlmContextMessage = LlmMessage | LlmToolResultMessage | LlmToolCallsMessage
 
 
 @dataclass(frozen=True)
@@ -73,13 +73,16 @@ class LlmRequest:
 class LlmResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: LlmAssistantMessage | None = None
-    tool_call: ToolCall | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
     usage: LlmUsage
 
     @model_validator(mode="after")
     def require_exactly_one_outcome(self) -> Self:
-        if (self.message is None) == (self.tool_call is None):
-            raise ValueError("response must contain exactly one of message or tool_call")
+        has_message = self.message is not None
+        has_tools = bool(self.tool_calls)
+
+        if has_message == has_tools:
+            raise ValueError("response must contain exactly one of message or tool_calls")
         return self
 
 

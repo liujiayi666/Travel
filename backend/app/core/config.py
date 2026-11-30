@@ -1,7 +1,8 @@
 from decimal import Decimal
 from typing import Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +42,8 @@ class Settings(BaseSettings):
 
     conversation_lease_seconds: int = Field(default=90, gt=0)
 
+    app_timezone: str = "Asia/Shanghai"
+
     # 单次 HTTP request: 3s
     # 整个 Tool:        25s
     # 整个 AgentRun:    60s
@@ -49,6 +52,11 @@ class Settings(BaseSettings):
     tool_request_timeout: float = Field(default=3.0, gt=0)
     tool_max_attempts: int = Field(default=3, ge=1, le=5)
     tool_retry_base_delay: float = Field(default=0.2, gt=0, le=5)
+
+    mcp_timeout: float = Field(default=10.0, gt=0)
+    mcp_max_tool_pages: int = Field(default=10, ge=1, le=50)
+    mcp_max_tools: int = Field(default=10, ge=1, le=100)
+
     agent_run_timeout: float = Field(default=60.0, gt=0)
     agent_max_steps: int = Field(default=5, ge=1, le=10)
 
@@ -56,6 +64,7 @@ class Settings(BaseSettings):
 
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
+    agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
 
     @model_validator(mode="after")
     def validate_conversation_lease(self) -> Self:
@@ -75,6 +84,8 @@ class Settings(BaseSettings):
     def validate_timeout_layers(self) -> Self:
         if self.tool_timeout <= self.tool_request_timeout:
             raise ValueError("tool_timeout must be greater than tool_request_timeout")
+        if self.mcp_timeout > self.tool_timeout:
+            raise ValueError("mcp_timeout must not exceed tool_timeout")
 
         retry_wait_seconds = self.tool_retry_base_delay * (2 ** (self.tool_max_attempts - 1) - 1)
         single_phase_budget = (
@@ -105,6 +116,15 @@ class Settings(BaseSettings):
                 "llm_output_cost_per_million_usd must be configured together"
             )
         return self
+
+    @field_validator("app_timezone")
+    @classmethod
+    def validate_app_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Unknown timezone: {value}") from exc
+        return value
 
 
 settings = Settings()
