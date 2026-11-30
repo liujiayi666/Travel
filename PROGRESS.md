@@ -54,6 +54,7 @@
 | 26 | 2026-11-19 | 完成 A10.2 验收：Provider usage 归一化、累计 token 预算、成本估算、超限前置终止与稳定错误映射；commit `a3ddfd4` |
 | 27 | 2026-11-25 | 完成 A10.3 验收：AgentRun/ToolCall 持久化、全终态生命周期、失败 runId 和 owner-scoped trace 查询；commits `9c9f88e`、`e8715a6` |
 | 28 | 2026-11-27 | 完成 A10.4.1/A10.4.2a/A10.4.2b1 验收：MCP stdio Server、Client/Adapter 边界、完整目录与 allowlist、Manager 生命周期和失败回滚；commit `1676e64` |
+| 29 | 2026-11-30 | 完成 A10.4.2b2a 验收：McpToolManager 接入 ToolRuntime 与 FastAPI lifespan，MCP/天气工具合并进 Registry，启动失败与 LIFO 关闭顺序有测试；commit `56c8e33` |
 
 ## 易错本
 
@@ -149,6 +150,10 @@
 - Pydantic 与 jsonschema 有两个不同的 `ValidationError`；参数校验必须捕获 `jsonschema.exceptions.ValidationError`，工具定义/字段校验才使用 Pydantic
 - MCP Server 的业务 `is_error=True` 是可交给模型恢复的工具结果；参数本地 Schema 错误应在调用前终止；未知调用失败与明确连接失败也必须分开
 - MCP Manager 必须在完整发现、allowlist 和公开名冲突检查都成功后才提交工具列表；任一 Server 失败通过 `AsyncExitStack` 关闭此前连接，不能部分注册
+- 应用启动必须先进入 `AsyncExitStack` 并登记早期资源，再等待后续资源启动；否则 ToolRuntime/MCP 启动失败时，先创建的 LLM client 无法被关闭
+- ToolRuntime 采用“完整返回或整体失败”：构造期资源只有工厂能访问，失败由工厂回滚；成功后才把长期资源所有权交给 lifespan ExitStack
+- ExitStack 按登记顺序的逆序关闭；当前登记为 LLM → HTTP tool client → MCP Manager，因此关闭为 MCP Manager → HTTP tool client → LLM
+- 运行时调用顺序与资源关闭顺序是两条独立线：AgentRun 先由 completion 得到 ToolCall，再执行工具并注入 ToolResult，最后再次 completion；LLM 不直接调用工具 client
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -570,11 +575,22 @@
 - 学到：Manager 是应用级资源协调器，不是每请求工厂；成功时只提交完整 Tool 集合，失败时通过同一 ExitStack 回滚所有已进入连接。
 - 学到：第二个 Server 启动失败时，第一个连接不会泄漏；启动成功后才保存 `tools` 与 `exit_stack`，形成原子启动边界。
 
-##### A10.4.2b2 FastAPI 接线 — 下一步
+##### A10.4.2b2a ToolRuntime 与 FastAPI lifespan — ✓ 2026-11-30（commit `56c8e33`）
 
 - 将 Manager 加入 `ToolRuntime`，在 FastAPI lifespan 中 `start()`/`aclose()`。
 - 把 Manager 返回的完整工具列表与现有天气工具一起注册进 `ToolRegistry`。
-- 验证启动失败关闭 HTTP/MCP 资源、应用关闭清理连接，以及非流式 Conversation API 能实际调用 MCP 工具。
+- 可复查测试：`backend/tests/test_llm_lifespan.py`、`backend/tests/test_tool_dependencies.py`。
+- 可运行证据：MCP 配置指向真实 Server 文件；registry 包含 `get_weather` 和 `mcp_travel_places_search_places`；ToolRuntime 启动或 registry 构造失败会关闭 HTTP/MCP 资源；lifespan 启动失败会关闭 LLM client。
+- 关闭顺序证据：`mcp_manager → tool_client → llm_client`。
+- 当前验证：目标测试 7 passed；完整 backend 219 passed；Ruff check/format 通过。
+- 学到：应用进入 lifespan 后应尽早建立 ExitStack 并登记已创建资源，再启动可能失败的后续依赖，避免构造失败泄漏。
+- 学到：构造期资源回滚由 factory 负责，成功返回后的运行期资源由 lifespan ExitStack 负责。
+
+##### A10.4.2b2b Conversation API 完整 MCP 调用 — 下一步
+
+- 通过非流式 Conversation API 和 fake Provider 触发 MCP ToolCall。
+- 证明 Orchestrator 从 Registry 执行 `McpToolAdapter`、取得 MCP ToolResult、再次调用 Provider，并原子保存本轮交换。
+- 覆盖 MCP 业务错误可恢复、参数错误不调用 MCP、连接/超时错误不保存半轮消息。
 
 #### A10.5 多工具与多 ToolCall — 后续
 
@@ -635,7 +651,7 @@
 
 ## 下一步
 
-下一步进入 A10.4.2b2：把 `McpToolManager` 接入 `ToolRuntime` 和 FastAPI lifespan，将 MCP Adapter 与天气工具一起注册进 Registry，并完成一次真实 Conversation API 工具调用。A10.4.1、A10.4.2a、A10.4.2b1 当前只是技术验证通过，尚未提交和正式验收，不能标为完成。
+下一步进入 A10.4.2b2b：通过非流式 Conversation API 和 fake Provider 完成 `ToolCall → McpToolAdapter → MCP ToolResult → 第二次 completion → Message 持久化` 的纵向链路，并覆盖可恢复业务错误与技术错误边界。
 
 后续顺序：
 

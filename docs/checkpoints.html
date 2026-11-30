@@ -342,6 +342,17 @@
       </ul>
       <blockquote>用真实 MCP 协议承载可控 fixture 工具，在应用边界完整发现并验证目录，把外部 SDK、外部 Schema 和连接生命周期封装在 Adapter/Manager 内；任何不完整目录或无完整启动证据的连接都整体失败，而不是向模型暴露部分能力。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">56c8e33</span><time>2026-11-30</time><h2>A10.4.2b2a ToolRuntime 与 lifespan 接线</h2></header>
+      <ul>
+        <li>把 McpToolManager 纳入 ToolRuntime，天气工具和 MCP Adapter 在应用启动时合并到同一个 ToolRegistry；请求路径继续只读取已完成的 runtime</li>
+        <li>McpServerConfig 指向独立 stdio Server 文件，MCP timeout 与目录页数/总数来自后端配置并受外层 Tool 预算约束</li>
+        <li>lifespan 在等待 ToolRuntime 启动前先进入 AsyncExitStack 并登记 LLM client close；MCP 启动失败时 LLM client 不会泄漏</li>
+        <li>ToolRuntime 构造失败由工厂回滚 HTTP/MCP 资源；成功后才把长期资源交给 lifespan，按 MCP Manager → HTTP client → LLM client 的 LIFO 顺序关闭</li>
+        <li>证据：<code>test_llm_lifespan.py</code> 与 <code>test_tool_dependencies.py</code>；目标 7 passed，完整 backend 219 passed，Ruff check/format 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>用构造期事务回滚和运行期 ExitStack 分别管理“未完成 Runtime”与“长期资源”，并按 LIFO 固定关闭顺序；模型与工具是 Orchestrator 的并列依赖，AgentRun 的调用顺序不能拿来推断资源关闭顺序。</blockquote>
+    </article>
   </div>
 </div>
 </body>
