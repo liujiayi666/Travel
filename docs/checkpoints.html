@@ -353,6 +353,17 @@
       </ul>
       <blockquote>用构造期事务回滚和运行期 ExitStack 分别管理“未完成 Runtime”与“长期资源”，并按 LIFO 固定关闭顺序；模型与工具是 Orchestrator 的并列依赖，AgentRun 的调用顺序不能拿来推断资源关闭顺序。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">1211850</span><time>2026-11-30</time><h2>A10.4.2b2b Conversation API 完整 MCP 调用</h2></header>
+      <ul>
+        <li>fake Provider 通过真实 Conversation Route/Service/Orchestrator 产生 MCP ToolCall，Registry 使用真实 McpToolAdapter，证明从模型决策到 Adapter 执行的完整边界</li>
+        <li>成功路径把 MCP structuredContent 转成 ToolResult，回填第二次 Provider 请求，并原子保存 user/assistant Message；runId 查询可看到 MCP 公开工具轨迹</li>
+        <li>Host JSON Schema 参数错误在调用 MCP 前终止，返回 <code>tool_invalid_arguments</code>；没有工具副作用和历史消息</li>
+        <li>MCP 业务 <code>is_error=True</code> 作为可恢复 ToolResult 交给模型降级；连接/调用技术故障则产生 failed AgentRun、稳定 502，并在 finally 释放 lease</li>
+        <li>证据：四条 MCP Conversation API 测试、完整 backend 223 passed、Ruff 与提交钩子的 frontend tests/build 全部通过</li>
+      </ul>
+      <blockquote>把“参数前置拒绝、可恢复工具结果、技术异常”分成三个边界：本地 Schema 错误不触发 MCP，Server 领域错误回填模型，运行期技术失败进入 failed Run；只有完整 exchange 才原子持久化。</blockquote>
+    </article>
   </div>
 </div>
 </body>

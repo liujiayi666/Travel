@@ -55,6 +55,7 @@
 | 27 | 2026-11-25 | 完成 A10.3 验收：AgentRun/ToolCall 持久化、全终态生命周期、失败 runId 和 owner-scoped trace 查询；commits `9c9f88e`、`e8715a6` |
 | 28 | 2026-11-27 | 完成 A10.4.1/A10.4.2a/A10.4.2b1 验收：MCP stdio Server、Client/Adapter 边界、完整目录与 allowlist、Manager 生命周期和失败回滚；commit `1676e64` |
 | 29 | 2026-11-30 | 完成 A10.4.2b2a 验收：McpToolManager 接入 ToolRuntime 与 FastAPI lifespan，MCP/天气工具合并进 Registry，启动失败与 LIFO 关闭顺序有测试；commit `56c8e33` |
+| 30 | 2026-11-30 | 完成 A10.4.2b2b 验收：Conversation API 经 fake Provider 和真实 McpToolAdapter 完成 MCP ToolCall、ToolResult 回填、二次 completion、Trace 与原子持久化；commit `1211850` |
 
 ## 易错本
 
@@ -154,6 +155,8 @@
 - ToolRuntime 采用“完整返回或整体失败”：构造期资源只有工厂能访问，失败由工厂回滚；成功后才把长期资源所有权交给 lifespan ExitStack
 - ExitStack 按登记顺序的逆序关闭；当前登记为 LLM → HTTP tool client → MCP Manager，因此关闭为 MCP Manager → HTTP tool client → LLM
 - 运行时调用顺序与资源关闭顺序是两条独立线：AgentRun 先由 completion 得到 ToolCall，再执行工具并注入 ToolResult，最后再次 completion；LLM 不直接调用工具 client
+- Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
+- MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -586,13 +589,19 @@
 - 学到：应用进入 lifespan 后应尽早建立 ExitStack 并登记已创建资源，再启动可能失败的后续依赖，避免构造失败泄漏。
 - 学到：构造期资源回滚由 factory 负责，成功返回后的运行期资源由 lifespan ExitStack 负责。
 
-##### A10.4.2b2b Conversation API 完整 MCP 调用 — 下一步
+##### A10.4.2b2b Conversation API 完整 MCP 调用 — ✓ 2026-11-30（commit `1211850`）
 
 - 通过非流式 Conversation API 和 fake Provider 触发 MCP ToolCall。
 - 证明 Orchestrator 从 Registry 执行 `McpToolAdapter`、取得 MCP ToolResult、再次调用 Provider，并原子保存本轮交换。
 - 覆盖 MCP 业务错误可恢复、参数错误不调用 MCP、连接/超时错误不保存半轮消息。
+- 可复查测试：`test_send_message_executes_mcp_tool_and_persists_final_exchange`、`test_mcp_tool_business_error_is_recoverable_by_model`、`test_mcp_invalid_arguments_fail_before_client_call`、`test_mcp_technical_failure_does_not_persist_partial_exchange`。
+- 可运行证据：成功响应和 `/api/runs/{runId}` 都记录 `mcp_travel_places_search_places`；第二次 Provider 请求包含配对的 ToolCall/ToolResult；历史仅保存完整 user/assistant exchange。
+- 失败证据：非法参数不会调用 MCP Client；业务 `is_error=True` 仍由模型完成降级；技术失败返回稳定 502、failed Run 落库、无半轮 Message，lease 最终释放。
+- 当前验证：MCP Conversation API 4 passed；完整 backend 223 passed；Ruff check/format 通过。
+- 学到：可恢复业务结果是 ToolResult，不是异常；运行期技术故障才是 ToolError 异常并产生 failed AgentRun。
+- 学到：Schema 结构合法不代表事实正确；groundedness 仍要通过 ToolResult 约束、提示词和后续 eval 验证。
 
-#### A10.5 多工具与多 ToolCall — 后续
+#### A10.5 多工具与多 ToolCall — 下一步
 
 - 扩展 Provider 契约以支持有序多 ToolCall。
 - 先做 allowlist、数量、call ID 和参数预检，再执行；只并行安全的只读工具，写工具默认串行。
@@ -651,7 +660,7 @@
 
 ## 下一步
 
-下一步进入 A10.4.2b2b：通过非流式 Conversation API 和 fake Provider 完成 `ToolCall → McpToolAdapter → MCP ToolResult → 第二次 completion → Message 持久化` 的纵向链路，并覆盖可恢复业务错误与技术错误边界。
+下一步进入 A10.5：升级 Provider 契约以承载有序多 ToolCall，明确批量预检、最大调用数、并行安全、部分失败与确定性结果顺序，并覆盖参数错误不产生任何工具副作用。
 
 后续顺序：
 
