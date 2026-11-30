@@ -164,6 +164,7 @@ class FakeConversationProvider:
 
 class FakeWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
@@ -202,6 +203,7 @@ class FakeWeatherTool:
 
 class DegradedWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
@@ -229,6 +231,7 @@ class DegradedWeatherTool:
 
 class InjectedWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
@@ -260,6 +263,7 @@ class InjectedWeatherTool:
 
 class FailingTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self, error: Exception) -> None:
         self.error = error
@@ -326,6 +330,7 @@ def make_mcp_places_adapter(client: FakeMcpClient) -> McpToolAdapter:
             input_schema=MCP_SEARCH_SCHEMA,
         ),
         client=client,
+        parallel_safe=True,
     )
 
 

@@ -27,6 +27,7 @@ def create_mcp_server_configs() -> tuple[McpServerConfig, ...]:
             command=sys.executable,
             args=(str(BACKEND_ROOT / "mcp_servers" / "travel_places" / "server.py"),),
             allowed_tools=frozenset({"search_places"}),
+            parallel_safe_tools=frozenset({"search_places"}),
             timeout=settings.mcp_timeout,
             max_tool_pages=settings.mcp_max_tool_pages,
             max_tools=settings.mcp_max_tools,

@@ -21,6 +21,7 @@ class McpServerConfig:
     timeout: float
     max_tool_pages: int = 10
     max_tools: int = 10
+    parallel_safe_tools: frozenset[str] = frozenset()
 
 
 type McpClientFactory = Callable[
@@ -71,6 +72,14 @@ def build_server_tools(
     descriptors: Sequence[McpToolDescriptor],
     client: McpClient,
 ) -> tuple[Tool, ...]:
+    unknown_parallel_tools = config.parallel_safe_tools - config.allowed_tools
+    if unknown_parallel_tools:
+        unknown_tools = ", ".join(sorted(unknown_parallel_tools))
+        raise McpInvalidToolDefinitionError(
+            f"MCP server {config.server_id} marks non-allowed tools "
+            f"as parallel-safe: {unknown_tools}"
+        )
+
     remote_names = [descriptor.remote_name for descriptor in descriptors]
     if len(remote_names) != len(set(remote_names)):
         raise McpInvalidToolDefinitionError(
@@ -93,6 +102,7 @@ def build_server_tools(
             ),
             descriptor=descriptor,
             client=client,
+            parallel_safe=descriptor.remote_name in config.parallel_safe_tools,
         )
         for descriptor in descriptors
         if descriptor.remote_name in config.allowed_tools

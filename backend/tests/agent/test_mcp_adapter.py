@@ -64,6 +64,7 @@ def make_adapter(result: McpCallResult) -> tuple[McpToolAdapter, FakeMcpClient]:
             input_schema=SEARCH_SCHEMA,
         ),
         client=client,
+        parallel_safe=True,
     )
     return adapter, client
 
@@ -169,6 +170,7 @@ def test_adapter_rejects_non_object_input_schema() -> None:
                 input_schema={"type": "array"},
             ),
             client=FakeMcpClient(McpCallResult(content=[], structured_content={}, is_error=False)),
+            parallel_safe=True,
         )
 
 
@@ -186,4 +188,5 @@ def test_adapter_rejects_malformed_object_input_schema() -> None:
                 },
             ),
             client=FakeMcpClient(McpCallResult(content=[], structured_content={}, is_error=False)),
+            parallel_safe=True,
         )

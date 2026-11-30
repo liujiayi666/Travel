@@ -52,6 +52,7 @@ class FakeMcpClient:
 def make_config(
     server_id: str,
     allowed_tools: set[str],
+    parallel_safe_tools: set[str] | None = None,
 ) -> McpServerConfig:
     return McpServerConfig(
         server_id=server_id,
@@ -59,6 +60,7 @@ def make_config(
         args=(),
         allowed_tools=frozenset(allowed_tools),
         timeout=1.0,
+        parallel_safe_tools=frozenset(parallel_safe_tools or set()),
     )
 
 
@@ -89,7 +91,11 @@ def test_make_public_tool_name_normalizes_remote_name() -> None:
 
 def test_build_server_tools_filters_allowlist_and_maps_names() -> None:
     client = FakeMcpClient(())
-    config = make_config("travel_places", {"search_places"})
+    config = make_config(
+        "travel_places",
+        {"search_places"},
+        {"search_places"},
+    )
 
     tools = build_server_tools(
         config=config,
@@ -101,6 +107,7 @@ def test_build_server_tools_filters_allowlist_and_maps_names() -> None:
     )
 
     assert [tool.definition.name for tool in tools] == ["mcp_travel_places_search_places"]
+    assert tools[0].parallel_safe is True
 
 
 def test_build_server_tools_rejects_missing_allowlisted_tool() -> None:
@@ -120,6 +127,19 @@ def test_build_server_tools_rejects_duplicate_remote_names() -> None:
                 make_descriptor("search_places"),
                 make_descriptor("search_places"),
             ),
+            client=FakeMcpClient(()),
+        )
+
+
+def test_build_server_tools_rejects_parallel_safe_tool_outside_allowlist() -> None:
+    with pytest.raises(McpInvalidToolDefinitionError):
+        build_server_tools(
+            config=make_config(
+                "travel_places",
+                {"search_places"},
+                {"write_places"},
+            ),
+            descriptors=(make_descriptor("search_places"),),
             client=FakeMcpClient(()),
         )
 

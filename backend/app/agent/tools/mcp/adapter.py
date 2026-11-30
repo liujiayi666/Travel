@@ -26,11 +26,13 @@ class McpToolAdapter(Tool):
         public_name: str,
         descriptor: McpToolDescriptor,
         client: McpClient,
+        parallel_safe: bool,
     ) -> None:
 
         self._server_id = server_id
         self._descriptor = descriptor
         self._client = client
+        self.parallel_safe = parallel_safe
 
         description = (descriptor.description or "").strip()
         if not description:

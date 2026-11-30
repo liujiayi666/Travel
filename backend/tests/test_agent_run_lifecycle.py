@@ -91,6 +91,7 @@ def make_tool_call(sequence: int) -> ToolCall:
 
 class RecordingWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []

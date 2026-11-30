@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.agent.context import AgentRuntimeContext
-from app.agent.contracts import ToolCall, ToolResult
+from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.errors import (
     AgentMaxStepsReachedError,
     AgentTokenBudgetExceededError,
@@ -19,6 +19,7 @@ from app.agent.tools.errors import (
     ToolExecutionError,
     ToolInvalidArgumentsError,
     ToolNotAllowedError,
+    ToolTimeoutError,
 )
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
@@ -76,6 +77,7 @@ class SequenceProvider:
 
 class RecordingWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
@@ -111,6 +113,7 @@ class RecordingWeatherTool:
 
 class DegradedWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
@@ -138,6 +141,7 @@ class DegradedWeatherTool:
 
 class FailingWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     async def validate(
         self,
@@ -156,6 +160,7 @@ class FailingWeatherTool:
 
 class BlockingWeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(self) -> None:
         self.started = asyncio.Event()
@@ -191,6 +196,160 @@ class PreflightWeatherTool(RecordingWeatherTool):
         self.validation_attempts.append(call)
         if call.id == self.invalid_call_id:
             raise ToolInvalidArgumentsError("Weather tool arguments are invalid")
+
+
+class CoordinatedParallelTool:
+    definition = WEATHER_DEFINITION
+    parallel_safe = True
+
+    def __init__(self) -> None:
+        self.started_count = 0
+        self.all_started = asyncio.Event()
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        self.started_count += 1
+        if self.started_count == 2:
+            self.all_started.set()
+
+        try:
+            await asyncio.wait_for(self.all_started.wait(), timeout=0.5)
+        except TimeoutError as exc:
+            raise AssertionError("parallel-safe tools did not overlap") from exc
+
+        delay = 0.03 if call.id == "call_parallel_1" else 0
+        await asyncio.sleep(delay)
+        return ToolResult(
+            call_id=call.id,
+            name=call.name,
+            status="success",
+            data={"call_id": call.id},
+            source="parallel-test",
+            observed_at=datetime.now(UTC),
+        )
+
+
+class CancellationProbeTool:
+    definition = WEATHER_DEFINITION
+    parallel_safe = True
+
+    def __init__(self) -> None:
+        self.blocking_started = asyncio.Event()
+        self.sibling_cancelled = asyncio.Event()
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        if call.id == "call_fail":
+            await self.blocking_started.wait()
+            raise ToolTimeoutError("parallel sibling failed")
+
+        self.blocking_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.sibling_cancelled.set()
+            raise
+        raise AssertionError("blocked tool must be cancelled")
+
+
+class BlockingParallelTool:
+    definition = WEATHER_DEFINITION
+    parallel_safe = True
+
+    def __init__(self) -> None:
+        self.started_count = 0
+        self.cancelled_count = 0
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        self.started_count += 1
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled_count += 1
+            raise
+        raise AssertionError("blocked parallel tool must be cancelled")
+
+
+class MixedSafetyTool:
+    def __init__(
+        self,
+        *,
+        name: str,
+        parallel_safe: bool,
+        concurrency: dict[str, int],
+    ) -> None:
+        self.definition = ToolDefinition(
+            name=name,
+            description=f"Mixed safety test tool {name}",
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        )
+        self.parallel_safe = parallel_safe
+        self._concurrency = concurrency
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        self._concurrency["active"] += 1
+        self._concurrency["max_active"] = max(
+            self._concurrency["max_active"],
+            self._concurrency["active"],
+        )
+        try:
+            await asyncio.sleep(0.02)
+            return ToolResult(
+                call_id=call.id,
+                name=call.name,
+                status="success",
+                data={"call_id": call.id},
+                source="mixed-safety-test",
+                observed_at=datetime.now(UTC),
+            )
+        finally:
+            self._concurrency["active"] -= 1
 
 
 class SlowProvider:
@@ -393,6 +552,173 @@ async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
     assert [message.tool_result.call_id for message in follow_up[-2:]] == [
         first_call.id,
         second_call.id,
+    ]
+
+
+@pytest.mark.anyio
+async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None:
+    first_call = ToolCall(
+        id="call_parallel_1",
+        name="get_weather",
+        arguments={},
+    )
+    second_call = ToolCall(
+        id="call_parallel_2",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            ),
+            LlmResponse(
+                message=LlmAssistantMessage(content="并行结果已汇总。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    tool = CoordinatedParallelTool()
+    trace = AgentRunTrace()
+
+    result = await run_agent(
+        provider,
+        ToolRegistry([tool]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=trace,
+    )
+
+    assert result.message.content == "并行结果已汇总。"
+    follow_up = provider.requests[1].messages
+    assert isinstance(follow_up[-3], LlmToolCallsMessage)
+    assert follow_up[-3].tool_calls == (first_call, second_call)
+    assert isinstance(follow_up[-2], LlmToolResultMessage)
+    assert isinstance(follow_up[-1], LlmToolResultMessage)
+    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+        first_call.id,
+        second_call.id,
+    ]
+    assert [item.call_id for item in trace.tool_calls] == [
+        first_call.id,
+        second_call.id,
+    ]
+
+
+@pytest.mark.anyio
+async def test_mixed_safety_batch_falls_back_to_serial_execution() -> None:
+    concurrency = {"active": 0, "max_active": 0}
+    safe_tool = MixedSafetyTool(
+        name="safe_tool",
+        parallel_safe=True,
+        concurrency=concurrency,
+    )
+    unsafe_tool = MixedSafetyTool(
+        name="unsafe_tool",
+        parallel_safe=False,
+        concurrency=concurrency,
+    )
+    calls = (
+        ToolCall(id="call_safe", name="safe_tool", arguments={}),
+        ToolCall(id="call_unsafe", name="unsafe_tool", arguments={}),
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(tool_calls=calls, usage=DEFAULT_USAGE),
+            LlmResponse(
+                message=LlmAssistantMessage(content="混合批次完成。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+
+    result = await run_agent(
+        provider,
+        ToolRegistry([safe_tool, unsafe_tool]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+    )
+
+    assert result.message.content == "混合批次完成。"
+    assert concurrency["max_active"] == 1
+
+
+@pytest.mark.anyio
+async def test_parallel_technical_failure_cancels_sibling_and_orders_trace() -> None:
+    blocking_call = ToolCall(
+        id="call_blocking",
+        name="get_weather",
+        arguments={},
+    )
+    failing_call = ToolCall(
+        id="call_fail",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(blocking_call, failing_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+    tool = CancellationProbeTool()
+    trace = AgentRunTrace()
+
+    with pytest.raises(ToolTimeoutError):
+        await run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=trace,
+        )
+
+    assert tool.sibling_cancelled.is_set()
+    assert [(item.call_id, item.status, item.error_code) for item in trace.tool_calls] == [
+        (blocking_call.id, "failed", "cancelled"),
+        (failing_call.id, "failed", "tool_timeout"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_agent_deadline_cancels_all_parallel_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "agent_run_timeout", 0.01)
+    calls = (
+        ToolCall(id="call_block_1", name="get_weather", arguments={}),
+        ToolCall(id="call_block_2", name="get_weather", arguments={}),
+    )
+    provider = SequenceProvider([LlmResponse(tool_calls=calls, usage=DEFAULT_USAGE)])
+    tool = BlockingParallelTool()
+    trace = AgentRunTrace()
+
+    with pytest.raises(LlmTimeoutError, match="Agent run timed out"):
+        await run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=trace,
+        )
+
+    assert tool.started_count == 2
+    assert tool.cancelled_count == 2
+    assert [(item.call_id, item.error_code) for item in trace.tool_calls] == [
+        ("call_block_1", "cancelled"),
+        ("call_block_2", "cancelled"),
     ]
 
 

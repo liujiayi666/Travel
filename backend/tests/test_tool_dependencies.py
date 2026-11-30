@@ -20,6 +20,7 @@ class FakeHttpClient:
 
 class FakeMcpTool:
     def __init__(self, name: str) -> None:
+        self.parallel_safe = True
         self.definition = ToolDefinition(
             name=name,
             description=f"Fake MCP tool {name}",
@@ -89,6 +90,7 @@ def test_create_mcp_server_configs_describes_local_stdio_server() -> None:
     config = configs[0]
     assert config.server_id == "travel_places"
     assert config.allowed_tools == frozenset({"search_places"})
+    assert config.parallel_safe_tools == frozenset({"search_places"})
     assert config.command == sys.executable
     assert Path(config.args[0]).is_file()
 

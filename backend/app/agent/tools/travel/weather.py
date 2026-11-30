@@ -255,6 +255,7 @@ WEATHER_DEFINITION = ToolDefinition(
 
 class WeatherTool:
     definition = WEATHER_DEFINITION
+    parallel_safe = True
 
     def __init__(
         self,

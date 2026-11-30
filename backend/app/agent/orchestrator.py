@@ -5,12 +5,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from app.agent.context import AgentRuntimeContext
-from app.agent.contracts import ToolResult
+from app.agent.contracts import ToolCall, ToolResult
 from app.agent.errors import (
     AgentMaxStepsReachedError,
     AgentTokenBudgetExceededError,
     AgentToolCallLimitError,
 )
+from app.agent.tools.base import Tool
 from app.agent.tools.errors import ToolError
 from app.agent.tools.registry import ToolRegistry
 from app.agent.trace import AgentRunTrace
@@ -34,6 +35,164 @@ class AgentRunResult:
     steps: int
     usage: LlmUsage
     estimated_cost_usd: Decimal | None
+
+
+type PreparedToolCall = tuple[ToolCall, Tool]
+
+
+def _record_failed_tool(
+    trace: AgentRunTrace,
+    *,
+    call: ToolCall,
+    error_code: str,
+    started_at: datetime,
+    started_monotonic: float,
+) -> None:
+    trace.record_tool(
+        call_id=call.id,
+        tool_name=call.name,
+        status="failed",
+        error_code=error_code,
+        started_at=started_at,
+        started_monotonic=started_monotonic,
+    )
+
+
+async def _execute_serial_tools(
+    prepared_calls: list[PreparedToolCall],
+    *,
+    context: AgentRuntimeContext,
+    trace: AgentRunTrace,
+) -> list[ToolResult]:
+    tool_results: list[ToolResult] = []
+
+    for call, tool in prepared_calls:
+        started_at = datetime.now(UTC)
+        started_monotonic = time.perf_counter()
+
+        try:
+            tool_result = await tool.execute(call, context)
+        except asyncio.CancelledError:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code="cancelled",
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        except ToolError as exc:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code=exc.code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        except Exception:
+            _record_failed_tool(
+                trace,
+                call=call,
+                error_code="tool_execution_error",
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            raise
+        else:
+            trace.record_tool(
+                call_id=call.id,
+                tool_name=call.name,
+                status=tool_result.status,
+                error_code=tool_result.error_code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            tool_results.append(tool_result)
+
+    return tool_results
+
+
+async def _execute_parallel_tools(
+    prepared_calls: list[PreparedToolCall],
+    *,
+    context: AgentRuntimeContext,
+    trace: AgentRunTrace,
+) -> list[ToolResult]:
+    attempts = [
+        (
+            call,
+            tool,
+            datetime.now(UTC),
+            time.perf_counter(),
+        )
+        for call, tool in prepared_calls
+    ]
+    results: dict[int, ToolResult] = {}
+    failures: dict[int, BaseException] = {}
+    caller_cancelled = False
+
+    async def execute_one(
+        index: int,
+        call: ToolCall,
+        tool: Tool,
+    ) -> None:
+        try:
+            result = await tool.execute(call, context)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            failures[index] = exc
+            raise
+        else:
+            results[index] = result
+
+    try:
+        async with asyncio.TaskGroup() as task_group:
+            for index, (call, tool, _, _) in enumerate(attempts):
+                task_group.create_task(execute_one(index, call, tool))
+    except BaseExceptionGroup:
+        pass
+    except asyncio.CancelledError:
+        caller_cancelled = True
+
+    # Trace order follows model ToolCall order, not completion order.
+    for index, (call, _, started_at, started_monotonic) in enumerate(attempts):
+        result = results.get(index)
+        if result is not None:
+            trace.record_tool(
+                call_id=call.id,
+                tool_name=call.name,
+                status=result.status,
+                error_code=result.error_code,
+                started_at=started_at,
+                started_monotonic=started_monotonic,
+            )
+            continue
+
+        failure = failures.get(index)
+        if failure is None:
+            error_code = "cancelled"
+        elif isinstance(failure, ToolError):
+            error_code = failure.code
+        else:
+            error_code = "tool_execution_error"
+
+        _record_failed_tool(
+            trace,
+            call=call,
+            error_code=error_code,
+            started_at=started_at,
+            started_monotonic=started_monotonic,
+        )
+
+    if failures:
+        raise failures[min(failures)]
+
+    if caller_cancelled or len(results) != len(attempts):
+        raise asyncio.CancelledError()
+
+    return [results[index] for index in range(len(attempts))]
 
 
 async def run_agent(
@@ -147,54 +306,22 @@ async def run_agent(
                         )
                         raise
 
-                tool_results: list[ToolResult] = []
+                should_run_parallel = len(prepared_calls) > 1 and all(
+                    tool.parallel_safe for _, tool in prepared_calls
+                )
 
-                for call, tool in prepared_calls:
-                    started_at = datetime.now(UTC)
-                    started_monotonic = time.perf_counter()
-
-                    try:
-                        tool_result = await tool.execute(call, context)
-                    except asyncio.CancelledError:
-                        trace.record_tool(
-                            call_id=call.id,
-                            tool_name=call.name,
-                            status="failed",
-                            error_code="cancelled",
-                            started_at=started_at,
-                            started_monotonic=started_monotonic,
-                        )
-                        raise
-                    except ToolError as exc:
-                        trace.record_tool(
-                            call_id=call.id,
-                            tool_name=call.name,
-                            status="failed",
-                            error_code=exc.code,
-                            started_at=started_at,
-                            started_monotonic=started_monotonic,
-                        )
-                        raise
-                    except Exception:
-                        trace.record_tool(
-                            call_id=call.id,
-                            tool_name=call.name,
-                            status="failed",
-                            error_code="tool_execution_error",
-                            started_at=started_at,
-                            started_monotonic=started_monotonic,
-                        )
-                        raise
-                    else:
-                        trace.record_tool(
-                            call_id=call.id,
-                            tool_name=call.name,
-                            status=tool_result.status,
-                            error_code=tool_result.error_code,
-                            started_at=started_at,
-                            started_monotonic=started_monotonic,
-                        )
-                        tool_results.append(tool_result)
+                if should_run_parallel:
+                    tool_results = await _execute_parallel_tools(
+                        prepared_calls,
+                        context=context,
+                        trace=trace,
+                    )
+                else:
+                    tool_results = await _execute_serial_tools(
+                        prepared_calls,
+                        context=context,
+                        trace=trace,
+                    )
 
                 messages.append(LlmToolCallsMessage(tool_calls=tool_calls))
                 messages.extend(LlmToolResultMessage(tool_result=result) for result in tool_results)
