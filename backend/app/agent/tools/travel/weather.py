@@ -5,6 +5,7 @@ from typing import Any, Protocol, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools.errors import (
     ToolError,
@@ -264,7 +265,11 @@ class WeatherTool:
         self._client = client
         self._timeout = timeout
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         if call.name != self.definition.name:
             raise ToolExecutionError("Tool name does not match weather executor")
 

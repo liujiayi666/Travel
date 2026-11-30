@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolResult
 from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
 from app.agent.models import AgentRun, AgentToolCall
@@ -90,7 +91,11 @@ class RecordingWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,

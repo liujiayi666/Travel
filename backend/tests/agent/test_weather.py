@@ -1,10 +1,12 @@
 import asyncio
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall
 from app.agent.tools.errors import (
     ToolExecutionError,
@@ -23,6 +25,13 @@ from app.agent.tools.travel.weather import (
     WeatherTool,
 )
 from app.core.config import Settings
+
+TEST_CONTEXT = AgentRuntimeContext(
+    user_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+    conversation_id=uuid.UUID("22222222-2222-2222-2222-222222222222"),
+    current_time=datetime(2026, 11, 30, 6, 0, tzinfo=UTC),
+    timezone="Asia/Shanghai",
+)
 
 GEOCODING_RESPONSE = {
     "results": [
@@ -224,7 +233,7 @@ async def test_weather_tool_returns_app_owned_success_result() -> None:
     tool = WeatherTool(client, timeout=1)
     call = make_call()
 
-    result = await tool.execute(call)
+    result = await tool.execute(call, TEST_CONTEXT)
 
     assert result.call_id == call.id
     assert result.name == "get_weather"
@@ -246,7 +255,8 @@ async def test_weather_tool_rejects_mismatched_tool_name() -> None:
                 id="call_1",
                 name="search_places",
                 arguments={},
-            )
+            ),
+            TEST_CONTEXT,
         )
 
 
@@ -255,7 +265,7 @@ async def test_weather_tool_timeout_is_a_tool_boundary_error() -> None:
     tool = WeatherTool(SlowWeatherClient(), timeout=0.001)
 
     with pytest.raises(ToolTimeoutError):
-        await tool.execute(make_call())
+        await tool.execute(make_call(), TEST_CONTEXT)
 
 
 @pytest.mark.anyio
@@ -281,7 +291,7 @@ async def test_weather_tool_maps_recoverable_errors_to_tool_result(
         timeout=1,
     )
 
-    result = await tool.execute(make_call())
+    result = await tool.execute(make_call(), TEST_CONTEXT)
 
     assert result.status == "error"
     assert result.error_code == expected_code

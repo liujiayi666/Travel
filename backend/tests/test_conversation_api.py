@@ -14,6 +14,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolResult
 from app.agent.tools.dependencies import get_tool_registry
 from app.agent.tools.errors import (
@@ -167,7 +168,11 @@ class FakeWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,
@@ -194,7 +199,11 @@ class DegradedWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,
@@ -210,7 +219,11 @@ class InjectedWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,
@@ -231,7 +244,11 @@ class FailingTool:
         self.error = error
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         raise self.error
 

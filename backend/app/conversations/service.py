@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from anyio import CancelScope
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.errors import (
     AgentMaxStepsReachedError,
     AgentTokenBudgetExceededError,
@@ -67,12 +69,27 @@ DEFAULT_CONVERSATION_TITLE = "New conversation"
 MAX_TITLE_CHARS = 50
 
 
+def build_runtime_prompt(context: AgentRuntimeContext) -> str:
+    return (
+        f"Trusted server current date: {context.current_date}. "
+        f"Application timezone: {context.timezone}. "
+        "Use this server date as authoritative when interpreting relative "
+        "dates such as today, tomorrow, and this week. When current or "
+        "forecast weather is requested, convert the resolved date to "
+        "get_weather's ISO date arguments instead of asking the user to "
+        "repeat a date already implied by context. "
+        "If the destination timezone may differ and the date boundary "
+        "matters, state the timezone assumption in the final answer."
+    )
+
+
 @dataclass(frozen=True)
 class PreparedMessageStream:
     conversation: Conversation
     request: LlmRequest
     content: str
     lease_token: uuid.UUID
+    runtime_context: AgentRuntimeContext
 
 
 @dataclass(frozen=True)
@@ -174,9 +191,14 @@ def build_context(
     *,
     history: list[Message],
     content: str,
+    runtime_context: AgentRuntimeContext,
 ) -> list[LlmMessage]:
-    system = LlmMessage(role="system", content=SYSTEM_PROMPT)
+    system = LlmMessage(
+        role="system",
+        content=f"{SYSTEM_PROMPT}\n\n{build_runtime_prompt(runtime_context)}",
+    )
     current = LlmMessage(role="user", content=content)
+
     remaining = settings.chat_context_max_chars - len(system.content) - len(current.content)
     selected: list[Message] = []
 
@@ -307,13 +329,26 @@ async def prepare_message_stream(
         await session.rollback()
         raise
 
+    zone = ZoneInfo(settings.app_timezone)
+    runtime_context = AgentRuntimeContext(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        current_time=datetime.now(zone),
+        timezone=settings.app_timezone,
+    )
+
     return PreparedMessageStream(
         conversation=conversation,
         request=LlmRequest(
-            messages=build_context(history=history, content=content),
+            messages=build_context(
+                history=history,
+                content=content,
+                runtime_context=runtime_context,
+            ),
         ),
         content=content,
         lease_token=lease_token,
+        runtime_context=runtime_context,
     )
 
 
@@ -471,6 +506,7 @@ async def send_message(
             provider,
             registry,
             prepared.request,
+            prepared.runtime_context,
             max_steps=settings.agent_max_steps,
             max_total_tokens=settings.agent_max_total_tokens,
             pricing=pricing,

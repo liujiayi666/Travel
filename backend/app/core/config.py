@@ -1,7 +1,8 @@
 from decimal import Decimal
 from typing import Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +41,8 @@ class Settings(BaseSettings):
     gemini_max_token: int = 1000
 
     conversation_lease_seconds: int = Field(default=90, gt=0)
+
+    app_timezone: str = "Asia/Shanghai"
 
     # 单次 HTTP request: 3s
     # 整个 Tool:        25s
@@ -112,6 +115,15 @@ class Settings(BaseSettings):
                 "llm_output_cost_per_million_usd must be configured together"
             )
         return self
+
+    @field_validator("app_timezone")
+    @classmethod
+    def validate_app_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Unknown timezone: {value}") from exc
+        return value
 
 
 settings = Settings()

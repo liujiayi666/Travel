@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
 from app.agent.tools.errors import ToolError
 from app.agent.tools.registry import ToolRegistry
@@ -34,6 +35,7 @@ async def run_agent(
     provider: LlmProvider,
     registry: ToolRegistry,
     request: LlmRequest,
+    context: AgentRuntimeContext,
     *,
     max_steps: int,
     max_total_tokens: int,
@@ -93,7 +95,7 @@ async def run_agent(
                 started_monotonic = time.perf_counter()
 
                 try:
-                    tool_result = await tool.execute(tool_call)
+                    tool_result = await tool.execute(tool_call, context)
                 except asyncio.CancelledError:
                     trace.record_tool(
                         call_id=tool_call.id,

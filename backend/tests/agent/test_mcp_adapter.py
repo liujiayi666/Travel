@@ -1,7 +1,10 @@
+import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall
 from app.agent.tools.errors import (
     McpInvalidResultError,
@@ -11,6 +14,13 @@ from app.agent.tools.errors import (
 )
 from app.agent.tools.mcp.adapter import McpToolAdapter
 from app.agent.tools.mcp.client import McpCallResult, McpToolDescriptor
+
+TEST_CONTEXT = AgentRuntimeContext(
+    user_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+    conversation_id=uuid.UUID("22222222-2222-2222-2222-222222222222"),
+    current_time=datetime(2026, 11, 30, 6, 0, tzinfo=UTC),
+    timezone="Asia/Shanghai",
+)
 
 SEARCH_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -79,7 +89,10 @@ async def test_adapter_maps_public_name_to_remote_name_and_success_result() -> N
         )
     )
 
-    result = await adapter.execute(make_call({"destination": "杭州"}))
+    result = await adapter.execute(
+        make_call({"destination": "杭州"}),
+        TEST_CONTEXT,
+    )
 
     assert adapter.definition.name == "mcp_travel_places_search_places"
     assert client.calls == [("search_places", {"destination": "杭州"})]
@@ -98,7 +111,10 @@ async def test_adapter_rejects_invalid_arguments_before_mcp_call() -> None:
     adapter, client = make_adapter(McpCallResult(content=[], structured_content={}, is_error=False))
 
     with pytest.raises(ToolInvalidArgumentsError):
-        await adapter.execute(make_call({"interests": ["museum"]}))
+        await adapter.execute(
+            make_call({"interests": ["museum"]}),
+            TEST_CONTEXT,
+        )
 
     assert client.calls == []
 
@@ -107,7 +123,10 @@ async def test_adapter_rejects_invalid_arguments_before_mcp_call() -> None:
 async def test_adapter_returns_recoverable_error_from_mcp_result() -> None:
     adapter, _ = make_adapter(McpCallResult(content=[], structured_content=None, is_error=True))
 
-    result = await adapter.execute(make_call({"destination": "杭州"}))
+    result = await adapter.execute(
+        make_call({"destination": "杭州"}),
+        TEST_CONTEXT,
+    )
 
     assert result.status == "error"
     assert result.error_code == "mcp_tool_error"
@@ -118,7 +137,10 @@ async def test_adapter_rejects_missing_structured_content() -> None:
     adapter, _ = make_adapter(McpCallResult(content=[], structured_content=None, is_error=False))
 
     with pytest.raises(McpInvalidResultError):
-        await adapter.execute(make_call({"destination": "杭州"}))
+        await adapter.execute(
+            make_call({"destination": "杭州"}),
+            TEST_CONTEXT,
+        )
 
 
 @pytest.mark.anyio
@@ -131,7 +153,7 @@ async def test_adapter_rejects_a_different_application_tool_name() -> None:
     )
 
     with pytest.raises(ToolExecutionError):
-        await adapter.execute(call)
+        await adapter.execute(call, TEST_CONTEXT)
 
     assert client.calls == []
 

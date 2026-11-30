@@ -1,13 +1,16 @@
 import asyncio
+import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolResult
 from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
-from app.agent.orchestrator import run_agent
+from app.agent.orchestrator import run_agent as _run_agent
 from app.agent.tools.errors import ToolExecutionError, ToolNotAllowedError
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
@@ -27,6 +30,23 @@ from app.llm.contracts import (
 from app.llm.errors import LlmTimeoutError
 
 DEFAULT_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
+TEST_CONTEXT = AgentRuntimeContext(
+    user_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+    conversation_id=uuid.UUID("22222222-2222-2222-2222-222222222222"),
+    current_time=datetime(2026, 11, 30, 14, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+    timezone="Asia/Shanghai",
+)
+
+
+async def run_agent(*args, **kwargs):
+    return await _run_agent(
+        args[0],
+        args[1],
+        args[2],
+        TEST_CONTEXT,
+        *args[3:],
+        **kwargs,
+    )
 
 
 class SequenceProvider:
@@ -50,9 +70,15 @@ class RecordingWeatherTool:
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
+        self.contexts: list[AgentRuntimeContext] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
+        self.contexts.append(context)
         return ToolResult(
             call_id=call.id,
             name=call.name,
@@ -72,7 +98,11 @@ class DegradedWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.calls.append(call)
         return ToolResult(
             call_id=call.id,
@@ -85,7 +115,11 @@ class DegradedWeatherTool:
 class FailingWeatherTool:
     definition = WEATHER_DEFINITION
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         raise ToolExecutionError("private upstream failure")
 
 
@@ -95,7 +129,11 @@ class BlockingWeatherTool:
     def __init__(self) -> None:
         self.started = asyncio.Event()
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         self.started.set()
         await asyncio.Event().wait()
         raise AssertionError("cancelled tool must not return")
@@ -219,6 +257,7 @@ async def test_agent_loop_executes_two_tools_and_preserves_tool_history() -> Non
     assert len(provider.requests) == 3
     assert [len(request.messages) for request in provider.requests] == [1, 3, 5]
     assert tool.calls == [first_call, second_call]
+    assert tool.contexts == [TEST_CONTEXT, TEST_CONTEXT]
 
     for request in provider.requests:
         assert request.tools == (WEATHER_DEFINITION,)

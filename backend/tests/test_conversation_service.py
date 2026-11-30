@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.context import AgentRuntimeContext
 from app.auth.models import User
 from app.conversations.errors import ConversationBusyError, ConversationNotFoundError
 from app.conversations.models import Conversation, Message
@@ -23,6 +25,7 @@ from app.conversations.service import (
     _persist_exchange,
     build_context,
     build_conversation_title,
+    build_runtime_prompt,
     list_conversations,
     list_messages,
     prepare_message_stream,
@@ -92,20 +95,38 @@ def test_build_context_keeps_newest_messages_within_character_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conversation_id = uuid.uuid4()
+    runtime_context = AgentRuntimeContext(
+        user_id=uuid.uuid4(),
+        conversation_id=conversation_id,
+        current_time=datetime(
+            2026,
+            11,
+            30,
+            14,
+            0,
+            tzinfo=ZoneInfo("Asia/Shanghai"),
+        ),
+        timezone="Asia/Shanghai",
+    )
+    system_content = f"{SYSTEM_PROMPT}\n\n{build_runtime_prompt(runtime_context)}"
     monkeypatch.setattr(
         settings,
         "chat_context_max_chars",
-        len(SYSTEM_PROMPT) + len("current") + 4,
+        len(system_content) + len("current") + 4,
     )
     history = [
         Message(conversation_id=conversation_id, role="user", content="old1"),
         Message(conversation_id=conversation_id, role="assistant", content="new1"),
     ]
 
-    context = build_context(history=history, content="current")
+    context = build_context(
+        history=history,
+        content="current",
+        runtime_context=runtime_context,
+    )
 
     assert [(message.role, message.content) for message in context] == [
-        ("system", SYSTEM_PROMPT),
+        ("system", system_content),
         ("assistant", "new1"),
         ("user", "current"),
     ]
@@ -534,11 +555,26 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
                 self.closed = True
 
     provider = ClosingProbeProvider()
+    user_id = uuid.uuid4()
+    conversation = Conversation(user_id=user_id, title="Stopped stream")
     prepared = PreparedMessageStream(
-        conversation=Conversation(user_id=uuid.uuid4(), title="Stopped stream"),
+        conversation=conversation,
         request=LlmRequest(messages=[LlmMessage(role="user", content="杭州玩两天")]),
         content="杭州玩两天",
         lease_token=uuid.uuid4(),
+        runtime_context=AgentRuntimeContext(
+            user_id=user_id,
+            conversation_id=conversation.id,
+            current_time=datetime(
+                2026,
+                11,
+                30,
+                14,
+                0,
+                tzinfo=ZoneInfo("Asia/Shanghai"),
+            ),
+            timezone="Asia/Shanghai",
+        ),
     )
 
     session = cast(AsyncSession, AsyncMock())

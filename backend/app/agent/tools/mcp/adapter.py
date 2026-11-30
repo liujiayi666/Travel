@@ -6,6 +6,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from jsonschema.validators import validator_for
 from pydantic import ValidationError as PydanticValidationError
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools.base import Tool
 from app.agent.tools.errors import (
@@ -47,7 +48,11 @@ class McpToolAdapter(Tool):
                 f"Invalid MCP tool definition: {descriptor.remote_name}"
             ) from exc
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
         if call.name != self.definition.name:
             raise ToolExecutionError("MCP adapter received a different tool call")
         try:
