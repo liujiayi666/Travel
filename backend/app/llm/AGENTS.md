@@ -8,7 +8,7 @@ These rules apply to `backend/app/llm/` and supplement the root and backend `AGE
 - Vendor-specific SDK imports, payload conversion, response parsing, and exception translation belong inside the provider adapter.
 - Keep provider construction/configuration in the existing dependency/runtime wiring. Do not create clients per request or hide global mutable clients in modules.
 - Keep provider selection, model name, base URL, and credentials in backend configuration/environment variables. Never expose credentials to frontend code or logs.
-- Preserve the OpenAI-compatible adapter design so DeepSeek remains the default and GLM can be selected through configuration.
+- Preserve the OpenAI-compatible adapter design so DeepSeek remains the default and GLM or Gemini can be selected through configuration.
 
 ## Request and response correctness
 
