@@ -168,6 +168,13 @@ class FakeWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
     async def execute(
         self,
         call: ToolCall,
@@ -199,6 +206,13 @@ class DegradedWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
     async def execute(
         self,
         call: ToolCall,
@@ -218,6 +232,13 @@ class InjectedWeatherTool:
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
 
     async def execute(
         self,
@@ -243,6 +264,13 @@ class FailingTool:
     def __init__(self, error: Exception) -> None:
         self.error = error
         self.calls: list[ToolCall] = []
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
 
     async def execute(
         self,

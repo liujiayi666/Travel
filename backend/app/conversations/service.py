@@ -18,6 +18,7 @@ from app.agent.context import AgentRuntimeContext
 from app.agent.errors import (
     AgentMaxStepsReachedError,
     AgentTokenBudgetExceededError,
+    AgentToolCallLimitError,
     attach_agent_run_id,
 )
 from app.agent.orchestrator import run_agent
@@ -511,6 +512,7 @@ async def send_message(
             max_total_tokens=settings.agent_max_total_tokens,
             pricing=pricing,
             trace=trace,
+            max_tool_calls_per_step=settings.agent_max_tool_calls_per_step,
         )
 
         duration_ms = _elapsed_ms(started_monotonic)
@@ -712,6 +714,9 @@ def _failure_code(exc: Exception) -> str:
 
     if isinstance(exc, ConversationNotFoundError):
         return "conversation_not_found"
+
+    if isinstance(exc, AgentToolCallLimitError):
+        return exc.code
 
     return "internal_error"
 

@@ -58,3 +58,14 @@ class AgentTokenBudgetExceededError(AgentRunError):
             f"Agent exceeded token budget after {steps} steps: "
             f"{input_tokens + output_tokens}/{max_total_tokens}"
         )
+
+
+class AgentToolCallLimitError(AgentRunError):
+    code = "agent_tool_call_limit"
+
+    def __init__(self, max_tool_calls: int, actual_tool_calls: int) -> None:
+        self.max_tool_calls = max_tool_calls
+        self.actual_tool_calls = actual_tool_calls
+        super().__init__(
+            f"Agent requested {actual_tool_calls} tools in one step; maximum is {max_tool_calls}"
+        )

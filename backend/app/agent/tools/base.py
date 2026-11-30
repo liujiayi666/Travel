@@ -8,3 +8,8 @@ class Tool(Protocol):
     definition: ToolDefinition
 
     async def execute(self, call: ToolCall, context: AgentRuntimeContext) -> ToolResult: ...
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None: ...

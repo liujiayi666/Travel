@@ -48,13 +48,10 @@ class McpToolAdapter(Tool):
                 f"Invalid MCP tool definition: {descriptor.remote_name}"
             ) from exc
 
-    async def execute(
-        self,
-        call: ToolCall,
-        context: AgentRuntimeContext,
-    ) -> ToolResult:
+    def _validate_call(self, call: ToolCall) -> None:
         if call.name != self.definition.name:
             raise ToolExecutionError("MCP adapter received a different tool call")
+
         try:
             jsonschema.validate(
                 instance=call.arguments,
@@ -62,6 +59,20 @@ class McpToolAdapter(Tool):
             )
         except JsonSchemaValidationError as exc:
             raise ToolInvalidArgumentsError("MCP tool arguments are invalid") from exc
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        self._validate_call(call)
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        self._validate_call(call)
 
         outcome = await self._client.call_tool(
             self._descriptor.remote_name,

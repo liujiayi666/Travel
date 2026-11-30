@@ -64,6 +64,7 @@ class Settings(BaseSettings):
 
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
+    agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
 
     @model_validator(mode="after")
     def validate_conversation_lease(self) -> Self:

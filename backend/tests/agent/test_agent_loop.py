@@ -9,9 +9,17 @@ import pytest
 
 from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolResult
-from app.agent.errors import AgentMaxStepsReachedError, AgentTokenBudgetExceededError
+from app.agent.errors import (
+    AgentMaxStepsReachedError,
+    AgentTokenBudgetExceededError,
+    AgentToolCallLimitError,
+)
 from app.agent.orchestrator import run_agent as _run_agent
-from app.agent.tools.errors import ToolExecutionError, ToolNotAllowedError
+from app.agent.tools.errors import (
+    ToolExecutionError,
+    ToolInvalidArgumentsError,
+    ToolNotAllowedError,
+)
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
 from app.agent.trace import AgentRunTrace
@@ -27,7 +35,7 @@ from app.llm.contracts import (
     LlmToolResultMessage,
     LlmUsage,
 )
-from app.llm.errors import LlmTimeoutError
+from app.llm.errors import LlmProviderError, LlmTimeoutError
 
 DEFAULT_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
 TEST_CONTEXT = AgentRuntimeContext(
@@ -39,6 +47,7 @@ TEST_CONTEXT = AgentRuntimeContext(
 
 
 async def run_agent(*args, **kwargs):
+    kwargs.setdefault("max_tool_calls_per_step", 4)
     return await _run_agent(
         args[0],
         args[1],
@@ -70,7 +79,15 @@ class RecordingWeatherTool:
 
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
+        self.validations: list[ToolCall] = []
         self.contexts: list[AgentRuntimeContext] = []
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        self.validations.append(call)
 
     async def execute(
         self,
@@ -98,6 +115,13 @@ class DegradedWeatherTool:
     def __init__(self) -> None:
         self.calls: list[ToolCall] = []
 
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
     async def execute(
         self,
         call: ToolCall,
@@ -115,6 +139,13 @@ class DegradedWeatherTool:
 class FailingWeatherTool:
     definition = WEATHER_DEFINITION
 
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
     async def execute(
         self,
         call: ToolCall,
@@ -129,6 +160,13 @@ class BlockingWeatherTool:
     def __init__(self) -> None:
         self.started = asyncio.Event()
 
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
     async def execute(
         self,
         call: ToolCall,
@@ -137,6 +175,22 @@ class BlockingWeatherTool:
         self.started.set()
         await asyncio.Event().wait()
         raise AssertionError("cancelled tool must not return")
+
+
+class PreflightWeatherTool(RecordingWeatherTool):
+    def __init__(self, *, invalid_call_id: str) -> None:
+        super().__init__()
+        self.invalid_call_id = invalid_call_id
+        self.validation_attempts: list[ToolCall] = []
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        self.validation_attempts.append(call)
+        if call.id == self.invalid_call_id:
+            raise ToolInvalidArgumentsError("Weather tool arguments are invalid")
 
 
 class SlowProvider:
@@ -295,6 +349,134 @@ async def test_agent_loop_executes_two_tools_and_preserves_tool_history() -> Non
         (2, second_call.id, "get_weather", "success", None),
     ]
     assert all(tool_trace.duration_ms >= 0 for tool_trace in trace.tool_calls)
+
+
+@pytest.mark.anyio
+async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
+    first_call = make_call(1)
+    second_call = make_call(2)
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            ),
+            LlmResponse(
+                message=LlmAssistantMessage(content="两个工具结果已汇总。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    tool = RecordingWeatherTool()
+    trace = AgentRunTrace()
+
+    result = await run_agent(
+        provider,
+        ToolRegistry([tool]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=trace,
+    )
+
+    assert result.message.content == "两个工具结果已汇总。"
+    assert tool.validations == [first_call, second_call]
+    assert tool.calls == [first_call, second_call]
+    assert [len(request.messages) for request in provider.requests] == [1, 4]
+
+    follow_up = provider.requests[1].messages
+    assert isinstance(follow_up[-3], LlmToolCallsMessage)
+    assert follow_up[-3].tool_calls == (first_call, second_call)
+    assert isinstance(follow_up[-2], LlmToolResultMessage)
+    assert isinstance(follow_up[-1], LlmToolResultMessage)
+    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+        first_call.id,
+        second_call.id,
+    ]
+
+
+@pytest.mark.anyio
+async def test_agent_loop_preflights_every_tool_before_executing_any() -> None:
+    first_call = make_call(1)
+    invalid_call = make_call(2)
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, invalid_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+    tool = PreflightWeatherTool(invalid_call_id=invalid_call.id)
+    trace = AgentRunTrace()
+
+    with pytest.raises(ToolInvalidArgumentsError):
+        await run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=trace,
+        )
+
+    assert tool.validation_attempts == [first_call, invalid_call]
+    assert tool.calls == []
+    assert [(item.call_id, item.error_code) for item in trace.tool_calls] == [
+        (invalid_call.id, "tool_invalid_arguments")
+    ]
+
+
+@pytest.mark.anyio
+async def test_agent_loop_rejects_tool_batch_over_limit_before_validation() -> None:
+    calls = (make_call(1), make_call(2), make_call(3))
+    provider = SequenceProvider([LlmResponse(tool_calls=calls, usage=DEFAULT_USAGE)])
+    tool = RecordingWeatherTool()
+
+    with pytest.raises(AgentToolCallLimitError):
+        await run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+        )
+
+    assert tool.validations == []
+    assert tool.calls == []
+
+
+@pytest.mark.anyio
+async def test_agent_loop_rejects_duplicate_call_ids_before_validation() -> None:
+    first_call = make_call(1)
+    duplicate_call = first_call.model_copy(update={"arguments": {}})
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, duplicate_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+    tool = RecordingWeatherTool()
+
+    with pytest.raises(LlmProviderError, match="duplicate tool call ids"):
+        await run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+        )
+
+    assert tool.validations == []
+    assert tool.calls == []
 
 
 @pytest.mark.anyio
