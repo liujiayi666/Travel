@@ -16,6 +16,7 @@ dependencies = [
     "httpx>=0.28",
     "mcp>=2.3.0",
     "jsonschema>=4.26",
+    "httpx2>=2.16",
 ]
 
 [dependency-groups]

@@ -1,22 +1,30 @@
+import asyncio
 import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
+import httpx2
 from mcp import Client as SdkClient
-from mcp import StdioServerParameters
+from mcp import MCPError, StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+from pydantic import SecretStr
 
 from app.agent.tools.base import Tool
-from app.agent.tools.errors import McpInvalidToolDefinitionError
+from app.agent.tools.errors import (
+    McpConnectionError,
+    McpInvalidToolDefinitionError,
+    ToolError,
+    ToolTimeoutError,
+)
 from app.agent.tools.mcp.adapter import McpToolAdapter
 from app.agent.tools.mcp.client import McpClient, McpToolDescriptor, SdkMcpClient
 
 
-@dataclass(frozen=True)
-class McpServerConfig:
+@dataclass(frozen=True, kw_only=True)
+class McpServerPolicy:
     server_id: str
-    command: str
-    args: tuple[str, ...]
     allowed_tools: frozenset[str]
     timeout: float
     max_tool_pages: int = 10
@@ -24,10 +32,59 @@ class McpServerConfig:
     parallel_safe_tools: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True, kw_only=True)
+class McpServerConfig(McpServerPolicy):
+    command: str
+    args: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class StreamableHttpMcpServerConfig(McpServerPolicy):
+    url: str
+    max_sse_event_bytes: int = 1_048_576
+    headers: tuple[tuple[str, SecretStr], ...] = ()
+
+    def __post_init__(self) -> None:
+        parsed = urlsplit(self.url)
+
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("MCP URL must use http or https")
+        if parsed.hostname is None:
+            raise ValueError("MCP URL must include a hostname")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("MCP URL must not contain credentials")
+
+        is_loopback = parsed.hostname in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }
+        if parsed.scheme == "http" and not is_loopback:
+            raise ValueError("non-local MCP URLs must use https")
+        if self.max_sse_event_bytes < 1:
+            raise ValueError("max_sse_event_bytes must be positive")
+        if self.timeout <= 0:
+            raise ValueError("timeout must be positive")
+
+
+type AnyMcpServerConfig = McpServerConfig | StreamableHttpMcpServerConfig
+
+
 type McpClientFactory = Callable[
-    [McpServerConfig],
+    [AnyMcpServerConfig],
     AbstractAsyncContextManager[McpClient],
 ]
+
+
+def _exception_group_contains(
+    exc: BaseException,
+    exception_types: tuple[type[BaseException], ...],
+) -> bool:
+    if isinstance(exc, exception_types):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_exception_group_contains(child, exception_types) for child in exc.exceptions)
+    return False
 
 
 @asynccontextmanager
@@ -36,16 +93,80 @@ async def connect_stdio_client(
 ) -> AsyncGenerator[McpClient]:
     parameters = StdioServerParameters(command=config.command, args=list(config.args))
 
-    async with SdkClient(
+    async with SdkClient(  # mp sdk client
         parameters,
         read_timeout_seconds=config.timeout,
     ) as sdk_client:
-        yield SdkMcpClient(
+        yield SdkMcpClient(  # 自己加工的client
             sdk_client,
             timeout=config.timeout,
             max_tool_pages=config.max_tool_pages,
             max_tools=config.max_tools,
         )
+
+
+@asynccontextmanager
+async def connect_streamable_http_client(
+    config: StreamableHttpMcpServerConfig,
+) -> AsyncGenerator[McpClient]:
+    headers = {name: value.get_secret_value() for name, value in config.headers}
+
+    try:
+        async with httpx2.AsyncClient(
+            headers=headers,
+            timeout=httpx2.Timeout(config.timeout),
+        ) as http_client:
+            transport = streamable_http_client(
+                config.url,
+                http_client=http_client,
+                terminate_on_close=True,
+                max_sse_event_size=config.max_sse_event_bytes,
+            )
+
+            async with SdkClient(
+                transport,
+                read_timeout_seconds=config.timeout,
+            ) as sdk_client:
+                yield SdkMcpClient(
+                    sdk_client,
+                    timeout=config.timeout,
+                    max_tool_pages=config.max_tool_pages,
+                    max_tools=config.max_tools,
+                )
+    except ToolError:
+        raise
+    except BaseExceptionGroup as exc:
+        if _exception_group_contains(exc, (asyncio.CancelledError,)):
+            raise asyncio.CancelledError() from exc
+        if _exception_group_contains(
+            exc,
+            (TimeoutError, httpx2.TimeoutException),
+        ):
+            raise ToolTimeoutError("MCP HTTP connection timed out") from exc
+        raise McpConnectionError("MCP HTTP connection failed") from exc
+    except (TimeoutError, httpx2.TimeoutException) as exc:
+        raise ToolTimeoutError("MCP HTTP connection timed out") from exc
+    except (MCPError, httpx2.RequestError, OSError) as exc:
+        raise McpConnectionError("MCP HTTP connection failed") from exc
+    except Exception as exc:
+        raise McpConnectionError("MCP HTTP connection failed") from exc
+
+
+@asynccontextmanager
+async def connect_mcp_client(
+    config: AnyMcpServerConfig,
+) -> AsyncGenerator[McpClient]:
+    if isinstance(config, McpServerConfig):
+        async with connect_stdio_client(config) as client:
+            yield client
+        return
+
+    if isinstance(config, StreamableHttpMcpServerConfig):
+        async with connect_streamable_http_client(config) as client:
+            yield client
+        return
+
+    raise TypeError(f"Unsupported MCP config: {type(config).__name__}")
 
 
 def make_public_tool_name(
@@ -68,7 +189,7 @@ def make_public_tool_name(
 
 def build_server_tools(
     *,
-    config: McpServerConfig,
+    config: McpServerPolicy,
     descriptors: Sequence[McpToolDescriptor],
     client: McpClient,
 ) -> tuple[Tool, ...]:
@@ -112,9 +233,9 @@ def build_server_tools(
 class McpToolManager:
     def __init__(
         self,
-        configs: Sequence[McpServerConfig],
+        configs: Sequence[AnyMcpServerConfig],
         *,
-        client_factory: McpClientFactory = connect_stdio_client,
+        client_factory: McpClientFactory = connect_mcp_client,
     ) -> None:
 
         self._configs = tuple(configs)
