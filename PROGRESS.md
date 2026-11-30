@@ -60,6 +60,7 @@
 | 32 | 2026-11-30 | 完成 A10.5.2 验收：多 ToolCall 全量预检、每步调用上限、call ID 唯一性、稳定串行执行、Trace 顺序与失败无半轮持久化；commits `fce5ead`、`d987c3b` |
 | 33 | 2026-11-30 | 完成 A10.5.3 验收：显式并行安全策略、MCP 默认串行安全白名单、只读批次并行、兄弟任务取消、deadline 清理和稳定结果顺序；commit `be0a02a` |
 | 34 | 2026-11-30 | 完成 A10.6.1 验收：Streamable HTTP MCP transport、本地 HTTP Server、URL 安全校验、连接错误映射和真实 HTTP 发现/调用契约测试；commit `2745615` |
+| 35 | 2026-11-30 | PR #38 后续加固：并行 caller cancellation 优先级、地点推荐 grounded 约束和 Compose 可选本地 env；commits `11c88e7`、`708ad82`、`cdfe44e` |
 
 ## 易错本
 
