@@ -59,6 +59,7 @@
 | 31 | 2026-11-30 | 完成 A10.5.0/A10.5.1 验收：可信 AgentRuntimeContext、服务端当前日期注入、Provider 多 ToolCall 归一化与单调用兼容链路；commits `bf6f15f`、`1f9973b` |
 | 32 | 2026-11-30 | 完成 A10.5.2 验收：多 ToolCall 全量预检、每步调用上限、call ID 唯一性、稳定串行执行、Trace 顺序与失败无半轮持久化；commits `fce5ead`、`d987c3b` |
 | 33 | 2026-11-30 | 完成 A10.5.3 验收：显式并行安全策略、MCP 默认串行安全白名单、只读批次并行、兄弟任务取消、deadline 清理和稳定结果顺序；commit `be0a02a` |
+| 34 | 2026-11-30 | 完成 A10.6.1 验收：Streamable HTTP MCP transport、本地 HTTP Server、URL 安全校验、连接错误映射和真实 HTTP 发现/调用契约测试；commit `2745615` |
 
 ## 易错本
 
@@ -167,6 +168,8 @@
 - `parallel_safe` 是 Host 执行策略，不是工具名猜测或 MCP 的 `readOnlyHint`；默认必须串行，只有明确配置的只读、无共享状态、可取消工具才可并行
 - 一个混合批次只要包含 `parallel_safe=False` 就整批串行；没有工具依赖图时，不能证明只读工具与写工具的相对顺序不会影响结果
 - 并行任务技术失败时，已完成结果、失败异常和未完成取消分别处理；Trace 仍按模型 ToolCall 顺序记录，不能按任务完成顺序
+- MCP SDK v2 Streamable HTTP transport 使用 `httpx2`，与天气工具使用的 `httpx` 是不同依赖；传输差异必须封装在 MCP Manager/Client
+- 远程 MCP URL 不得内嵌账号密码，非 loopback 的 HTTP 必须拒绝；认证头使用 `SecretStr`，不能进入模型、响应或日志
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
@@ -656,11 +659,25 @@
 - 学到：并行安全的判断依据是只读、无共享可变状态、无兄弟顺序依赖、可取消和资源边界明确，不是“GET 请求”或 MCP 自报只读。
 - 学到：`caller_cancelled=True` 只表示外部取消或 deadline；普通兄弟任务取消不会写入 failures，而是在 Trace 中记录 `cancelled`。
 
-#### A10.6 远程 MCP — 下一步
+### A10.6 远程 MCP — 进行中
 
-- 接入 Streamable HTTP、认证头、结果大小、重连和关闭边界。
-- 不对结果未知的写工具自动重放。
-- 验证远程工具默认串行，只有配置显式声明的只读工具可进入并行批次。
+#### A10.6.1 Streamable HTTP Transport 最小闭环 — ✓ 2026-11-30（commit `2745615`）
+
+- 接入 MCP SDK v2 Streamable HTTP transport、httpx2 client、SSE event 大小限制和关闭链。
+- stdio 与 HTTP 共用 allowlist、工具命名、并行策略、Adapter、Registry 和 Trace。
+- 配置边界：`McpServerPolicy` 统一目录/超时/并行策略；stdio 与 HTTP 只拆 transport 字段。
+- URL 安全：只允许 HTTP/HTTPS；拒绝内嵌账号密码；非 loopback HTTP 拒绝；SSE 事件大小有上限。
+- 生命周期：HTTP client、Streamable transport、MCP session 和清理链由 async context 管理；连接初始化错误稳定映射为 timeout/connection 错误。
+- 可复查测试：`test_manager_discovers_and_calls_streamable_http_server`、`test_http_connection_failure_is_a_manager_start_error`、`test_streamable_http_config_rejects_unsafe_url`、`test_streamable_http_config_rejects_invalid_event_size`。
+- 当前验证：HTTP 专项 7 passed；完整 backend 263 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：远程 transport 只改变 Client 内部连接方式，Adapter、Registry、Orchestrator、ToolResult 和 Trace 契约保持不变。
+
+#### A10.6.2 远程 MCP 应用配置与认证 — 下一步
+
+- 从后端配置构造远程 MCP Server，不把 URL 或认证头交给用户/模型。
+- 验证认证头不进入日志、异常、ToolResult 或前端。
+- 增加远程 Server 的不可用、认证失败、重定向拒绝和关闭清理测试。
+- 在配置层继续强制远程工具默认串行，只有显式只读白名单可并行。
 
 #### A10.7 工具事件 SSE — 后续
 
@@ -710,7 +727,7 @@
 
 ## 下一步
 
-下一步进入 A10.6：在现有 MCP stdio Adapter 之后接入 Streamable HTTP，补充认证、超时、响应大小、连接恢复和远程工具默认串行策略。
+下一步进入 A10.6.2：把 Streamable HTTP Remote MCP 接入后端配置与认证边界，验证密钥不泄漏、远程工具默认串行和连接失败收敛。
 
 后续顺序：
 
@@ -726,7 +743,7 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.3 ✓；A10.4 技术验证中）
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 进行中）
 14. A7.4.1：Runtime 一致性收尾 — 暂缓
 15. A11：RAG 知识检索工具
 16. A12：Conversation 历史治理与高级压缩
