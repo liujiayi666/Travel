@@ -376,6 +376,18 @@
       </ul>
       <blockquote>把可信执行上下文与模型消息上下文分开，让模型只能看到派生日期而不接触内部身份；同时先建立有序多 ToolCall 协议，再在下一层实现全批次预检和受控执行，避免“Provider 能返回多个”就直接产生不可回滚的部分工具副作用。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">fce5ead · d987c3b</span><time>2026-11-30</time><h2>A10.5.2 批量预检与稳定串行执行</h2></header>
+      <ul>
+        <li>多 ToolCall 在执行前统一检查每步数量上限、call ID 唯一性、全部 allowlist、最后一步限制和全部参数 Schema；任一检查失败都不会执行该批次</li>
+        <li>Tool 契约拆成无副作用的 <code>validate()</code> 和实际的 <code>execute()</code>；只有整批 validate 成功后才开始按 Provider 顺序串行执行</li>
+        <li>执行后追加一条批量 assistant ToolCalls 消息和按顺序配对的多条 tool 结果消息，保证 OpenAI-compatible 上下文结构正确</li>
+        <li>调用超限使用稳定 <code>agent_tool_call_limit</code>；失败 Run 落库且 lease 释放，但超限或预检失败不会产生工具副作用或半轮 Message</li>
+        <li>技术失败发生在后续工具时，保留此前成功与当前失败的 ToolCall Trace，但 Run failed、无 Message；已产生的外部副作用不能自动回滚</li>
+        <li>证据：批次顺序、全量预检、数量上限、重复 call ID、失败 Run 和 HTTP 错误映射测试；完整 backend 251 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把“验证整批”与“执行整批”严格分阶段，先排除非法参数和未授权工具，再以确定性顺序执行；串行不是性能终态，而是引入并发前先固定副作用、Trace、失败和消息配对语义的安全基线。</blockquote>
+    </article>
   </div>
 </div>
 </body>

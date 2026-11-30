@@ -57,6 +57,7 @@
 | 29 | 2026-11-30 | 完成 A10.4.2b2a 验收：McpToolManager 接入 ToolRuntime 与 FastAPI lifespan，MCP/天气工具合并进 Registry，启动失败与 LIFO 关闭顺序有测试；commit `56c8e33` |
 | 30 | 2026-11-30 | 完成 A10.4.2b2b 验收：Conversation API 经 fake Provider 和真实 McpToolAdapter 完成 MCP ToolCall、ToolResult 回填、二次 completion、Trace 与原子持久化；commit `1211850` |
 | 31 | 2026-11-30 | 完成 A10.5.0/A10.5.1 验收：可信 AgentRuntimeContext、服务端当前日期注入、Provider 多 ToolCall 归一化与单调用兼容链路；commits `bf6f15f`、`1f9973b` |
+| 32 | 2026-11-30 | 完成 A10.5.2 验收：多 ToolCall 全量预检、每步调用上限、call ID 唯一性、稳定串行执行、Trace 顺序与失败无半轮持久化；commits `fce5ead`、`d987c3b` |
 
 ## 易错本
 
@@ -160,6 +161,8 @@
 - 一条 assistant 消息可以携带多个 ToolCall；每个 ToolResult 必须是独立的 `role="tool"` 消息并用 `tool_call_id` 配对，不能把工具结果混入 assistant 内容
 - Provider 能完整解析多个 ToolCall 不代表 Orchestrator 能执行批次；批次执行前必须先做全量预检，否则可能在第二个调用失败时留下第一个调用的副作用
 - `for tool in tools: await tool.execute(...)` 是串行执行；并发需要 TaskGroup/gather 和明确的只读安全策略，写工具不能默认并行
+- 多 ToolCall 的执行必须拆成“全部 validate”与“随后 execute”两个阶段；逐项 validate 后立即 execute 会在后续参数非法时留下前面工具的部分副作用
+- 多工具串行执行的 Trace 按调用顺序记录；第一个成功、第二个技术失败时保留两条 ToolCall 摘要，但 Run failed、无半轮 Message，已产生的外部副作用不能自动回滚
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
@@ -626,13 +629,23 @@
 - 当前验证：目标 85 passed；完整 backend 245 passed；Ruff check/format 和提交钩子全部通过。
 - 学到：ToolCall 属于 assistant 消息；ToolResult 属于独立的 tool 消息，通过 call ID 一一配对。
 
-#### A10.5.2 批量预检与稳定执行 — 下一步
+#### A10.5.2 批量预检与稳定串行执行 — ✓ 2026-11-30（commits `fce5ead`、`d987c3b`）
 
-- 扩展 Provider 契约以支持有序多 ToolCall。
-- 在执行前统一检查最大调用数、call ID 唯一性、所有 allowlist 和全部参数 Schema。
-- 任一预检失败时不执行该批次任何工具；只并行安全的只读工具，写工具默认串行。
-- 技术失败取消同批未完成调用；可恢复领域错误作为 ToolResult 交给模型。
-- 追加一条 assistant ToolCalls 消息和多条有序 ToolResult 消息，并扩展 Trace 顺序证据。
+- 训练能力：在模型一次提议多个工具时，由服务端掌握全量预检、执行顺序和终止权。
+- 预检顺序：每步上限 → call ID 唯一性 → 全部 allowlist → `max_steps` → 全部参数 Schema；任一预检失败时不执行该批次任何工具。
+- 执行语义：当前批次按 Provider 返回顺序串行执行；可恢复领域错误作为 ToolResult 继续，技术型失败立即终止 Run。
+- 上下文：追加一条 `LlmToolCallsMessage` 和按调用顺序排列的多条 `LlmToolResultMessage`。
+- 可复查测试：`test_agent_loop_executes_one_batch_of_tool_calls_in_order`、`test_agent_loop_preflights_every_tool_before_executing_any`、`test_agent_loop_rejects_tool_batch_over_limit_before_validation`、`test_agent_loop_rejects_duplicate_call_ids_before_validation`、`test_send_message_records_tool_batch_limit_without_execution`、`test_agent_tool_call_limit_maps_to_stable_response`。
+- 当前验证：完整 backend 251 passed；Ruff check/format 与提交钩子全部通过。
+- 学到：串行的价值首先是确定执行、Trace、失败和取消语义；并发必须等 A10.5.3 明确只读安全策略后再引入。
+- 学到：预检只能阻止尚未执行的非法批次，不能回滚已经执行成功的外部工具副作用；写工具仍需确认和串行策略。
+
+#### A10.5.3 只读工具安全并行 — 下一步
+
+- 为 Tool 增加显式的并发安全声明；不能根据“看起来是只读”自动猜测。
+- 全部调用预检成功后，只并行 Host 标记为安全的工具；写工具保持串行。
+- 技术失败时取消同批未完成调用，稳定归并 Trace，并保证结果消息顺序与 ToolCall 一致。
+- 覆盖兄弟任务取消、部分成功、结果乱序返回但消息顺序稳定和 deadline 边界。
 
 #### A10.6 远程 MCP — 后续
 
@@ -687,7 +700,7 @@
 
 ## 下一步
 
-下一步进入 A10.5.2：实现多 ToolCall 的执行前全量预检、最大调用数、稳定串行路径、Trace 顺序和失败不产生部分工具副作用的测试。
+下一步进入 A10.5.3：在 A10.5.2 的全量预检和稳定消息顺序之上，引入显式只读并发安全策略、兄弟任务取消与并行 Trace 证据。
 
 后续顺序：
 
