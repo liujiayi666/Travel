@@ -364,6 +364,18 @@
       </ul>
       <blockquote>把“参数前置拒绝、可恢复工具结果、技术异常”分成三个边界：本地 Schema 错误不触发 MCP，Server 领域错误回填模型，运行期技术失败进入 failed Run；只有完整 exchange 才原子持久化。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">bf6f15f · 1f9973b</span><time>2026-11-30</time><h2>A10.5.0–1 可信 Runtime Context 与多 ToolCall 契约</h2></header>
+      <ul>
+        <li>服务端创建不可变 AgentRuntimeContext，按请求捕获 timezone-aware 当前时间；只有日期和时区派生的可信文本进入 system prompt，用户/会话身份不泄漏给模型</li>
+        <li>Tool 执行契约接收服务端 Context，为后续用户级和 Trip 权限工具提供唯一可信身份入口；当前 permissions 字段暂不提前设计</li>
+        <li>LlmResponse 改为有序 tool_calls tuple，Provider 完整解析多个调用并保留 Gemini provider metadata；任一调用非法时整批失败</li>
+        <li>一条 assistant ToolCalls 消息可表示模型的一次多调用决策；工具执行后每条结果使用独立 tool 消息和 call ID 配对</li>
+        <li>Orchestrator 暂时只接受单个 ToolCall，多个调用明确失败，避免静默执行第一个；批量预检和执行留给 A10.5.2</li>
+        <li>证据：新增多调用顺序、整批失败、Gemini metadata replay、Runtime Context 日期/隐私测试；完整 backend 245 passed，Ruff 与前端质量门禁通过</li>
+      </ul>
+      <blockquote>把可信执行上下文与模型消息上下文分开，让模型只能看到派生日期而不接触内部身份；同时先建立有序多 ToolCall 协议，再在下一层实现全批次预检和受控执行，避免“Provider 能返回多个”就直接产生不可回滚的部分工具副作用。</blockquote>
+    </article>
   </div>
 </div>
 </body>

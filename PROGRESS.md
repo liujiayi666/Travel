@@ -56,6 +56,7 @@
 | 28 | 2026-11-27 | 完成 A10.4.1/A10.4.2a/A10.4.2b1 验收：MCP stdio Server、Client/Adapter 边界、完整目录与 allowlist、Manager 生命周期和失败回滚；commit `1676e64` |
 | 29 | 2026-11-30 | 完成 A10.4.2b2a 验收：McpToolManager 接入 ToolRuntime 与 FastAPI lifespan，MCP/天气工具合并进 Registry，启动失败与 LIFO 关闭顺序有测试；commit `56c8e33` |
 | 30 | 2026-11-30 | 完成 A10.4.2b2b 验收：Conversation API 经 fake Provider 和真实 McpToolAdapter 完成 MCP ToolCall、ToolResult 回填、二次 completion、Trace 与原子持久化；commit `1211850` |
+| 31 | 2026-11-30 | 完成 A10.5.0/A10.5.1 验收：可信 AgentRuntimeContext、服务端当前日期注入、Provider 多 ToolCall 归一化与单调用兼容链路；commits `bf6f15f`、`1f9973b` |
 
 ## 易错本
 
@@ -155,6 +156,10 @@
 - ToolRuntime 采用“完整返回或整体失败”：构造期资源只有工厂能访问，失败由工厂回滚；成功后才把长期资源所有权交给 lifespan ExitStack
 - ExitStack 按登记顺序的逆序关闭；当前登记为 LLM → HTTP tool client → MCP Manager，因此关闭为 MCP Manager → HTTP tool client → LLM
 - 运行时调用顺序与资源关闭顺序是两条独立线：AgentRun 先由 completion 得到 ToolCall，再执行工具并注入 ToolResult，最后再次 completion；LLM 不直接调用工具 client
+- 服务端当前日期必须按请求动态注入 system context；模块导入时缓存日期会跨天过期，`user_id`/`conversation_id`/未来 permissions 不能进入模型 prompt
+- 一条 assistant 消息可以携带多个 ToolCall；每个 ToolResult 必须是独立的 `role="tool"` 消息并用 `tool_call_id` 配对，不能把工具结果混入 assistant 内容
+- Provider 能完整解析多个 ToolCall 不代表 Orchestrator 能执行批次；批次执行前必须先做全量预检，否则可能在第二个调用失败时留下第一个调用的副作用
+- `for tool in tools: await tool.execute(...)` 是串行执行；并发需要 TaskGroup/gather 和明确的只读安全策略，写工具不能默认并行
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
 
@@ -601,11 +606,33 @@
 - 学到：可恢复业务结果是 ToolResult，不是异常；运行期技术故障才是 ToolError 异常并产生 failed AgentRun。
 - 学到：Schema 结构合法不代表事实正确；groundedness 仍要通过 ToolResult 约束、提示词和后续 eval 验证。
 
-#### A10.5 多工具与多 ToolCall — 下一步
+### A10.5 多工具与多 ToolCall — 进行中
+
+#### A10.5.0 AgentRuntimeContext 与可信当前日期 — ✓ 2026-11-30（commit `bf6f15f`）
+
+- 训练能力：把服务端可信执行上下文与 LLM 消息上下文分离。
+- 数据边界：Context 包含 `user_id`、`conversation_id`、timezone-aware `current_time` 和 IANA `timezone`；permissions 等出现真实受权限工具再加。
+- Prompt 边界：只把当前日期和时区派生为 system prompt 文本；内部用户身份、会话 ID 不进入模型。
+- 可复查证据：`backend/tests/agent/test_agent_context.py` 覆盖非法时区、naive time、跨天更新、身份不泄漏和系统安全约束。
+- 可运行证据：“北京今天天气”的 system context 使用服务端当天日期；Tool 通过 `execute(call, context)` 接收可信 Context。
+
+#### A10.5.1 Provider 多 ToolCall 契约 — ✓ 2026-11-30（commit `1f9973b`）
+
+- 训练能力：一次模型响应可携带有序多个 ToolCall，但 Provider 只归一化，不决定执行并发或业务授权。
+- 契约：`LlmResponse.tool_calls` 为有序非空 tuple；上下文使用 `LlmToolCallsMessage`；旧 `LlmToolCallMessage` 直接删除，不做持久化兼容。
+- 归一化：所有 ToolCall 必须成功解析后才返回，保留 call ID、顺序、arguments 和 Gemini provider metadata；任一调用非法时整批失败。
+- 当前执行边界：Orchestrator 暂时显式要求恰好一个 ToolCall；多个调用稳定失败，不静默只执行第一个。
+- 可复查测试：`test_provider_normalizes_multiple_tool_calls_in_order`、`test_provider_rejects_entire_batch_when_any_tool_call_is_invalid`、`test_provider_preserves_and_replays_gemini_thought_signature`、`test_tool_call_and_result_map_to_openai_messages`。
+- 当前验证：目标 85 passed；完整 backend 245 passed；Ruff check/format 和提交钩子全部通过。
+- 学到：ToolCall 属于 assistant 消息；ToolResult 属于独立的 tool 消息，通过 call ID 一一配对。
+
+#### A10.5.2 批量预检与稳定执行 — 下一步
 
 - 扩展 Provider 契约以支持有序多 ToolCall。
-- 先做 allowlist、数量、call ID 和参数预检，再执行；只并行安全的只读工具，写工具默认串行。
+- 在执行前统一检查最大调用数、call ID 唯一性、所有 allowlist 和全部参数 Schema。
+- 任一预检失败时不执行该批次任何工具；只并行安全的只读工具，写工具默认串行。
 - 技术失败取消同批未完成调用；可恢复领域错误作为 ToolResult 交给模型。
+- 追加一条 assistant ToolCalls 消息和多条有序 ToolResult 消息，并扩展 Trace 顺序证据。
 
 #### A10.6 远程 MCP — 后续
 
@@ -660,7 +687,7 @@
 
 ## 下一步
 
-下一步进入 A10.5：升级 Provider 契约以承载有序多 ToolCall，明确批量预检、最大调用数、并行安全、部分失败与确定性结果顺序，并覆盖参数错误不产生任何工具副作用。
+下一步进入 A10.5.2：实现多 ToolCall 的执行前全量预检、最大调用数、稳定串行路径、Trace 顺序和失败不产生部分工具副作用的测试。
 
 后续顺序：
 
