@@ -7,13 +7,15 @@ import uuid
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from types import TracebackType
 
 import anyio
+import httpx2
 import pytest
 
 from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall
-from app.agent.tools.errors import ToolTimeoutError
+from app.agent.tools.errors import McpConnectionError, ToolTimeoutError
 from app.agent.tools.mcp.manager import (
     McpToolManager,
     StreamableHttpMcpServerConfig,
@@ -50,6 +52,22 @@ def stop_server(process: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+class FailingHttpClient:
+    def __init__(self, *, error: Exception, **_kwargs: object) -> None:
+        self._error = error
+
+    async def __aenter__(self) -> None:
+        raise self._error
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        return None
 
 
 def make_context() -> AgentRuntimeContext:
@@ -123,23 +141,40 @@ async def test_manager_discovers_and_calls_streamable_http_server() -> None:
         await anyio.to_thread.run_sync(stop_server, process)
 
 
+@pytest.mark.parametrize(
+    ("transport_error", "expected_error"),
+    [
+        (httpx2.ConnectError("private transport detail"), McpConnectionError),
+        (httpx2.ReadTimeout("private transport detail"), ToolTimeoutError),
+    ],
+)
 @pytest.mark.anyio
-async def test_http_connection_failure_is_a_manager_start_error() -> None:
-    port = reserve_free_port()
+async def test_http_start_maps_transport_failure_to_stable_tool_error(
+    monkeypatch: pytest.MonkeyPatch,
+    transport_error: Exception,
+    expected_error: type[McpConnectionError] | type[ToolTimeoutError],
+) -> None:
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        partial(FailingHttpClient, error=transport_error),
+    )
     manager = McpToolManager(
         [
             StreamableHttpMcpServerConfig(
                 server_id="unavailable",
-                url=f"http://127.0.0.1:{port}/mcp",
+                url="http://127.0.0.1:1/mcp",
                 allowed_tools=frozenset({"search_places"}),
                 timeout=0.2,
             )
         ]
     )
 
-    with pytest.raises(ToolTimeoutError):
+    with pytest.raises(expected_error) as exc_info:
         await manager.start()
 
+    assert exc_info.value.code == expected_error.code
+    assert "private transport detail" not in str(exc_info.value)
     await manager.aclose()
 
 
