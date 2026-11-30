@@ -16,7 +16,7 @@ from app.llm.contracts import (
     LlmPricing,
     LlmProvider,
     LlmRequest,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -83,7 +83,13 @@ async def run_agent(
                         estimated_cost_usd=estimated_cost_usd,
                     )
 
-                tool_call = response.tool_call
+                tool_calls = response.tool_calls
+                if len(tool_calls) != 1:
+                    raise LlmProviderError(
+                        "Multiple tool calls are not supported until the batch loop is enabled"
+                    )
+
+                tool_call = tool_calls[0]
                 if tool_call is None:
                     raise LlmProviderError("Language model returned no usable output")
 
@@ -95,7 +101,7 @@ async def run_agent(
                 started_monotonic = time.perf_counter()
 
                 try:
-                    tool_result = await tool.execute(tool_call, context)
+                    tool_result = await tool.execute(tool_call, context=context)
                 except asyncio.CancelledError:
                     trace.record_tool(
                         call_id=tool_call.id,
@@ -135,7 +141,7 @@ async def run_agent(
                         started_at=started_at,
                         started_monotonic=started_monotonic,
                     )
-                messages.append(LlmToolCallMessage(tool_call=tool_call))
+                messages.append(LlmToolCallsMessage(tool_calls=tool_calls))
                 messages.append(LlmToolResultMessage(tool_result=tool_result))
         raise AssertionError("agent loop exited without a terminal state")
     except TimeoutError as exc:

@@ -23,7 +23,7 @@ from app.llm.contracts import (
     LlmRequest,
     LlmResponse,
     LlmTextDelta,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -231,8 +231,14 @@ async def test_agent_loop_executes_two_tools_and_preserves_tool_history() -> Non
     second_call = make_call(2)
     provider = SequenceProvider(
         [
-            LlmResponse(tool_call=first_call, usage=LlmUsage(input_tokens=100, output_tokens=10)),
-            LlmResponse(tool_call=second_call, usage=LlmUsage(input_tokens=120, output_tokens=8)),
+            LlmResponse(
+                tool_calls=(first_call,),
+                usage=LlmUsage(input_tokens=100, output_tokens=10),
+            ),
+            LlmResponse(
+                tool_calls=(second_call,),
+                usage=LlmUsage(input_tokens=120, output_tokens=8),
+            ),
             LlmResponse(
                 message=LlmAssistantMessage(content="杭州两天最高约 19°C。"),
                 usage=LlmUsage(input_tokens=50, output_tokens=20),
@@ -263,15 +269,15 @@ async def test_agent_loop_executes_two_tools_and_preserves_tool_history() -> Non
         assert request.tools == (WEATHER_DEFINITION,)
 
     first_follow_up = provider.requests[1].messages
-    assert isinstance(first_follow_up[-2], LlmToolCallMessage)
+    assert isinstance(first_follow_up[-2], LlmToolCallsMessage)
     assert isinstance(first_follow_up[-1], LlmToolResultMessage)
-    assert first_follow_up[-2].tool_call == first_call
+    assert first_follow_up[-2].tool_calls == (first_call,)
     assert first_follow_up[-1].tool_result.call_id == first_call.id
 
     second_follow_up = provider.requests[2].messages
-    assert isinstance(second_follow_up[-2], LlmToolCallMessage)
+    assert isinstance(second_follow_up[-2], LlmToolCallsMessage)
     assert isinstance(second_follow_up[-1], LlmToolResultMessage)
-    assert second_follow_up[-2].tool_call == second_call
+    assert second_follow_up[-2].tool_calls == (second_call,)
     assert second_follow_up[-1].tool_result.call_id == second_call.id
     assert trace.steps == 3
     assert trace.usage == LlmUsage(input_tokens=270, output_tokens=38)
@@ -296,7 +302,7 @@ async def test_agent_loop_passes_recoverable_tool_error_to_next_model_call() -> 
     call = make_call(1)
     provider = SequenceProvider(
         [
-            LlmResponse(tool_call=call, usage=DEFAULT_USAGE),
+            LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE),
             LlmResponse(
                 message=LlmAssistantMessage(content="无法确认该地点天气。"),
                 usage=DEFAULT_USAGE,
@@ -334,8 +340,8 @@ async def test_agent_loop_does_not_execute_tool_on_last_permitted_step() -> None
     last_call = make_call(2)
     provider = SequenceProvider(
         [
-            LlmResponse(tool_call=first_call, usage=DEFAULT_USAGE),
-            LlmResponse(tool_call=last_call, usage=DEFAULT_USAGE),
+            LlmResponse(tool_calls=(first_call,), usage=DEFAULT_USAGE),
+            LlmResponse(tool_calls=(last_call,), usage=DEFAULT_USAGE),
         ]
     )
     tool = RecordingWeatherTool()
@@ -365,7 +371,7 @@ async def test_agent_loop_rejects_unknown_tool_even_on_last_step() -> None:
         name="delete_everything",
         arguments={},
     )
-    provider = SequenceProvider([LlmResponse(tool_call=unknown_call, usage=DEFAULT_USAGE)])
+    provider = SequenceProvider([LlmResponse(tool_calls=(unknown_call,), usage=DEFAULT_USAGE)])
 
     with pytest.raises(ToolNotAllowedError):
         await run_agent(
@@ -472,11 +478,11 @@ async def test_agent_loop_stops_before_tool_when_token_budget_is_exceeded() -> N
     provider = SequenceProvider(
         [
             LlmResponse(
-                tool_call=first_call,
+                tool_calls=(first_call,),
                 usage=LlmUsage(input_tokens=60, output_tokens=10),
             ),
             LlmResponse(
-                tool_call=second_call,
+                tool_calls=(second_call,),
                 usage=LlmUsage(input_tokens=30, output_tokens=20),
             ),
         ]
@@ -509,7 +515,7 @@ async def test_agent_loop_stops_before_tool_when_token_budget_is_exceeded() -> N
 @pytest.mark.anyio
 async def test_agent_loop_records_technical_tool_failure() -> None:
     call = make_call(1)
-    provider = SequenceProvider([LlmResponse(tool_call=call, usage=DEFAULT_USAGE)])
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
     trace = AgentRunTrace()
 
     with pytest.raises(ToolExecutionError):
@@ -532,7 +538,7 @@ async def test_agent_loop_records_technical_tool_failure() -> None:
 @pytest.mark.anyio
 async def test_agent_loop_records_cancelled_tool() -> None:
     call = make_call(1)
-    provider = SequenceProvider([LlmResponse(tool_call=call, usage=DEFAULT_USAGE)])
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
     tool = BlockingWeatherTool()
     trace = AgentRunTrace()
     task = asyncio.create_task(

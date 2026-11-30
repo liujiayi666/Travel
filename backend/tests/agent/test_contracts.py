@@ -68,7 +68,7 @@ def test_llm_response_requires_exactly_one_output() -> None:
         usage=usage,
     )
 
-    assert response.tool_call is None
+    assert response.tool_calls == ()
 
 
 def test_llm_usage_totals_tokens_and_rejects_negative_values() -> None:

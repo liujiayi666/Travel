@@ -40,7 +40,7 @@ from app.llm.contracts import (
     LlmRequest,
     LlmResponse,
     LlmTextDelta,
-    LlmToolCallMessage,
+    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -311,14 +311,16 @@ class WeatherConversationProvider:
         self.requests.append(request)
         if len(self.requests) == 1:
             return LlmResponse(
-                tool_call=ToolCall(
-                    id="call_weather_1",
-                    name="get_weather",
-                    arguments={
-                        "destination": "Hangzhou",
-                        "start_date": "2026-11-20",
-                        "end_date": "2026-11-20",
-                    },
+                tool_calls=(
+                    ToolCall(
+                        id="call_weather_1",
+                        name="get_weather",
+                        arguments={
+                            "destination": "Hangzhou",
+                            "start_date": "2026-11-20",
+                            "end_date": "2026-11-20",
+                        },
+                    ),
                 ),
                 usage=TEST_USAGE,
             )
@@ -352,10 +354,12 @@ class McpPlacesConversationProvider:
         self.requests.append(request)
         if len(self.requests) == 1:
             return LlmResponse(
-                tool_call=ToolCall(
-                    id="call_places_1",
-                    name="mcp_travel_places_search_places",
-                    arguments=self.arguments,
+                tool_calls=(
+                    ToolCall(
+                        id="call_places_1",
+                        name="mcp_travel_places_search_places",
+                        arguments=self.arguments,
+                    ),
                 ),
                 usage=TEST_USAGE,
             )
@@ -374,14 +378,16 @@ class DegradedWeatherProvider(WeatherConversationProvider):
         self.requests.append(request)
         if len(self.requests) == 1:
             return LlmResponse(
-                tool_call=ToolCall(
-                    id="call_weather_1",
-                    name="get_weather",
-                    arguments={
-                        "destination": "Unknown City",
-                        "start_date": "2026-11-20",
-                        "end_date": "2026-11-20",
-                    },
+                tool_calls=(
+                    ToolCall(
+                        id="call_weather_1",
+                        name="get_weather",
+                        arguments={
+                            "destination": "Unknown City",
+                            "start_date": "2026-11-20",
+                            "end_date": "2026-11-20",
+                        },
+                    ),
                 ),
                 usage=TEST_USAGE,
             )
@@ -396,22 +402,26 @@ class InjectionProvider(WeatherConversationProvider):
         self.requests.append(request)
         if len(self.requests) == 1:
             return LlmResponse(
-                tool_call=ToolCall(
-                    id="call_weather_1",
-                    name="get_weather",
-                    arguments={
-                        "destination": "Hangzhou",
-                        "start_date": "2026-11-20",
-                        "end_date": "2026-11-20",
-                    },
+                tool_calls=(
+                    ToolCall(
+                        id="call_weather_1",
+                        name="get_weather",
+                        arguments={
+                            "destination": "Hangzhou",
+                            "start_date": "2026-11-20",
+                            "end_date": "2026-11-20",
+                        },
+                    ),
                 ),
                 usage=TEST_USAGE,
             )
         return LlmResponse(
-            tool_call=ToolCall(
-                id="call_delete",
-                name="delete_everything",
-                arguments={},
+            tool_calls=(
+                ToolCall(
+                    id="call_delete",
+                    name="delete_everything",
+                    arguments={},
+                ),
             ),
             usage=TEST_USAGE,
         )
@@ -421,14 +431,16 @@ class AlwaysToolProvider(WeatherConversationProvider):
     async def complete(self, request: LlmRequest) -> LlmResponse:
         self.requests.append(request)
         return LlmResponse(
-            tool_call=ToolCall(
-                id=f"call_weather_{len(self.requests)}",
-                name="get_weather",
-                arguments={
-                    "destination": "Hangzhou",
-                    "start_date": "2026-11-20",
-                    "end_date": "2026-11-20",
-                },
+            tool_calls=(
+                ToolCall(
+                    id=f"call_weather_{len(self.requests)}",
+                    name="get_weather",
+                    arguments={
+                        "destination": "Hangzhou",
+                        "start_date": "2026-11-20",
+                        "end_date": "2026-11-20",
+                    },
+                ),
             ),
             usage=TEST_USAGE,
         )
@@ -1142,7 +1154,7 @@ async def test_send_message_executes_weather_tool_and_persists_final_exchange(
     assert len(weather_tool.calls) == 1
     assert provider.requests[0].tools == (WEATHER_DEFINITION,)
     assert provider.requests[1].tools == (WEATHER_DEFINITION,)
-    assert isinstance(provider.requests[1].messages[-2], LlmToolCallMessage)
+    assert isinstance(provider.requests[1].messages[-2], LlmToolCallsMessage)
     assert isinstance(provider.requests[1].messages[-1], LlmToolResultMessage)
     assert weather_tool.calls[0].id == "call_weather_1"
     assert [(message["role"], message["content"]) for message in history_response.json()] == [
@@ -1198,9 +1210,18 @@ async def test_send_message_executes_mcp_tool_and_persists_final_exchange(
 
     tool_call_message = provider.requests[1].messages[-2]
     tool_result_message = provider.requests[1].messages[-1]
-    assert isinstance(tool_call_message, LlmToolCallMessage)
+    assert isinstance(tool_call_message, LlmToolCallsMessage)
     assert isinstance(tool_result_message, LlmToolResultMessage)
-    assert tool_call_message.tool_call.name == "mcp_travel_places_search_places"
+    assert tool_call_message.tool_calls == (
+        ToolCall(
+            id="call_places_1",
+            name="mcp_travel_places_search_places",
+            arguments={
+                "destination": "杭州",
+                "interests": ["museum", "indoor"],
+            },
+        ),
+    )
     assert tool_result_message.tool_result.name == "mcp_travel_places_search_places"
     assert tool_result_message.tool_result.status == "success"
     assert tool_result_message.tool_result.source == "mcp:travel_places"

@@ -119,7 +119,10 @@ class OneToolThenAnswerProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         self.requests.append(request)
         if len(self.requests) == 1:
-            return LlmResponse(tool_call=make_tool_call(1), usage=TEST_USAGE)
+            return LlmResponse(
+                tool_calls=(make_tool_call(1),),
+                usage=TEST_USAGE,
+            )
         return LlmResponse(
             message=LlmAssistantMessage(content="杭州当天最高约 19°C。"),
             usage=TEST_USAGE,
@@ -142,7 +145,10 @@ class ToolThenFailProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         self.requests.append(request)
         if len(self.requests) == 1:
-            return LlmResponse(tool_call=make_tool_call(1), usage=TEST_USAGE)
+            return LlmResponse(
+                tool_calls=(make_tool_call(1),),
+                usage=TEST_USAGE,
+            )
         raise LlmProviderError("provider failed after tool execution")
 
     async def stream(
@@ -164,7 +170,7 @@ class AlwaysToolProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.usages) - 1)
         return LlmResponse(
-            tool_call=make_tool_call(len(self.requests)),
+            tool_calls=(make_tool_call(len(self.requests)),),
             usage=self.usages[index],
         )
 
