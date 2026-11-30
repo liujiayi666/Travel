@@ -22,6 +22,8 @@ from app.agent.tools.errors import (
     ToolNotAllowedError,
     ToolTimeoutError,
 )
+from app.agent.tools.mcp.adapter import McpToolAdapter
+from app.agent.tools.mcp.client import McpCallResult, McpToolDescriptor
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
 from app.auth.dependencies import get_current_user
@@ -50,7 +52,21 @@ FIRST_REPLY = "可以第一天游西湖，第二天去灵隐寺。"
 FOLLOW_UP_CONTENT = "第二天呢？"
 WEATHER_FINAL_REPLY = "杭州当天最高约 19°C，降雨概率 20%。"
 DEGRADED_WEATHER_REPLY = "无法确认该地点的天气，请检查城市名称或补充国家/地区。"
+MCP_PLACES_FINAL_REPLY = "杭州雨天推荐浙江省博物馆和中国丝绸博物馆。"
+MCP_PLACES_DEGRADED_REPLY = "无法获取地点推荐，请稍后重试。"
 TEST_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
+MCP_SEARCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "destination": {"type": "string", "minLength": 1},
+        "interests": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["destination"],
+    "additionalProperties": False,
+}
 
 
 @pytest.fixture
@@ -220,6 +236,54 @@ class FailingTool:
         raise self.error
 
 
+class FakeMcpClient:
+    def __init__(
+        self,
+        result: McpCallResult | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.result = result or McpCallResult(
+            content=[],
+            structured_content={
+                "destination": "杭州",
+                "places": [
+                    {"name": "浙江省博物馆"},
+                    {"name": "中国丝绸博物馆"},
+                ],
+            },
+            is_error=False,
+        )
+        self.error = error
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def list_tools(self) -> tuple[McpToolDescriptor, ...]:
+        return ()
+
+    async def call_tool(
+        self,
+        remote_name: str,
+        arguments: dict[str, Any],
+    ) -> McpCallResult:
+        self.calls.append((remote_name, arguments))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def make_mcp_places_adapter(client: FakeMcpClient) -> McpToolAdapter:
+    return McpToolAdapter(
+        server_id="travel_places",
+        public_name="mcp_travel_places_search_places",
+        descriptor=McpToolDescriptor(
+            remote_name="search_places",
+            description="Search travel places",
+            input_schema=MCP_SEARCH_SCHEMA,
+        ),
+        client=client,
+    )
+
+
 class WeatherConversationProvider:
     model = "test-model"
 
@@ -248,6 +312,43 @@ class WeatherConversationProvider:
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
         raise AssertionError("Weather tool test must use complete()")
+        yield LlmTextDelta(text="unreachable")
+
+
+class McpPlacesConversationProvider:
+    model = "test-model"
+
+    def __init__(
+        self,
+        *,
+        arguments: dict[str, Any] | None = None,
+        final_reply: str = MCP_PLACES_FINAL_REPLY,
+    ) -> None:
+        self.arguments = arguments or {
+            "destination": "杭州",
+            "interests": ["museum", "indoor"],
+        }
+        self.final_reply = final_reply
+        self.requests: list[LlmRequest] = []
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            return LlmResponse(
+                tool_call=ToolCall(
+                    id="call_places_1",
+                    name="mcp_travel_places_search_places",
+                    arguments=self.arguments,
+                ),
+                usage=TEST_USAGE,
+            )
+        return LlmResponse(
+            message=LlmAssistantMessage(content=self.final_reply),
+            usage=TEST_USAGE,
+        )
+
+    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        raise AssertionError("MCP places test must use complete()")
         yield LlmTextDelta(text="unreachable")
 
 
@@ -1030,6 +1131,206 @@ async def test_send_message_executes_weather_tool_and_persists_final_exchange(
     assert [(message["role"], message["content"]) for message in history_response.json()] == [
         ("user", "杭州 11 月 20 日天气怎么样？"),
         ("assistant", WEATHER_FINAL_REPLY),
+    ]
+
+
+@pytest.mark.anyio
+async def test_send_message_executes_mcp_tool_and_persists_final_exchange(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "MCP sender")
+    provider = McpPlacesConversationProvider()
+    mcp_client = FakeMcpClient()
+    adapter = make_mcp_places_adapter(mcp_client)
+
+    async with session_factory() as session:
+        conversation = Conversation(user_id=user_id, title="MCP places")
+        session.add(conversation)
+        await session.commit()
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+        tool_registry=ToolRegistry([adapter]),
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation.id}/messages",
+            json={"content": "杭州下雨天去哪里？"},
+            headers={"Origin": settings.frontend_origin},
+        )
+        run_response = await client.get(f"/api/runs/{response.json()['run_id']}")
+        history_response = await client.get(
+            f"/api/conversations/{conversation.id}/messages",
+        )
+
+    assert response.status_code == 200
+    assert response.json()["message"]["content"] == MCP_PLACES_FINAL_REPLY
+    assert len(provider.requests) == 2
+    assert provider.requests[0].tools == (adapter.definition,)
+    assert provider.requests[1].tools == (adapter.definition,)
+    assert mcp_client.calls == [
+        (
+            "search_places",
+            {
+                "destination": "杭州",
+                "interests": ["museum", "indoor"],
+            },
+        )
+    ]
+
+    tool_call_message = provider.requests[1].messages[-2]
+    tool_result_message = provider.requests[1].messages[-1]
+    assert isinstance(tool_call_message, LlmToolCallMessage)
+    assert isinstance(tool_result_message, LlmToolResultMessage)
+    assert tool_call_message.tool_call.name == "mcp_travel_places_search_places"
+    assert tool_result_message.tool_result.name == "mcp_travel_places_search_places"
+    assert tool_result_message.tool_result.status == "success"
+    assert tool_result_message.tool_result.source == "mcp:travel_places"
+    assert tool_result_message.tool_result.data == {
+        "destination": "杭州",
+        "places": [
+            {"name": "浙江省博物馆"},
+            {"name": "中国丝绸博物馆"},
+        ],
+    }
+    run_body = run_response.json()
+    assert run_body["status"] == "completed"
+    assert [
+        (tool_call["tool_name"], tool_call["status"]) for tool_call in run_body["tool_calls"]
+    ] == [("mcp_travel_places_search_places", "success")]
+    assert [(message["role"], message["content"]) for message in history_response.json()] == [
+        ("user", "杭州下雨天去哪里？"),
+        ("assistant", MCP_PLACES_FINAL_REPLY),
+    ]
+
+
+@pytest.mark.anyio
+async def test_mcp_tool_business_error_is_recoverable_by_model(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "MCP degraded")
+    provider = McpPlacesConversationProvider(final_reply=MCP_PLACES_DEGRADED_REPLY)
+    mcp_client = FakeMcpClient(McpCallResult(content=[], structured_content=None, is_error=True))
+    adapter = make_mcp_places_adapter(mcp_client)
+
+    async with session_factory() as session:
+        conversation = Conversation(user_id=user_id, title="MCP degraded")
+        session.add(conversation)
+        await session.commit()
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+        tool_registry=ToolRegistry([adapter]),
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation.id}/messages",
+            json={"content": "杭州下雨天去哪里？"},
+            headers={"Origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["message"]["content"] == MCP_PLACES_DEGRADED_REPLY
+    assert len(provider.requests) == 2
+    tool_result_message = provider.requests[1].messages[-1]
+    assert isinstance(tool_result_message, LlmToolResultMessage)
+    assert tool_result_message.tool_result.status == "error"
+    assert tool_result_message.tool_result.error_code == "mcp_tool_error"
+
+
+@pytest.mark.anyio
+async def test_mcp_invalid_arguments_fail_before_client_call(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "MCP invalid arguments")
+    provider = McpPlacesConversationProvider(arguments={"interests": ["museum"]})
+    mcp_client = FakeMcpClient()
+    adapter = make_mcp_places_adapter(mcp_client)
+
+    async with session_factory() as session:
+        conversation = Conversation(user_id=user_id, title="MCP invalid arguments")
+        session.add(conversation)
+        await session.commit()
+        conversation_id = conversation.id
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+        tool_registry=ToolRegistry([adapter]),
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation_id}/messages",
+            json={"content": "杭州下雨天去哪里？"},
+            headers={"Origin": settings.frontend_origin},
+        )
+        history_response = await client.get(
+            f"/api/conversations/{conversation_id}/messages",
+        )
+
+    assert response.status_code == 502
+    assert_error_payload_with_run_id(
+        response,
+        {
+            "code": "tool_invalid_arguments",
+            "detail": "The language model returned invalid tool arguments.",
+        },
+    )
+    assert history_response.json() == []
+    assert mcp_client.calls == []
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_mcp_technical_failure_does_not_persist_partial_exchange(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "MCP technical failure")
+    provider = McpPlacesConversationProvider()
+    mcp_client = FakeMcpClient(error=ToolExecutionError("private MCP failure"))
+    adapter = make_mcp_places_adapter(mcp_client)
+
+    async with session_factory() as session:
+        conversation = Conversation(user_id=user_id, title="MCP technical failure")
+        session.add(conversation)
+        await session.commit()
+        conversation_id = conversation.id
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+        tool_registry=ToolRegistry([adapter]),
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation_id}/messages",
+            json={"content": "杭州下雨天去哪里？"},
+            headers={"Origin": settings.frontend_origin},
+        )
+        history_response = await client.get(
+            f"/api/conversations/{conversation_id}/messages",
+        )
+
+    assert response.status_code == 502
+    assert_error_payload_with_run_id(
+        response,
+        {
+            "code": "tool_execution_error",
+            "detail": "The tool request failed.",
+        },
+    )
+    assert history_response.json() == []
+    assert len(provider.requests) == 1
+    assert mcp_client.calls == [
+        (
+            "search_places",
+            {
+                "destination": "杭州",
+                "interests": ["museum", "indoor"],
+            },
+        )
     ]
 
 
