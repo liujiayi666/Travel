@@ -5,6 +5,11 @@ from fastapi.responses import JSONResponse
 
 from app.agent.errors import get_agent_run_error_metadata
 from app.agent.tools.errors import (
+    McpCallError,
+    McpConnectionError,
+    McpInvalidResultError,
+    McpInvalidToolDefinitionError,
+    McpToolCatalogLimitError,
     ToolError,
     ToolExecutionError,
     ToolInvalidArgumentsError,
@@ -30,6 +35,26 @@ TOOL_ERROR_RESPONSES: dict[type[ToolError], tuple[int, str]] = {
     ToolExecutionError: (
         status.HTTP_502_BAD_GATEWAY,
         "The tool request failed.",
+    ),
+    McpCallError: (
+        status.HTTP_502_BAD_GATEWAY,
+        "The tool request failed.",
+    ),
+    McpConnectionError: (
+        status.HTTP_502_BAD_GATEWAY,
+        "The tool service is unavailable.",
+    ),
+    McpInvalidResultError: (
+        status.HTTP_502_BAD_GATEWAY,
+        "The tool returned an invalid response.",
+    ),
+    McpToolCatalogLimitError: (
+        status.HTTP_502_BAD_GATEWAY,
+        "The tool catalog exceeded its configured limit.",
+    ),
+    McpInvalidToolDefinitionError: (
+        status.HTTP_502_BAD_GATEWAY,
+        "The tool configuration is invalid.",
     ),
 }
 
