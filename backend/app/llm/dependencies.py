@@ -64,7 +64,10 @@ def create_llm_runtime() -> LlmRuntime | None:
                 max_retries=settings.llm_max_retries,
             )
             provider = OpenAICompatibleProvider(
-                client, settings.gemini_model, max_tokens=settings.gemini_max_token
+                client,
+                settings.gemini_model,
+                max_tokens=settings.gemini_max_token,
+                reconcile_output_tokens_with_total=True,
             )
             return LlmRuntime(provider=provider, client=client)
         case _:
