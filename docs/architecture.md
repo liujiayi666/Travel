@@ -67,7 +67,7 @@
 - SQLAlchemy 2：数据访问
 - Alembic：数据库迁移
 - PostgreSQL：业务数据
-- OpenAI-compatible Python SDK：LLM 调用；DeepSeek 默认，GLM 可切换（base_url + model 从环境变量读取）
+- OpenAI-compatible Python SDK：LLM 调用；DeepSeek 默认，GLM / Gemini 可切换（base_url + model 从环境变量读取）
 - pytest：后端测试
 
 ### 3.3 本地基础设施
@@ -87,7 +87,7 @@ flowchart LR
     DB[(PostgreSQL)]
     Storage[MinIO / S3]
     Agent[Agent Orchestrator]
-    LLM[DeepSeek / GLM API]
+    LLM[DeepSeek / GLM / Gemini API]
     Tools[Weather / Places / Itinerary Tools]
 
     Browser -->|REST| API
@@ -148,7 +148,7 @@ app/
   collaboration/        WebSocket 房间
   agent/
     orchestrator.py     Agent 循环
-    providers/          DeepSeek / GLM 适配层
+    providers/          DeepSeek / GLM / Gemini 适配层
     tools/              Weather、Places、Save Itinerary
     events.py           内部流式事件协议
 ```
@@ -266,7 +266,7 @@ class LlmProvider(Protocol):
     async def complete(self, request: LlmRequest) -> LlmResponse: ...
 ```
 
-第一阶段先使用非流式 `complete()`；需要流式输出时再增加 `stream()`。业务层消费自己的请求、响应与 Agent 事件，而不是直接依赖任一供应商的原始 event 类型。DeepSeek 与 GLM 的差异收敛在 Provider 适配层。
+第一阶段先使用非流式 `complete()`；需要流式输出时再增加 `stream()`。业务层消费自己的请求、响应与 Agent 事件，而不是直接依赖任一供应商的原始 event 类型。DeepSeek、GLM 与 Gemini 的差异收敛在 Provider 适配层。
 
 ### 8.1 A9.1 单工具闭环架构
 
@@ -282,7 +282,7 @@ Agent Orchestrator
 LlmProvider                    ToolRegistry / Tool
   供应商协议归一化               参数 Schema、执行、timeout、结构化结果
         ↓                              ↓
-DeepSeek / GLM                 Open-Meteo（测试中替换为 fake client）
+DeepSeek / GLM / Gemini        Open-Meteo（测试中替换为 fake client）
 ```
 
 推荐文件边界：
@@ -312,7 +312,7 @@ A9.1 先接入 `POST /api/conversations/{id}/messages` 的非流式路径。工�
 - 暂不增加 Repository；现有 Service 的查询没有跨用例复用证据。
 - `agent/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
 - `agent/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
-- `llm/providers/` 在出现第二个真正不同的适配器时再拆；DeepSeek 与 GLM 当前共用 OpenAI-compatible adapter。
+- `llm/providers/` 在出现真正不同的适配器时再拆；DeepSeek、GLM 与 Gemini 当前共用 OpenAI-compatible adapter。
 - 新测试先放 `tests/agent/`；已有扁平测试不需要为目录美观整体迁移。
 
 ### 8.2 A10 受控 Agent Loop
@@ -683,7 +683,7 @@ outputTokens
 
 ### Phase 4：Agent 工具与受控循环
 
-- Provider 支持结构化工具调用，DeepSeek 默认、GLM 可切换适配。
+- Provider 支持结构化工具调用，DeepSeek 默认、GLM / Gemini 可切换适配。
 - A9.0 校准 token/context、prompt roles、采样参数、deadline、有限 retry 和幻觉边界。
 - A9.1 接入一个只读天气工具，建立应用自己的 ToolCall/ToolResult 契约和 happy path。
 - A9.2 单独覆盖非法参数、未知工具、工具 timeout/失败和稳定错误映射。
@@ -762,13 +762,13 @@ outputTokens
 
 ## 18. 面试叙述模板
 
-> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 Provider 接口隔离 DeepSeek/GLM 和供应商原始事件。Agent 循环具备工具 Schema 校验、服务端权限检查、超时、最大步骤、终止状态、执行轨迹和固定 eval 场景。整个系统从模块化单体开始，通过指标和失败回归决定后续优化。
+> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 Provider 接口隔离 DeepSeek/GLM/Gemini 和供应商原始事件。Agent 循环具备工具 Schema 校验、服务端权限检查、超时、最大步骤、终止状态、执行轨迹和固定 eval 场景。整个系统从模块化单体开始，通过指标和失败回归决定后续优化。
 
 ## 19. 开始实现前的决策清单
 
 - [x] 确认第一版只做单用户 Trip，不先做协作。
 - [x] 确认前端使用 Vite SPA，SSR 放到后期专项。
-- [x] 确认第一版 LLM 调用先非流式，再升级 SSE；DeepSeek 默认、GLM 可切换。
+- [x] 确认第一版 LLM 调用先非流式，再升级 SSE；DeepSeek 默认、GLM / Gemini 可切换。
 - [ ] 确认本地使用 PostgreSQL 和 MinIO。
 - [x] 确认认证使用 Cookie Session。
 - [ ] 定义首批 API Schema 和错误格式。

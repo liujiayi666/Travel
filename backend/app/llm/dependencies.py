@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from fastapi import Request
 from openai import AsyncOpenAI
+from pydantic import SecretStr
 
 from app.core.config import settings
 from app.llm.contracts import LlmProvider
@@ -15,13 +16,21 @@ class LlmRuntime:
     client: AsyncOpenAI
 
 
+def _configured_api_key(value: SecretStr | None) -> str | None:
+    if value is None:
+        return None
+    api_key = value.get_secret_value().strip()
+    return api_key or None
+
+
 def create_llm_runtime() -> LlmRuntime | None:
     match settings.llm_provider:
         case "deepseek":
-            if settings.deepseek_api_key is None:
+            api_key = _configured_api_key(settings.deepseek_api_key)
+            if api_key is None:
                 return
             client = AsyncOpenAI(
-                api_key=settings.deepseek_api_key.get_secret_value(),
+                api_key=api_key,
                 base_url=settings.deepseek_base_url,
                 timeout=settings.llm_timeout,
                 max_retries=settings.llm_max_retries,
@@ -31,16 +40,34 @@ def create_llm_runtime() -> LlmRuntime | None:
             )
             return LlmRuntime(provider=provider, client=client)
         case "glm":
-            if settings.glm_api_key is None:
+            api_key = _configured_api_key(settings.glm_api_key)
+            if api_key is None:
                 return
             client = AsyncOpenAI(
-                api_key=settings.glm_api_key.get_secret_value(),
+                api_key=api_key,
                 base_url=settings.glm_base_url,
                 timeout=settings.llm_timeout,
                 max_retries=settings.llm_max_retries,
             )
             provider = OpenAICompatibleProvider(
                 client, settings.glm_model, max_tokens=settings.glm_max_token
+            )
+            return LlmRuntime(provider=provider, client=client)
+        case "gemini":
+            api_key = _configured_api_key(settings.gemini_api_key)
+            if api_key is None:
+                return
+            client = AsyncOpenAI(
+                api_key=api_key,
+                base_url=settings.gemini_base_url,
+                timeout=settings.llm_timeout,
+                max_retries=settings.llm_max_retries,
+            )
+            provider = OpenAICompatibleProvider(
+                client,
+                settings.gemini_model,
+                max_tokens=settings.gemini_max_token,
+                reconcile_output_tokens_with_total=True,
             )
             return LlmRuntime(provider=provider, client=client)
         case _:

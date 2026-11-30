@@ -18,7 +18,7 @@
 
 - 前端：React 19 + TS strict；组件不直接调 LLM API、不解析供应商原始事件，只消费自己的 /api。
 - 状态分层：局部交互 useState/useReducer；出现跨页面缓存、失效或重试需求后再引入 TanStack Query。
-- 后端：route 只管 HTTP，业务在 service 层；LLM 走 provider 接口隔离，DeepSeek 默认、GLM 可切换（OpenAI 兼容协议，base_url + model 从 .env 读）。
+- 后端：route 只管 HTTP，业务在 service 层；LLM 走 provider 接口隔离，DeepSeek 默认、GLM / Gemini 可切换（OpenAI 兼容协议，base_url + model 从 .env 读）。
 - 密钥只放 .env（已 gitignore），不进日志、不进前端。
 
 ## PR Code Review

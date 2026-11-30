@@ -125,6 +125,43 @@ async def test_provider_normalizes_openai_tool_call() -> None:
 
 
 @pytest.mark.anyio
+async def test_provider_preserves_and_replays_gemini_thought_signature() -> None:
+    provider_metadata = {
+        "google": {
+            "thought_signature": "opaque-signature",
+        }
+    }
+    message = SimpleNamespace(
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                id="call_weather_1",
+                type="function",
+                function=SimpleNamespace(
+                    name="get_weather",
+                    arguments='{"destination":"Hangzhou"}',
+                ),
+                model_extra={"extra_content": provider_metadata},
+            )
+        ],
+    )
+    client, _ = make_client(make_completion(message))
+    provider = make_provider(client)
+
+    response = await provider.complete(
+        LlmRequest(messages=[LlmMessage(role="user", content="杭州天气")])
+    )
+
+    assert response.tool_call is not None
+    assert response.tool_call.provider_metadata == provider_metadata
+    replayed = cast(
+        dict[str, Any],
+        to_sdk_message(LlmToolCallMessage(tool_call=response.tool_call)),
+    )
+    assert replayed["tool_calls"][0]["extra_content"] == provider_metadata
+
+
+@pytest.mark.anyio
 async def test_provider_rejects_parallel_tool_calls_in_single_tool_mode() -> None:
     call = SimpleNamespace(
         id="call_1",

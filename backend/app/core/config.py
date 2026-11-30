@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     frontend_origin: str = "http://localhost:5173"
 
-    llm_provider: Literal["deepseek", "glm"] = "deepseek"
+    llm_provider: Literal["deepseek", "glm", "gemini"] = "deepseek"
     llm_timeout: float = Field(default=30.0, gt=0)
     llm_max_retries: int = 0
     chat_context_max_messages: int = Field(default=40, gt=0)
@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     glm_model: str = "glm-5.3-flash"
     glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     glm_max_token: int = 1000
+
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    gemini_max_token: int = 1000
 
     conversation_lease_seconds: int = Field(default=90, gt=0)
 
