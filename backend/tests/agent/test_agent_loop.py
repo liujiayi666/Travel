@@ -272,6 +272,43 @@ class CancellationProbeTool:
         raise AssertionError("blocked tool must be cancelled")
 
 
+class CallerCancellationRaceTool:
+    definition = WEATHER_DEFINITION
+    parallel_safe = True
+
+    def __init__(self) -> None:
+        self.blocking_started = asyncio.Event()
+        self.sibling_cancelled = asyncio.Event()
+        self.run_task: asyncio.Task[object] | None = None
+
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        pass
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        if call.id == "call_fail":
+            await self.blocking_started.wait()
+            if self.run_task is None:
+                raise AssertionError("run task was not assigned")
+            self.run_task.cancel()
+            raise ToolTimeoutError("parallel sibling failed")
+
+        self.blocking_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.sibling_cancelled.set()
+            raise
+        raise AssertionError("blocked tool must be cancelled")
+
+
 class BlockingParallelTool:
     definition = WEATHER_DEFINITION
     parallel_safe = True
@@ -688,6 +725,47 @@ async def test_parallel_technical_failure_cancels_sibling_and_orders_trace() -> 
         (blocking_call.id, "failed", "cancelled"),
         (failing_call.id, "failed", "tool_timeout"),
     ]
+
+
+@pytest.mark.anyio
+async def test_caller_cancellation_wins_when_parallel_sibling_fails() -> None:
+    blocking_call = ToolCall(
+        id="call_blocking",
+        name="get_weather",
+        arguments={},
+    )
+    failing_call = ToolCall(
+        id="call_fail",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(blocking_call, failing_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+    tool = CallerCancellationRaceTool()
+
+    run_task = asyncio.create_task(
+        run_agent(
+            provider,
+            ToolRegistry([tool]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+        )
+    )
+    tool.run_task = run_task
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    assert tool.sibling_cancelled.is_set()
 
 
 @pytest.mark.anyio

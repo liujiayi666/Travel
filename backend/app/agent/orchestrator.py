@@ -147,14 +147,33 @@ async def _execute_parallel_tools(
         else:
             results[index] = result
 
+    tasks = [
+        asyncio.create_task(execute_one(index, call, tool))
+        for index, (call, tool, _, _) in enumerate(attempts)
+    ]
+
     try:
-        async with asyncio.TaskGroup() as task_group:
-            for index, (call, tool, _, _) in enumerate(attempts):
-                task_group.create_task(execute_one(index, call, tool))
-    except BaseExceptionGroup:
-        pass
+        _, pending = await asyncio.wait(
+            tasks,
+            return_when=asyncio.FIRST_EXCEPTION,
+        )
     except asyncio.CancelledError:
         caller_cancelled = True
+    else:
+        for task in pending:
+            task.cancel()
+
+    if caller_cancelled:
+        for task in tasks:
+            task.cancel()
+
+    try:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    except asyncio.CancelledError:
+        caller_cancelled = True
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     # Trace order follows model ToolCall order, not completion order.
     for index, (call, _, started_at, started_monotonic) in enumerate(attempts):
@@ -186,10 +205,13 @@ async def _execute_parallel_tools(
             started_monotonic=started_monotonic,
         )
 
+    if caller_cancelled:
+        raise asyncio.CancelledError()
+
     if failures:
         raise failures[min(failures)]
 
-    if caller_cancelled or len(results) != len(attempts):
+    if len(results) != len(attempts):
         raise asyncio.CancelledError()
 
     return [results[index] for index in range(len(attempts))]
