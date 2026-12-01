@@ -91,8 +91,16 @@ class LlmTextDelta:
     text: str
 
 
+@dataclass(frozen=True)
+class LlmModelResponseCompleted:
+    response: LlmResponse
+
+
+type LlmStreamEvent = LlmTextDelta | LlmModelResponseCompleted
+
+
 class LlmProvider(Protocol):
     model: str
 
     async def complete(self, request: LlmRequest) -> LlmResponse: ...
-    def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]: ...
+    def stream(self, request: LlmRequest) -> AsyncGenerator[LlmStreamEvent, None]: ...

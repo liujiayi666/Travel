@@ -12,18 +12,63 @@ from app.agent.tools.travel.weather import WEATHER_DEFINITION
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmRequest,
+    LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
-from app.llm.errors import LlmInvalidRequestError, LlmProviderError
+from app.llm.errors import LlmProviderError
 from app.llm.openai_compatible_provider import (
     OpenAICompatibleProvider,
     to_sdk_message,
 )
 
 DEFAULT_UPSTREAM_USAGE = SimpleNamespace(prompt_tokens=12, completion_tokens=4)
+
+
+def make_streaming_chunk(
+    *,
+    content: str | None = None,
+    tool_calls: list[object] | None = None,
+    usage: object | None = None,
+) -> object:
+    delta = SimpleNamespace(
+        content=content,
+        tool_calls=tool_calls,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta)],
+        usage=usage,
+    )
+
+
+def make_usage_chunk(
+    usage: object = DEFAULT_UPSTREAM_USAGE,
+) -> object:
+    return SimpleNamespace(choices=[], usage=usage)
+
+
+class FakeAsyncStream:
+    def __init__(self, chunks: list[object]) -> None:
+        self._chunks = chunks
+        self._index = 0
+        self.closed = False
+
+    def __aiter__(self) -> "FakeAsyncStream":
+        return self
+
+    async def __anext__(self) -> object:
+        if self._index >= len(self._chunks):
+            raise StopAsyncIteration
+
+        chunk = self._chunks[self._index]
+        self._index += 1
+        return chunk
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 def make_client(completion: object) -> tuple[AsyncOpenAI, AsyncMock]:
@@ -370,17 +415,160 @@ def test_tool_result_injection_stays_in_tool_role() -> None:
 
 
 @pytest.mark.anyio
-async def test_streaming_rejects_tools_instead_of_silently_ignoring_them() -> None:
-    client, create = make_client(make_completion(SimpleNamespace(content="unused")))
+async def test_provider_streams_and_reassembles_tool_call_fragments() -> None:
+    first_arguments = json.dumps(
+        {
+            "destination": "Hangzhou",
+            "start_date": "2026-11-20",
+            "end_date": "2026-11-20",
+        }
+    )
+    second_arguments = json.dumps(
+        {
+            "destination": "Shanghai",
+            "start_date": "2026-11-21",
+            "end_date": "2026-11-21",
+        }
+    )
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id="call_weather_",
+                        type="function",
+                        function=SimpleNamespace(
+                            name="get_",
+                            arguments=first_arguments[:20],
+                        ),
+                        extra_content={
+                            "thought_signature": "sig_1",
+                        },
+                    )
+                ]
+            ),
+            make_streaming_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id="1",
+                        function=SimpleNamespace(
+                            name="weather",
+                            arguments=first_arguments[20:],
+                        ),
+                    ),
+                    SimpleNamespace(
+                        index=1,
+                        id="call_weather_2",
+                        type="function",
+                        function=SimpleNamespace(
+                            name="get_weather",
+                            arguments=second_arguments,
+                        ),
+                    ),
+                ]
+            ),
+            make_usage_chunk(),
+        ]
+    )
+    client, create = make_client(upstream)
     provider = make_provider(client)
     request = LlmRequest(
         messages=[LlmMessage(role="user", content="杭州天气")],
         tools=(WEATHER_DEFINITION,),
     )
 
-    stream = provider.stream(request)
+    events = [event async for event in provider.stream(request)]
 
-    with pytest.raises(LlmInvalidRequestError, match="not supported"):
-        await anext(stream)
+    assert not any(isinstance(event, LlmTextDelta) for event in events)
+    completed = events[-1]
+    assert isinstance(completed, LlmModelResponseCompleted)
+    assert completed.response.tool_calls == (
+        ToolCall(
+            id="call_weather_1",
+            name="get_weather",
+            arguments={
+                "destination": "Hangzhou",
+                "start_date": "2026-11-20",
+                "end_date": "2026-11-20",
+            },
+            provider_metadata={
+                "thought_signature": "sig_1",
+            },
+        ),
+        ToolCall(
+            id="call_weather_2",
+            name="get_weather",
+            arguments={
+                "destination": "Shanghai",
+                "start_date": "2026-11-21",
+                "end_date": "2026-11-21",
+            },
+        ),
+    )
+    assert completed.response.usage == LlmUsage(
+        input_tokens=12,
+        output_tokens=4,
+    )
+    assert upstream.closed is True
 
-    create.assert_not_awaited()
+    await_args = create.await_args
+    assert await_args is not None
+    assert await_args.kwargs["tool_choice"] == "auto"
+    assert await_args.kwargs["stream_options"] == {
+        "include_usage": True,
+    }
+
+
+@pytest.mark.anyio
+async def test_provider_stream_rejects_missing_usage() -> None:
+    upstream = FakeAsyncStream([make_streaming_chunk(content="回答")])
+    client, _ = make_client(upstream)
+    provider = make_provider(client)
+    events = []
+
+    with pytest.raises(LlmProviderError, match="no usage"):
+        async for event in provider.stream(
+            LlmRequest(messages=[LlmMessage(role="user", content="杭州天气")])
+        ):
+            events.append(event)
+
+    assert isinstance(events[0], LlmTextDelta)
+    assert events[0].text == "回答"
+    assert upstream.closed is True
+
+
+@pytest.mark.anyio
+async def test_provider_stream_rejects_invalid_tool_arguments() -> None:
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id="call_weather_1",
+                        type="function",
+                        function=SimpleNamespace(
+                            name="get_weather",
+                            arguments="{not-json",
+                        ),
+                    )
+                ]
+            ),
+            make_usage_chunk(),
+        ]
+    )
+    client, _ = make_client(upstream)
+    provider = make_provider(client)
+
+    with pytest.raises(LlmProviderError, match="invalid streamed tool arguments"):
+        async for _ in provider.stream(
+            LlmRequest(
+                messages=[LlmMessage(role="user", content="杭州天气")],
+                tools=(WEATHER_DEFINITION,),
+            )
+        ):
+            pass
+
+    assert upstream.closed is True
