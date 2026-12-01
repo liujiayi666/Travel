@@ -30,12 +30,29 @@ maps_weather
 
 ## MCP Inspector Web UI
 
-Inspector 需要 Node 24 和真实的高德 Key：
+不要让 `npx` 每次现场安装 Inspector。固定安装一次：
 
 ```bash
-cd /Users/liujiayi/Documents/code/Learn--/Travel
-fnm exec --using=v24.22.0 npx -y @modelcontextprotocol/inspector@v1-latest
+fnm exec --using=v24.22.0 npm install \
+  --prefix /private/tmp/mcp-inspector-runtime \
+  @modelcontextprotocol/inspector@1.0.7
 ```
+
+启动：
+
+```bash
+fnm exec --using=v24.22.0 \
+  /private/tmp/mcp-inspector-runtime/node_modules/.bin/mcp-inspector
+```
+
+首次启动会输出 `MCP Inspector is up and running at ...`，通常等待几秒。监听地址：
+
+```text
+Web UI: http://localhost:6274
+Proxy:  http://localhost:6277
+```
+
+如果自动打开浏览器失败，手动打开终端打印的带 `MCP_PROXY_AUTH_TOKEN` 的地址。
 
 打开输出中的 Inspector 地址（默认 `http://localhost:6274`），配置：
 
