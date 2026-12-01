@@ -74,7 +74,13 @@ SYSTEM_PROMPT = (
 )
 DEFAULT_CONVERSATION_TITLE = "New conversation"
 MAX_TITLE_CHARS = 50
-_STREAM_DONE = object()
+
+
+class _StreamDone:
+    __slots__ = ()
+
+
+_STREAM_DONE = _StreamDone()
 
 
 def build_runtime_prompt(context: AgentRuntimeContext) -> str:
@@ -825,7 +831,7 @@ async def stream_agent_message(
     AgentStreamEvent | MessageExchangeCompleted,
     None,
 ]:
-    queue: asyncio.Queue[AgentStreamEvent | SendMessageResult | BaseException | object] = (
+    queue: asyncio.Queue[AgentStreamEvent | SendMessageResult | BaseException | _StreamDone] = (
         asyncio.Queue()
     )
 
@@ -857,7 +863,7 @@ async def stream_agent_message(
         while True:
             item = await queue.get()
 
-            if item is _STREAM_DONE:
+            if isinstance(item, _StreamDone):
                 break
 
             if isinstance(item, BaseException):
