@@ -63,6 +63,7 @@
 | 35 | 2026-11-30 | PR #38 后续加固：并行 caller cancellation 优先级、地点推荐 grounded 约束和 Compose 可选本地 env；commits `11c88e7`、`708ad82`、`cdfe44e` |
 | 36 | 2026-12-01 | 路线细化：把外部多 MCP 架构草案收敛到 `docs/architecture.md`；拆分静态多 Server 配置、认证、内置 YAML、用户凭证、OAuth、Run 暂停恢复和用户自定义 Server |
 | 37 | 2026-12-01 | 完成 A10.6.2a 验收：多个静态远程 MCP、每 Server 独立 token、全局工具上限、双 HTTP Server 真实调用与启动失败回滚；commit `08a221f` |
+| 38 | 2026-12-01 | 完成 A10.6.2b 验收：禁止重定向、认证失败与超时分类、异常脱敏、header 注入校验和 token 不泄漏测试；commit `f8a9aad` |
 
 ## 易错本
 
@@ -178,6 +179,10 @@
 - 每个 Server 的 `max_tools` 上限乘以 Server 数仍可能超过全局上下文预算；多 MCP 必须有跨 Server 的 `mcp_max_total_tools`，达到上限后不再连接后续 Server
 - MCP 在 FastAPI lifespan 启动期失败时还没有 AgentRun/runId；应查配置校验、Manager 启动异常和资源关闭顺序，不能用 `/api/runs/{runId}` 定位启动失败
 - 配置生成测试和真实 transport 测试是两份证据：只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环
+- `httpx2.ReadTimeout` 是 `TimeoutException` 的子类，也是 `HTTPError` 的子类；异常分支必须让更具体的 timeout 先匹配，否则会误映射为普通连接失败
+- 不要把 `HTTPError` 当作所有 HTTP 故障的精确边界；认证失败、协议错误和 SDK 未知异常都可能落在其他类型，transport 边界需要明确分类后对未知异常 fail closed
+- `raise ... from None` 只抑制 traceback 展示，仍可能保留 suppressed `__context__`；要彻底不持有原始 HTTP 异常，应保存安全的领域异常到变量，离开 `except` 块后再抛出
+- 远程 MCP 必须拒绝所有重定向：重定向会改变 Host 已验证的请求目标和信任边界，并可能把认证请求引向未配置目标；这不仅是一类 SSRF，也是一类凭据边界问题
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -692,16 +697,20 @@
 - 学到：启动期 MCP 失败没有 AgentRun/runId；应从 Settings 校验、`McpToolManager.start()` 异常、ExitStack 回滚及 `create_tool_runtime` 的 client 关闭顺序定位。
 - 学到：配置生成正确和真实 transport 成功是两份证据；只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环。
 
-#### A10.6.2b 静态 MCP 认证与安全收口 — 下一步
+#### A10.6.2b 静态 MCP 认证与安全收口 — ✓ 2026-12-01（commit `f8a9aad`）
 
-- 每个 Server 使用独立 `SecretStr`，不共享默认 token；URL 和认证头不交给用户/模型。
-- 显式禁止 HTTP 重定向，非 loopback 只允许 HTTPS，拒绝 URL 内嵌账号密码。
-- 认证失败、不可用和重定向失败统一映射为稳定工具错误；底层 HTTP 异常不暴露认证头。
-- 验证认证头不进入日志、异常、ToolResult、Trace 或前端。
-- 增加远程 Server 的不可用、认证失败、重定向拒绝、认证头脱敏和关闭清理测试。
-- 远程 MCP 工具默认串行，只有显式只读 `parallel_safe_tools` 可并行。
+- Header 契约：每个 transport header 名称必须非空、ASCII、合法且大小写不敏感唯一；值不能为空、带首尾空白或包含 CRLF/NUL。配置错误不输出 header 值。
+- Transport 契约：`httpx2.AsyncClient` 显式 `follow_redirects=False`；非 loopback HTTP 与 URL 内嵌 credentials 继续拒绝。
+- 错误分类：`ReadTimeout` 等 timeout 必须先于 `HTTPError` 匹配；直接或 ExceptionGroup 中的取消、timeout、connection 分别稳定映射。
+- 脱敏边界：业务异常在离开 `except` 后抛出，不保留底层 HTTP `__cause__` 或 suppressed `__context__`；未知 SDK 异常通过有注释的 fallback fail closed。
+- Happy path：两个受保护 HTTP Server 使用各自 token 完成发现与调用，`ToolResult` JSON 不包含 credential。
+- Failure path：真实 401 统一返回 `mcp_connection_failed`，异常与 DEBUG 日志不含正确/错误 token；307 不跟随；重复、非法和 CRLF header 在网络前拒绝。
+- 可复查测试：`test_http_authentication_failure_is_sanitized`、`test_http_redirect_is_not_followed`、`test_http_start_maps_transport_failure_to_stable_tool_error`、`test_streamable_http_config_rejects_unsafe_headers`。
+- 当前验证：Streamable HTTP 专项 16 passed；完整 backend 285 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：认证失败与网络失败对前端使用通用稳定错误，不为排障暴露远端状态、URL 或凭据；内部定位依赖 error code、错误类型和已有 runId/启动日志边界。
+- 学到：拒绝重定向是固定信任边界策略，不是只在疑似 SSRF 时才启用；任何目标变化都必须重新经过配置与授权。
 
-#### A10.6.3 内置 MCP 配置加载器 — 后续
+#### A10.6.3 内置 MCP 配置加载器 — 下一步
 
 - 增加 YAML Loader，将 `builtin.yaml` 中的 Server、Transport、allowlist、认证模式归一化为内部配置。
 - YAML 只保存 `token_env` 等环境变量名称，不保存真实 token；环境变量缺失时启动失败。
@@ -792,7 +801,7 @@
 
 ## 下一步
 
-下一步进入 A10.6.2b：收口远程 MCP 的重定向拒绝、认证失败、异常脱敏、token 不泄漏和连接关闭证据。
+下一步进入 A10.6.3：实现内置 MCP YAML Loader，把版本化 Server 配置与环境变量凭据引用归一化为现有内部配置。
 
 后续顺序：
 
@@ -808,8 +817,8 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6.1 ✓；A10.6.2a ✓；A10.6.2b 下一步）
-14. A10.6.2b—A10.6.3：认证收口与内置配置加载
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6.1 ✓；A10.6.2a ✓；A10.6.2b ✓；A10.6.3 下一步）
+14. A10.6.3：内置 MCP 配置加载
 15. A10.7—A10.8：工具事件 SSE 与多 MCP Eval
 16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复
 17. A10.12：用户自定义 MCP 与 SSRF 防护

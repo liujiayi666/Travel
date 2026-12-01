@@ -424,6 +424,17 @@
       </ul>
       <blockquote>多 MCP 的安全边界不仅是每个 Server 各自合规，还要有跨 Server 的全局工具预算和确定性启动事务；任一连接失败都回滚已建立资源、拒绝部分 Registry，并让真实双 token 契约证明配置隔离确实落到 transport。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">f8a9aad</span><time>2026-12-01</time><h2>A10.6.2b 远程 MCP 认证与异常脱敏</h2></header>
+      <ul>
+        <li>Transport header 在配置期检查 ASCII 合法名称、大小写不敏感唯一和单行非空值，拒绝 CRLF/NUL 注入且错误不包含 header value</li>
+        <li>Streamable HTTP 显式 <code>follow_redirects=False</code>；目标 endpoint 必须是配置中的固定信任边界，不能通过 307 改道到未配置服务</li>
+        <li><code>ReadTimeout</code> 同时继承 <code>TimeoutException</code> 与 <code>HTTPError</code>，必须优先匹配 timeout；取消、timeout、connection 和未知 SDK 异常分别稳定收敛</li>
+        <li>安全领域异常在离开 <code>except</code> 后再抛出，避免保留原始 HTTP exception 的 <code>__cause__</code>/<code>__context__</code>；token 不进入异常、日志或 ToolResult</li>
+        <li>真实认证与重定向 fixture 覆盖 401、307、错误 token、重复/非法/CRLF header 和未知 SDK 异常；HTTP 专项 16 passed，完整 backend 285 passed</li>
+      </ul>
+      <blockquote>把远程 MCP 认证当作固定信任边界：先验证配置，再禁止目标改道，最后把外部异常在 transport 内分类并重新构造；对外只暴露稳定工具错误，内部不保留可能携带 Authorization headers 的原始 HTTP 异常链。</blockquote>
+    </article>
   </div>
 </div>
 </body>
