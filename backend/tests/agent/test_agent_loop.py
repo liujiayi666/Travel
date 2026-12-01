@@ -15,8 +15,8 @@ from app.agent.errors import (
     AgentToolCallLimitError,
 )
 from app.agent.events import (
-    AgentEvent,
-    AgentEventSink,
+    AgentStreamEvent,
+    AgentStreamSink,
     ToolCompletedEvent,
     ToolFailedEvent,
     ToolStartedEvent,
@@ -35,10 +35,10 @@ from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmPricing,
     LlmRequest,
     LlmResponse,
-    LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
@@ -54,10 +54,13 @@ TEST_CONTEXT = AgentRuntimeContext(
 )
 
 
-def make_event_sink() -> tuple[list[AgentEvent], AgentEventSink]:
-    events: list[AgentEvent] = []
+def make_event_sink() -> tuple[
+    list[AgentStreamEvent],
+    AgentStreamSink,
+]:
+    events: list[AgentStreamEvent] = []
 
-    async def sink(event: AgentEvent) -> None:
+    async def sink(event: AgentStreamEvent) -> None:
         events.append(event)
 
     return events, sink
@@ -86,9 +89,14 @@ class SequenceProvider:
         self.requests.append(request)
         return next(self.responses)
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        yield LlmModelResponseCompleted(
+            response=next(self.responses),
+        )
 
 
 class RecordingWeatherTool:
@@ -419,9 +427,18 @@ class SlowProvider:
             usage=DEFAULT_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        await asyncio.sleep(0.05)
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="too late"),
+                usage=DEFAULT_USAGE,
+            )
+        )
 
 
 class BlockingProvider:
@@ -437,9 +454,20 @@ class BlockingProvider:
         await asyncio.Event().wait()
         raise AssertionError("cancelled provider must not return")
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("cancelled provider must not return")
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="unreachable"),
+                usage=DEFAULT_USAGE,
+            )
+        )
 
 
 def make_request() -> LlmRequest:
@@ -633,21 +661,20 @@ async def test_agent_loop_emits_started_and_completed_for_successful_tool() -> N
         event_sink=sink,
     )
 
-    assert events == [
-        ToolStartedEvent(
-            step=1,
-            call_id=call.id,
-            tool_name=call.name,
-        ),
-        ToolCompletedEvent(
-            step=1,
-            call_id=call.id,
-            tool_name=call.name,
-            status="success",
-            error_code=None,
-            duration_ms=events[1].duration_ms,
-        ),
-    ]
+    assert len(events) == 2
+    started, completed = events
+    assert started == ToolStartedEvent(
+        step=1,
+        call_id=call.id,
+        tool_name=call.name,
+    )
+    assert isinstance(completed, ToolCompletedEvent)
+    assert completed.step == 1
+    assert completed.call_id == call.id
+    assert completed.tool_name == call.name
+    assert completed.status == "success"
+    assert completed.error_code is None
+    assert completed.duration_ms >= 0
 
 
 @pytest.mark.anyio
@@ -676,14 +703,14 @@ async def test_agent_loop_emits_completed_for_domain_error() -> None:
     )
 
     assert isinstance(events[0], ToolStartedEvent)
-    assert events[1] == ToolCompletedEvent(
-        step=1,
-        call_id=call.id,
-        tool_name=call.name,
-        status="error",
-        error_code="weather_location_not_found",
-        duration_ms=events[1].duration_ms,
-    )
+    completed = events[1]
+    assert isinstance(completed, ToolCompletedEvent)
+    assert completed.step == 1
+    assert completed.call_id == call.id
+    assert completed.tool_name == call.name
+    assert completed.status == "error"
+    assert completed.error_code == "weather_location_not_found"
+    assert completed.duration_ms >= 0
 
 
 @pytest.mark.anyio
@@ -705,14 +732,14 @@ async def test_agent_loop_emits_failed_for_technical_tool_error() -> None:
         )
 
     assert isinstance(events[0], ToolStartedEvent)
-    assert events[1] == ToolFailedEvent(
-        step=1,
-        call_id=call.id,
-        tool_name=call.name,
-        phase="execution",
-        error_code="tool_execution_error",
-        duration_ms=events[1].duration_ms,
-    )
+    failed = events[1]
+    assert isinstance(failed, ToolFailedEvent)
+    assert failed.step == 1
+    assert failed.call_id == call.id
+    assert failed.tool_name == call.name
+    assert failed.phase == "execution"
+    assert failed.error_code == "tool_execution_error"
+    assert failed.duration_ms >= 0
 
 
 @pytest.mark.anyio
@@ -733,16 +760,15 @@ async def test_agent_loop_emits_validation_failure_without_started_event() -> No
             event_sink=sink,
         )
 
-    assert events == [
-        ToolFailedEvent(
-            step=1,
-            call_id=call.id,
-            tool_name=call.name,
-            phase="validation",
-            error_code="tool_invalid_arguments",
-            duration_ms=events[0].duration_ms,
-        )
-    ]
+    assert len(events) == 1
+    failed = events[0]
+    assert isinstance(failed, ToolFailedEvent)
+    assert failed.step == 1
+    assert failed.call_id == call.id
+    assert failed.tool_name == call.name
+    assert failed.phase == "validation"
+    assert failed.error_code == "tool_invalid_arguments"
+    assert failed.duration_ms >= 0
 
 
 @pytest.mark.anyio
@@ -868,7 +894,7 @@ async def test_parallel_unhandled_task_error_is_not_masked_as_cancellation() -> 
         ]
     )
 
-    async def failing_sink(event: AgentEvent) -> None:
+    async def failing_sink(event: AgentStreamEvent) -> None:
         if isinstance(event, ToolStartedEvent) and event.call_id == first_call.id:
             raise RuntimeError("event sink failed")
 

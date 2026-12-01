@@ -144,6 +144,37 @@ export const useChatRuntime = (
 
             streamingTextBuffer.push(event.delta);
             break;
+          case MessageStreamEventType.ToolStarted:
+          case MessageStreamEventType.ToolCompleted:
+          case MessageStreamEventType.ToolFailed:
+            if (serverRunId !== event.runId) {
+              break;
+            }
+
+            store.upsertToolActivity(pendingRun.id, {
+              callId: event.callId,
+              step: event.step,
+              toolName: event.toolName,
+              status:
+                event.type === MessageStreamEventType.ToolStarted
+                  ? "started"
+                  : event.type === MessageStreamEventType.ToolCompleted
+                    ? event.status
+                    : "failed",
+              errorCode:
+                event.type === MessageStreamEventType.ToolStarted
+                  ? null
+                  : event.errorCode,
+              durationMs:
+                event.type === MessageStreamEventType.ToolStarted
+                  ? undefined
+                  : event.durationMs,
+              phase:
+                event.type === MessageStreamEventType.ToolFailed
+                  ? event.phase
+                  : undefined,
+            });
+            break;
           case MessageStreamEventType.RunCompleted:
             if (serverRunId !== event.runId) {
               return;

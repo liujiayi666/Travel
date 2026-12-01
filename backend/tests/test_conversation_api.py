@@ -36,6 +36,7 @@ from app.llm.contracts import (
     LlmAssistantMessage,
     LlmContextMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmProvider,
     LlmRequest,
     LlmResponse,
@@ -154,12 +155,17 @@ class FakeConversationProvider:
             usage=TEST_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        self.requests.append(request)
-        if self.error is not None:
-            raise self.error
-        for content in self.contents:
-            yield LlmTextDelta(text=content)
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[
+        LlmTextDelta | LlmModelResponseCompleted,
+        None,
+    ]:
+        response = await self.complete(request)
+        if response.message is not None:
+            yield LlmTextDelta(text=response.message.content)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class FakeWeatherTool:
@@ -362,9 +368,17 @@ class WeatherConversationProvider:
             usage=TEST_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Weather tool test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[
+        LlmTextDelta | LlmModelResponseCompleted,
+        None,
+    ]:
+        response = await self.complete(request)
+        if response.message is not None:
+            yield LlmTextDelta(text=response.message.content)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class McpPlacesConversationProvider:
@@ -401,9 +415,12 @@ class McpPlacesConversationProvider:
             usage=TEST_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("MCP places test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class DegradedWeatherProvider(WeatherConversationProvider):
@@ -495,13 +512,26 @@ class FakeStreamingConversationProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         raise AssertionError("Streaming endpoint must not call complete()")
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[
+        LlmTextDelta | LlmModelResponseCompleted,
+        None,
+    ]:
         self.requests.append(request)
         for content in self.contents:
             yield LlmTextDelta(text=content)
 
         if self.error is not None:
             raise self.error
+
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="".join(self.contents)),
+                usage=TEST_USAGE,
+            )
+        )
 
 
 class BlockingConversationProvider:
@@ -521,9 +551,12 @@ class BlockingConversationProvider:
             usage=TEST_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Concurrent-send test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class TakeoverStreamingProvider:
@@ -537,12 +570,24 @@ class TakeoverStreamingProvider:
     async def complete(self, request: LlmRequest) -> LlmResponse:
         raise AssertionError("Takeover test must use stream()")
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[
+        LlmTextDelta | LlmModelResponseCompleted,
+        None,
+    ]:
         self.requests.append(request)
         self.started.set()
         yield LlmTextDelta(text="先去")
         await self.release.wait()
         yield LlmTextDelta(text="西湖")
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="先去西湖"),
+                usage=TEST_USAGE,
+            )
+        )
 
 
 def parse_sse_events(body: str) -> list[tuple[str, dict[str, Any]]]:
@@ -861,6 +906,59 @@ async def test_stream_message_emits_deltas_and_completed_with_persisted_messages
         assistant_message["id"],
     ]
     assert len(provider.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_stream_message_emits_tool_lifecycle_events(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(
+        session_factory,
+        "Streaming tool lifecycle",
+    )
+    provider = WeatherConversationProvider()
+    weather_tool = FakeWeatherTool()
+
+    async with session_factory() as session:
+        conversation = Conversation(
+            user_id=user_id,
+            title="Streaming tool lifecycle",
+        )
+        session.add(conversation)
+        await session.commit()
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+        tool_registry=ToolRegistry([weather_tool]),
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation.id}/messages/stream",
+            json={"content": "杭州天气"},
+            headers={"Origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    events = parse_sse_events(response.text)
+    assert [name for name, _ in events] == [
+        "run.started",
+        "tool.started",
+        "tool.completed",
+        "text.delta",
+        "run.completed",
+    ]
+
+    started = events[1][1]
+    completed = events[2][1]
+    assert started["callId"] == "call_weather_1"
+    assert started["toolName"] == "get_weather"
+    assert completed["callId"] == started["callId"]
+    assert completed["status"] == "success"
+    assert completed["errorCode"] is None
+    assert isinstance(completed["durationMs"], int)
+    assert events[3][1]["delta"] == WEATHER_FINAL_REPLY
+    assert len(weather_tool.calls) == 1
 
 
 @pytest.mark.anyio

@@ -2,6 +2,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from app.llm.contracts import LlmTextDelta
+
 
 @dataclass(frozen=True, slots=True)
 class ToolStartedEvent:
@@ -32,14 +34,17 @@ class ToolFailedEvent:
 
 type AgentEvent = ToolStartedEvent | ToolCompletedEvent | ToolFailedEvent
 
-type AgentEventSink = Callable[
-    [AgentEvent], Awaitable[None]
-]  # 可执行的方法 参数是[AgentEvent] 返回值是Awaitable[None]
+type AgentStreamEvent = AgentEvent | LlmTextDelta
+
+type AgentStreamSink = Callable[
+    [AgentStreamEvent],
+    Awaitable[None],
+]
 
 
-async def publish_agent_event(
-    sink: AgentEventSink | None,
-    event: AgentEvent,
+async def publish_agent_stream_event(
+    sink: AgentStreamSink | None,
+    event: AgentStreamEvent,
 ) -> None:
     if sink is not None:
         await sink(event)

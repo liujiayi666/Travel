@@ -11,6 +11,7 @@ interface ConversationProps {
   isLoadingOlderMessages?: boolean;
   onLoadOlderMessages?: () => void;
   isSending?: boolean;
+  toolStatus?: string | null;
   sendError?: string | null;
   errorTitle?: string;
   onRetry?: () => void;
@@ -26,6 +27,7 @@ export const Conversation = ({
   isLoadingOlderMessages = false,
   onLoadOlderMessages,
   isSending = false,
+  toolStatus = null,
   sendError = null,
   errorTitle = "We could not send your message.",
   onRetry,
@@ -137,7 +139,7 @@ export const Conversation = ({
 
       {!historyError && isSending && (
         <p className={styles.status} role="status">
-          Thinking…
+          {toolStatus ?? "Thinking…"}
         </p>
       )}
 

@@ -26,9 +26,9 @@ from app.conversations.service import send_message
 from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
+    LlmModelResponseCompleted,
     LlmRequest,
     LlmResponse,
-    LlmTextDelta,
     LlmUsage,
 )
 from app.llm.errors import LlmProviderError
@@ -143,9 +143,9 @@ class OneToolThenAnswerProvider:
     async def stream(
         self,
         request: LlmRequest,
-    ) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Lifecycle test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class ToolThenFailProvider:
@@ -166,9 +166,9 @@ class ToolThenFailProvider:
     async def stream(
         self,
         request: LlmRequest,
-    ) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Lifecycle test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class AlwaysToolProvider:
@@ -189,9 +189,9 @@ class AlwaysToolProvider:
     async def stream(
         self,
         request: LlmRequest,
-    ) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Lifecycle test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class BatchOverLimitProvider:
@@ -210,9 +210,9 @@ class BatchOverLimitProvider:
     async def stream(
         self,
         request: LlmRequest,
-    ) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Lifecycle test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
 
 
 class BlockingProvider:
@@ -229,9 +229,16 @@ class BlockingProvider:
     async def stream(
         self,
         request: LlmRequest,
-    ) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Lifecycle test must use complete()")
-        yield LlmTextDelta(text="unreachable")
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("cancelled provider must not return")
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="unreachable"),
+                usage=TEST_USAGE,
+            )
+        )
 
 
 async def load_run(

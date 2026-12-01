@@ -1,5 +1,6 @@
 import asyncio
 import time
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -12,11 +13,11 @@ from app.agent.errors import (
     AgentToolCallLimitError,
 )
 from app.agent.events import (
-    AgentEventSink,
+    AgentStreamSink,
     ToolCompletedEvent,
     ToolFailedEvent,
     ToolStartedEvent,
-    publish_agent_event,
+    publish_agent_stream_event,
 )
 from app.agent.tools.base import Tool
 from app.agent.tools.errors import ToolError
@@ -26,9 +27,12 @@ from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmContextMessage,
+    LlmModelResponseCompleted,
     LlmPricing,
     LlmProvider,
     LlmRequest,
+    LlmResponse,
+    LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
@@ -71,14 +75,14 @@ async def _execute_serial_tools(
     step: int,
     context: AgentRuntimeContext,
     trace: AgentRunTrace,
-    event_sink: AgentEventSink | None,
+    event_sink: AgentStreamSink | None,
 ) -> list[ToolResult]:
     tool_results: list[ToolResult] = []
 
     for call, tool in prepared_calls:
         started_at = datetime.now(UTC)
         started_monotonic = time.perf_counter()
-        await publish_agent_event(
+        await publish_agent_stream_event(
             event_sink,
             ToolStartedEvent(
                 step=step,
@@ -91,7 +95,7 @@ async def _execute_serial_tools(
             tool_result = await tool.execute(call, context)
         except asyncio.CancelledError:
             duration_ms = _elapsed_ms(started_monotonic)
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolFailedEvent(
                     step=step,
@@ -113,7 +117,7 @@ async def _execute_serial_tools(
             raise
         except ToolError as exc:
             duration_ms = _elapsed_ms(started_monotonic)
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolFailedEvent(
                     step=step,
@@ -134,7 +138,7 @@ async def _execute_serial_tools(
             raise
         except Exception:
             duration_ms = _elapsed_ms(started_monotonic)
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolFailedEvent(
                     step=step,
@@ -155,7 +159,7 @@ async def _execute_serial_tools(
             raise
         else:
             duration_ms = _elapsed_ms(started_monotonic)
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolCompletedEvent(
                     step=step,
@@ -185,7 +189,7 @@ async def _execute_parallel_tools(
     step: int,
     context: AgentRuntimeContext,
     trace: AgentRunTrace,
-    event_sink: AgentEventSink | None,
+    event_sink: AgentStreamSink | None,
 ) -> list[ToolResult]:
     attempts = [
         (
@@ -206,7 +210,7 @@ async def _execute_parallel_tools(
         tool: Tool,
         started_monotonic: float,
     ) -> None:
-        await publish_agent_event(
+        await publish_agent_stream_event(
             event_sink,
             ToolStartedEvent(
                 step=step,
@@ -218,7 +222,7 @@ async def _execute_parallel_tools(
         try:
             result = await tool.execute(call, context)
         except asyncio.CancelledError:
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolFailedEvent(
                     step=step,
@@ -232,7 +236,7 @@ async def _execute_parallel_tools(
             raise
         except BaseException as exc:
             error_code = exc.code if isinstance(exc, ToolError) else "tool_execution_error"
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolFailedEvent(
                     step=step,
@@ -246,7 +250,7 @@ async def _execute_parallel_tools(
             failures[index] = exc
             raise
         else:
-            await publish_agent_event(
+            await publish_agent_stream_event(
                 event_sink,
                 ToolCompletedEvent(
                     step=step,
@@ -370,7 +374,7 @@ async def run_agent(
     pricing: LlmPricing | None = None,
     trace: AgentRunTrace,
     max_tool_calls_per_step: int,
-    event_sink: AgentEventSink | None = None,
+    event_sink: AgentStreamSink | None = None,
 ) -> AgentRunResult:
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
@@ -386,9 +390,41 @@ async def run_agent(
     try:
         async with asyncio.timeout(settings.agent_run_timeout):
             for step in range(1, max_steps + 1):
-                response = await provider.complete(
-                    LlmRequest(messages=tuple(messages), tools=registry.definitions)
-                )
+                response: LlmResponse | None = None
+
+                async with aclosing(
+                    provider.stream(
+                        LlmRequest(
+                            messages=tuple(messages),
+                            tools=registry.definitions,
+                        )
+                    )
+                ) as provider_stream:
+                    async for event in provider_stream:
+                        if response is not None:
+                            raise LlmProviderError(
+                                "Language model emitted an event after response completion"
+                            )
+
+                        if isinstance(event, LlmTextDelta):
+                            await publish_agent_stream_event(
+                                event_sink,
+                                event,
+                            )
+                            continue
+
+                        if isinstance(event, LlmModelResponseCompleted):
+                            response = event.response
+                            continue
+
+                        raise LlmProviderError(
+                            "Language model returned an unsupported stream event"
+                        )
+
+                    if response is None:
+                        raise LlmProviderError(
+                            "Language model stream ended without a completed response"
+                        )
 
                 trace.record_model_response(
                     step=step,
@@ -441,7 +477,7 @@ async def run_agent(
                     try:
                         await tool.validate(call, context)
                     except asyncio.CancelledError:
-                        await publish_agent_event(
+                        await publish_agent_stream_event(
                             event_sink,
                             ToolFailedEvent(
                                 step=step,
@@ -463,7 +499,7 @@ async def run_agent(
                         )
                         raise
                     except ToolError as exc:
-                        await publish_agent_event(
+                        await publish_agent_stream_event(
                             event_sink,
                             ToolFailedEvent(
                                 step=step,
@@ -484,7 +520,7 @@ async def run_agent(
                         )
                         raise
                     except Exception:
-                        await publish_agent_event(
+                        await publish_agent_stream_event(
                             event_sink,
                             ToolFailedEvent(
                                 step=step,

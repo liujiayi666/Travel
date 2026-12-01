@@ -3,7 +3,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +20,10 @@ from app.agent.errors import (
     AgentTokenBudgetExceededError,
     AgentToolCallLimitError,
     attach_agent_run_id,
+)
+from app.agent.events import (
+    AgentStreamEvent,
+    AgentStreamSink,
 )
 from app.agent.orchestrator import run_agent
 from app.agent.tools.errors import ToolError
@@ -44,7 +48,6 @@ from app.llm.contracts import (
     LlmPricing,
     LlmProvider,
     LlmRequest,
-    LlmTextDelta,
 )
 from app.llm.errors import LlmInvalidRequestError, LlmProviderError, LlmTimeoutError
 
@@ -71,6 +74,7 @@ SYSTEM_PROMPT = (
 )
 DEFAULT_CONVERSATION_TITLE = "New conversation"
 MAX_TITLE_CHARS = 50
+_STREAM_DONE = object()
 
 
 def build_runtime_prompt(context: AgentRuntimeContext) -> str:
@@ -106,6 +110,8 @@ class MessageExchangeCompleted:
 class SendMessageResult:
     message: LlmAssistantMessage
     run_id: uuid.UUID
+    user_message: Message
+    assistant_message: Message
 
 
 async def list_conversations(
@@ -470,16 +476,20 @@ async def send_message(
     conversation_id: uuid.UUID,
     content: str,
     tool_registry: ToolRegistry | None = None,
+    prepared_message_stream: PreparedMessageStream | None = None,
+    event_sink: AgentStreamSink | None = None,
 ) -> SendMessageResult:
-    registry = tool_registry if tool_registry is not None else ToolRegistry([])
-
-    prepared = await prepare_message_stream(
-        session,
-        user_id=user_id,
-        conversation_id=conversation_id,
-        content=content,
+    registry = tool_registry or ToolRegistry([])
+    prepared = (
+        prepared_message_stream
+        if prepared_message_stream is not None
+        else await prepare_message_stream(
+            session,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            content=content,
+        )
     )
-
     trace = AgentRunTrace()
     started_monotonic = time.perf_counter()
     agent_run_id: uuid.UUID | None = None
@@ -516,11 +526,12 @@ async def send_message(
             pricing=pricing,
             trace=trace,
             max_tool_calls_per_step=settings.agent_max_tool_calls_per_step,
+            event_sink=event_sink,
         )
 
         duration_ms = _elapsed_ms(started_monotonic)
 
-        await _persist_exchange(
+        user_message, assistant_message = await _persist_exchange(
             session,
             conversation_id=conversation_id,
             lease_token=prepared.lease_token,
@@ -549,6 +560,8 @@ async def send_message(
         return SendMessageResult(
             message=run_result.message,
             run_id=agent_run.id,
+            user_message=user_message,
+            assistant_message=assistant_message,
         )
 
     except asyncio.CancelledError:
@@ -620,50 +633,6 @@ async def send_message(
         )
         raise
 
-    finally:
-        await _release_conversation_lease_safely(
-            session,
-            conversation_id=conversation_id,
-            lease_token=prepared.lease_token,
-        )
-
-
-async def stream_message(
-    session: AsyncSession,
-    provider: LlmProvider,
-    *,
-    prepared_message_stream: PreparedMessageStream,
-) -> AsyncGenerator[LlmTextDelta | MessageExchangeCompleted, None]:
-    parts: list[str] = []
-    prepared = prepared_message_stream
-    conversation_id = prepared.conversation.id
-
-    try:
-        try:
-            async with asyncio.timeout(settings.llm_timeout):
-                async with aclosing(provider.stream(prepared.request)) as provider_stream:
-                    async for delta in provider_stream:
-                        parts.append(delta.text)
-                        yield delta
-        except TimeoutError as exc:
-            raise LlmTimeoutError("Language model request timed out") from exc
-
-        assistant_content = "".join(parts)
-        if not assistant_content.strip():
-            raise LlmProviderError("Language model returned no text")
-
-        user_message, assistant_message = await _persist_exchange(
-            session,
-            conversation_id=conversation_id,
-            lease_token=prepared.lease_token,
-            content=prepared.content,
-            assistant_content=assistant_content,
-        )
-
-        yield MessageExchangeCompleted(
-            user_message=user_message,
-            assistant_message=assistant_message,
-        )
     finally:
         await _release_conversation_lease_safely(
             session,
@@ -844,3 +813,68 @@ async def _persist_max_steps_run_safely(
                 "Failed to persist max-step agent run",
                 extra={"run_id": agent_run_id},
             )
+
+
+async def stream_agent_message(
+    session: AsyncSession,
+    provider: LlmProvider,
+    *,
+    prepared_message_stream: PreparedMessageStream,
+    tool_registry: ToolRegistry,
+) -> AsyncGenerator[
+    AgentStreamEvent | MessageExchangeCompleted,
+    None,
+]:
+    queue: asyncio.Queue[AgentStreamEvent | SendMessageResult | BaseException | object] = (
+        asyncio.Queue()
+    )
+
+    async def emit(event: AgentStreamEvent) -> None:
+        await queue.put(event)
+
+    async def execute() -> None:
+        try:
+            result = await send_message(
+                session,
+                provider,
+                user_id=prepared_message_stream.runtime_context.user_id,
+                conversation_id=prepared_message_stream.conversation.id,
+                content=prepared_message_stream.content,
+                tool_registry=tool_registry,
+                prepared_message_stream=prepared_message_stream,
+                event_sink=emit,
+            )
+        except BaseException as exc:  # noqa: BLE001 - bridge cancellation and terminal errors
+            await queue.put(exc)
+        else:
+            await queue.put(result)
+        finally:
+            await queue.put(_STREAM_DONE)
+
+    task = asyncio.create_task(execute())
+
+    try:
+        while True:
+            item = await queue.get()
+
+            if item is _STREAM_DONE:
+                break
+
+            if isinstance(item, BaseException):
+                raise item
+
+            if isinstance(item, SendMessageResult):
+                yield MessageExchangeCompleted(
+                    user_message=item.user_message,
+                    assistant_message=item.assistant_message,
+                )
+                continue
+
+            yield item
+
+        await task
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
