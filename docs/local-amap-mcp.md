@@ -28,6 +28,14 @@ maps_weather
 
 高德工具默认串行，不信任 Server 自报的 read-only annotation。
 
+高德 MCP 当前不返回 `structuredContent`，而是把 JSON 字符串放在 text content。配置中使用：
+
+```yaml
+result_mode: text_json
+```
+
+Adapter 仅在 Server 显式声明该模式时解析 JSON 文本，并限制结果为 JSON object 和最大字符数；没有全局开启宽松文本猜测。
+
 ## MCP Inspector Web UI
 
 不要让 `npx` 每次现场安装 Inspector。固定安装一次：

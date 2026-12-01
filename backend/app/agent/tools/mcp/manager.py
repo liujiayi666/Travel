@@ -3,6 +3,7 @@ import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx2
@@ -31,6 +32,7 @@ class McpServerPolicy:
     max_tool_pages: int = 10
     max_tools: int = 10
     parallel_safe_tools: frozenset[str] = frozenset()
+    result_mode: Literal["structured", "text_json"] = "structured"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -282,6 +284,7 @@ def build_server_tools(
             descriptor=descriptor,
             client=client,
             parallel_safe=descriptor.remote_name in config.parallel_safe_tools,
+            result_mode=config.result_mode,
         )
         for descriptor in descriptors
         if descriptor.remote_name in config.allowed_tools

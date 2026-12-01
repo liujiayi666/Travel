@@ -26,6 +26,7 @@ class McpCallResult:
     content: Any
     structured_content: Any
     is_error: bool
+    text_content: tuple[str, ...] = ()
 
 
 class McpClient(Protocol):
@@ -115,4 +116,10 @@ class SdkMcpClient(McpClient):
             content=result.content,
             structured_content=result.structured_content,
             is_error=result.is_error,
+            text_content=tuple(
+                part.text
+                for part in result.content
+                if getattr(part, "type", None) == "text"
+                and isinstance(getattr(part, "text", None), str)
+            ),
         )

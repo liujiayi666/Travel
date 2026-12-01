@@ -27,6 +27,7 @@ class _BuiltinMcpServerBase(BaseModel):
     enabled: bool = True
     allowed_tools: frozenset[str]
     parallel_safe_tools: frozenset[str] = frozenset()
+    result_mode: Literal["structured", "text_json"] = "structured"
 
     @model_validator(mode="after")
     def validate_policy(self) -> Self:
@@ -232,6 +233,7 @@ def load_builtin_mcp_configs(
                     env=tuple(env_pairs),
                     allowed_tools=server.allowed_tools,
                     parallel_safe_tools=server.parallel_safe_tools,
+                    result_mode=server.result_mode,
                     timeout=current_settings.mcp_timeout,
                     max_tool_pages=(current_settings.mcp_max_tool_pages),
                     max_tools=current_settings.mcp_max_tools,
@@ -254,6 +256,7 @@ def load_builtin_mcp_configs(
                 url=server.url,
                 allowed_tools=server.allowed_tools,
                 parallel_safe_tools=server.parallel_safe_tools,
+                result_mode=server.result_mode,
                 timeout=current_settings.mcp_timeout,
                 max_tool_pages=(current_settings.mcp_max_tool_pages),
                 max_tools=current_settings.mcp_max_tools,
