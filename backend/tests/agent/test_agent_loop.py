@@ -14,6 +14,13 @@ from app.agent.errors import (
     AgentTokenBudgetExceededError,
     AgentToolCallLimitError,
 )
+from app.agent.events import (
+    AgentEvent,
+    AgentEventSink,
+    ToolCompletedEvent,
+    ToolFailedEvent,
+    ToolStartedEvent,
+)
 from app.agent.orchestrator import run_agent as _run_agent
 from app.agent.tools.errors import (
     ToolExecutionError,
@@ -45,6 +52,15 @@ TEST_CONTEXT = AgentRuntimeContext(
     current_time=datetime(2026, 11, 30, 14, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
     timezone="Asia/Shanghai",
 )
+
+
+def make_event_sink() -> tuple[list[AgentEvent], AgentEventSink]:
+    events: list[AgentEvent] = []
+
+    async def sink(event: AgentEvent) -> None:
+        events.append(event)
+
+    return events, sink
 
 
 async def run_agent(*args, **kwargs):
@@ -593,6 +609,143 @@ async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
 
 
 @pytest.mark.anyio
+async def test_agent_loop_emits_started_and_completed_for_successful_tool() -> None:
+    call = make_call(1)
+    provider = SequenceProvider(
+        [
+            LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE),
+            LlmResponse(
+                message=LlmAssistantMessage(content="工具执行完成。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([RecordingWeatherTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    assert events == [
+        ToolStartedEvent(
+            step=1,
+            call_id=call.id,
+            tool_name=call.name,
+        ),
+        ToolCompletedEvent(
+            step=1,
+            call_id=call.id,
+            tool_name=call.name,
+            status="success",
+            error_code=None,
+            duration_ms=events[1].duration_ms,
+        ),
+    ]
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_completed_for_domain_error() -> None:
+    call = make_call(1)
+    provider = SequenceProvider(
+        [
+            LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE),
+            LlmResponse(
+                message=LlmAssistantMessage(content="无法确认地点。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([DegradedWeatherTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    assert isinstance(events[0], ToolStartedEvent)
+    assert events[1] == ToolCompletedEvent(
+        step=1,
+        call_id=call.id,
+        tool_name=call.name,
+        status="error",
+        error_code="weather_location_not_found",
+        duration_ms=events[1].duration_ms,
+    )
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_failed_for_technical_tool_error() -> None:
+    call = make_call(1)
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
+    events, sink = make_event_sink()
+
+    with pytest.raises(ToolExecutionError):
+        await run_agent(
+            provider,
+            ToolRegistry([FailingWeatherTool()]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=sink,
+        )
+
+    assert isinstance(events[0], ToolStartedEvent)
+    assert events[1] == ToolFailedEvent(
+        step=1,
+        call_id=call.id,
+        tool_name=call.name,
+        phase="execution",
+        error_code="tool_execution_error",
+        duration_ms=events[1].duration_ms,
+    )
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_validation_failure_without_started_event() -> None:
+    call = make_call(1)
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
+    events, sink = make_event_sink()
+
+    with pytest.raises(ToolInvalidArgumentsError):
+        await run_agent(
+            provider,
+            ToolRegistry([PreflightWeatherTool(invalid_call_id=call.id)]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=sink,
+        )
+
+    assert events == [
+        ToolFailedEvent(
+            step=1,
+            call_id=call.id,
+            tool_name=call.name,
+            phase="validation",
+            error_code="tool_invalid_arguments",
+            duration_ms=events[0].duration_ms,
+        )
+    ]
+
+
+@pytest.mark.anyio
 async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None:
     first_call = ToolCall(
         id="call_parallel_1",
@@ -643,6 +796,55 @@ async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None
         first_call.id,
         second_call.id,
     ]
+
+
+@pytest.mark.anyio
+async def test_parallel_tool_events_are_correlated_by_call_id() -> None:
+    first_call = ToolCall(
+        id="call_parallel_1",
+        name="get_weather",
+        arguments={},
+    )
+    second_call = ToolCall(
+        id="call_parallel_2",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            ),
+            LlmResponse(
+                message=LlmAssistantMessage(content="并行结果已汇总。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([CoordinatedParallelTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    started_events = [event for event in events if isinstance(event, ToolStartedEvent)]
+    completed_events = [event for event in events if isinstance(event, ToolCompletedEvent)]
+    assert {event.call_id for event in started_events} == {
+        first_call.id,
+        second_call.id,
+    }
+    assert {event.call_id for event in completed_events} == {
+        first_call.id,
+        second_call.id,
+    }
 
 
 @pytest.mark.anyio
