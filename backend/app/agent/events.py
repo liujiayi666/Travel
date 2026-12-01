@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 from app.llm.contracts import LlmTextDelta
 
@@ -32,9 +33,14 @@ class ToolFailedEvent:
     duration_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class AgentRunStartedEvent:
+    run_id: UUID
+
+
 type AgentEvent = ToolStartedEvent | ToolCompletedEvent | ToolFailedEvent
 
-type AgentStreamEvent = AgentEvent | LlmTextDelta
+type AgentStreamEvent = AgentRunStartedEvent | AgentEvent | LlmTextDelta
 
 type AgentStreamSink = Callable[
     [AgentStreamEvent],

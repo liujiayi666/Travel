@@ -22,8 +22,10 @@ from app.agent.errors import (
     attach_agent_run_id,
 )
 from app.agent.events import (
+    AgentRunStartedEvent,
     AgentStreamEvent,
     AgentStreamSink,
+    publish_agent_stream_event,
 )
 from app.agent.orchestrator import run_agent
 from app.agent.tools.errors import ToolError
@@ -510,6 +512,11 @@ async def send_message(
             model=provider.model,
         )
         agent_run_id = agent_run.id
+
+        await publish_agent_stream_event(
+            event_sink,
+            AgentRunStartedEvent(run_id=agent_run.id),
+        )
 
         logger.info(
             "agent_run.started",

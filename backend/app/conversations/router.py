@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.errors import AgentRunError
 from app.agent.events import (
     AgentEvent,
+    AgentRunStartedEvent,
     ToolCompletedEvent,
     ToolFailedEvent,
     ToolStartedEvent,
@@ -156,16 +157,8 @@ async def stream_conversation_message(
         content=payload.content,
     )
 
-    run_id = str(uuid.uuid4())
-
     async def event_stream():
-        yield encode_sse_event(
-            "run.started",
-            {
-                "runId": run_id,
-                "conversationId": str(conversation_id),
-            },
-        )
+        run_id: str | None = None
 
         try:
             async with aclosing(
@@ -177,6 +170,23 @@ async def stream_conversation_message(
                 )
             ) as message_stream:
                 async for event in message_stream:
+                    if isinstance(event, AgentRunStartedEvent):
+                        if run_id is not None:
+                            raise LlmProviderError("Agent run started more than once")
+
+                        run_id = str(event.run_id)
+                        yield encode_sse_event(
+                            "run.started",
+                            {
+                                "runId": run_id,
+                                "conversationId": str(conversation_id),
+                            },
+                        )
+                        continue
+
+                    if run_id is None:
+                        raise LlmProviderError("Agent event arrived before run start")
+
                     if isinstance(event, LlmTextDelta):
                         yield encode_sse_event(
                             "text.delta",

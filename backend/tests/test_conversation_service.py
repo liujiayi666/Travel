@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.agent.context import AgentRuntimeContext
+from app.agent.events import AgentRunStartedEvent
 from app.agent.tools.registry import ToolRegistry
 from app.auth.models import User
 from app.conversations.errors import ConversationBusyError, ConversationNotFoundError
@@ -377,12 +378,14 @@ async def test_consumer_stop_releases_conversation_lease(
             tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
         first_delta = await anext(stream)
         await stream.aclose()
 
         lease_token = await session.scalar(
             select(Conversation.processing_token).where(Conversation.id == conversation_id)
         )
+        assert isinstance(started, AgentRunStartedEvent)
         assert first_delta == LlmTextDelta(text="先去")
         assert lease_token is None
 
@@ -434,6 +437,8 @@ async def test_stream_timeout_releases_conversation_lease(
             tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
+        assert isinstance(started, AgentRunStartedEvent)
         assert await anext(stream) == LlmTextDelta(text="先去")
         with pytest.raises(LlmTimeoutError):
             await anext(stream)
@@ -492,6 +497,8 @@ async def test_cancelled_stream_releases_conversation_lease(
             tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
+        assert isinstance(started, AgentRunStartedEvent)
         assert await anext(stream) == LlmTextDelta(text="先去")
         pending_delta = asyncio.create_task(anext(stream))
         await provider.waiting.wait()
@@ -642,9 +649,11 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
         tool_registry=ToolRegistry([]),
     )
 
+    started = await anext(stream)
     first_delta = await anext(stream)
     await stream.aclose()
 
+    assert isinstance(started, AgentRunStartedEvent)
     assert first_delta == LlmTextDelta(text="先去")
     assert provider.closed is True
 

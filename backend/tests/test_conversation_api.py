@@ -938,9 +938,13 @@ async def test_stream_message_emits_tool_lifecycle_events(
             json={"content": "杭州天气"},
             headers={"Origin": settings.frontend_origin},
         )
+        events = parse_sse_events(response.text)
+        stream_run_id = events[0][1]["runId"]
+        run_response = await client.get(f"/api/runs/{stream_run_id}")
 
     assert response.status_code == 200
-    events = parse_sse_events(response.text)
+    assert run_response.status_code == 200
+    assert run_response.json()["status"] == "completed"
     assert [name for name, _ in events] == [
         "run.started",
         "tool.started",
