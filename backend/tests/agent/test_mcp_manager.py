@@ -57,6 +57,7 @@ def make_config(
     server_id: str,
     allowed_tools: set[str],
     parallel_safe_tools: set[str] | None = None,
+    text_json_tools: set[str] | None = None,
 ) -> McpServerConfig:
     return McpServerConfig(
         server_id=server_id,
@@ -65,6 +66,7 @@ def make_config(
         allowed_tools=frozenset(allowed_tools),
         timeout=1.0,
         parallel_safe_tools=frozenset(parallel_safe_tools or set()),
+        text_json_tools=frozenset(text_json_tools or set()),
     )
 
 
@@ -142,6 +144,19 @@ def test_build_server_tools_rejects_parallel_safe_tool_outside_allowlist() -> No
                 "travel_places",
                 {"search_places"},
                 {"write_places"},
+            ),
+            descriptors=(make_descriptor("search_places"),),
+            client=FakeMcpClient(()),
+        )
+
+
+def test_build_server_tools_rejects_text_json_tool_outside_allowlist() -> None:
+    with pytest.raises(McpInvalidToolDefinitionError):
+        build_server_tools(
+            config=make_config(
+                "travel_places",
+                {"search_places"},
+                text_json_tools={"read_secret"},
             ),
             descriptors=(make_descriptor("search_places"),),
             client=FakeMcpClient(()),

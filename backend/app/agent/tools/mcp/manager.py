@@ -3,7 +3,6 @@ import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx2
@@ -32,7 +31,7 @@ class McpServerPolicy:
     max_tool_pages: int = 10
     max_tools: int = 10
     parallel_safe_tools: frozenset[str] = frozenset()
-    result_mode: Literal["structured", "text_json"] = "structured"
+    text_json_tools: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -261,6 +260,13 @@ def build_server_tools(
             f"as parallel-safe: {unknown_tools}"
         )
 
+    unknown_text_json_tools = config.text_json_tools - config.allowed_tools
+    if unknown_text_json_tools:
+        unknown_tools = ", ".join(sorted(unknown_text_json_tools))
+        raise McpInvalidToolDefinitionError(
+            f"MCP server {config.server_id} marks non-allowed tools as text JSON: {unknown_tools}"
+        )
+
     remote_names = [descriptor.remote_name for descriptor in descriptors]
     if len(remote_names) != len(set(remote_names)):
         raise McpInvalidToolDefinitionError(
@@ -284,7 +290,9 @@ def build_server_tools(
             descriptor=descriptor,
             client=client,
             parallel_safe=descriptor.remote_name in config.parallel_safe_tools,
-            result_mode=config.result_mode,
+            result_mode=(
+                "text_json" if descriptor.remote_name in config.text_json_tools else "structured"
+            ),
         )
         for descriptor in descriptors
         if descriptor.remote_name in config.allowed_tools

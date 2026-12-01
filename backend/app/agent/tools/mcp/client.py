@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -27,6 +28,22 @@ class McpCallResult:
     structured_content: Any
     is_error: bool
     text_content: tuple[str, ...] = ()
+
+
+def _extract_text_content(
+    content: Sequence[Any],
+) -> tuple[str, ...]:
+    texts: list[str] = []
+
+    for part in content:
+        if getattr(part, "type", None) != "text":
+            continue
+
+        text = getattr(part, "text", None)
+        if isinstance(text, str):
+            texts.append(text)
+
+    return tuple(texts)
 
 
 class McpClient(Protocol):
@@ -116,10 +133,5 @@ class SdkMcpClient(McpClient):
             content=result.content,
             structured_content=result.structured_content,
             is_error=result.is_error,
-            text_content=tuple(
-                part.text
-                for part in result.content
-                if getattr(part, "type", None) == "text"
-                and isinstance(getattr(part, "text", None), str)
-            ),
+            text_content=_extract_text_content(result.content),
         )

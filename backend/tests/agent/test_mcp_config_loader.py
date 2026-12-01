@@ -74,8 +74,10 @@ def test_load_builtin_config_builds_npx_server_with_env_allowlist(
               - "@amap/amap-maps-mcp-server@0.0.8"
             env_from:
               - AMAP_MAPS_API_KEY
-            result_mode: text_json
             allowed_tools:
+              - maps_geo
+              - maps_text_search
+            text_json_tools:
               - maps_geo
               - maps_text_search
             parallel_safe_tools: []
@@ -101,7 +103,7 @@ def test_load_builtin_config_builds_npx_server_with_env_allowlist(
         "-y",
         "@amap/amap-maps-mcp-server@0.0.8",
     )
-    assert config.result_mode == "text_json"
+    assert config.text_json_tools == frozenset({"maps_geo", "maps_text_search"})
     assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)
     assert config.env[0][1].get_secret_value() == "amap-secret"
     assert "amap-secret" not in repr(config)

@@ -8,8 +8,19 @@ servers:
       - "@amap/amap-maps-mcp-server@0.0.8"
     env_from:
       - AMAP_MAPS_API_KEY
-    result_mode: text_json
     allowed_tools:
+      - maps_geo
+      - maps_regeocode
+      - maps_text_search
+      - maps_search_detail
+      - maps_around_search
+      - maps_direction_driving
+      - maps_direction_walking
+      - maps_direction_transit_integrated
+      - maps_bicycling
+      - maps_distance
+      - maps_weather
+    text_json_tools:
       - maps_geo
       - maps_regeocode
       - maps_text_search
