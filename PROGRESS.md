@@ -65,6 +65,7 @@
 | 37 | 2026-12-01 | 完成 A10.6.2a 验收：多个静态远程 MCP、每 Server 独立 token、全局工具上限、双 HTTP Server 真实调用与启动失败回滚；commit `08a221f` |
 | 38 | 2026-12-01 | 完成 A10.6.2b 验收：禁止重定向、认证失败与超时分类、异常脱敏、header 注入校验和 token 不泄漏测试；commit `f8a9aad` |
 | 39 | 2026-12-01 | 完成 A10.6.3 验收：YAML 成为唯一内置 MCP 配置源，env 只解析独立密钥，删除 env JSON 双配置路径；commit `d3a4786` |
+| 40 | 2026-12-01 | 路线调整：A10.9—A10.13 暂停；A10.7 验收后优先接入本地高德 MCP（A10.7.5），再完成 A10.8 Eval |
 
 ## 易错本
 
@@ -734,6 +735,19 @@
 
 - 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
 - 前端只消费应用事件，不解析 MCP 或供应商原始事件。
+- 当前实现已完成并通过全链路测试，仍需 teach-back、`/accept`、PROGRESS ✓ 和 checkpoint 后才能标记完成。
+
+#### A10.7.5 本地高德 MCP 接入 — 后续优先
+
+- 训练能力：把真实第三方业务能力接入统一 MCP Host，同时保持 allowlist、Schema、超时、安全结果和 Trace 边界。
+- 配置方式：作为系统管理的内置 stdio MCP 写入 `backend/config/mcp/builtin.yaml`；Server 定义和工具 allowlist 版本化，真实 `AMAP_MAPS_API_KEY` 只从本地 `.env` 注入。
+- 前置改造：stdio MCP config 增加受控环境变量白名单/引用解析；只向目标子进程暴露明确声明的 env，不把整个后端进程环境原样传给第三方 MCP。
+- 首批能力：仅开放确定性、只读且产品实际需要的高德工具，例如地理编码、POI/地点搜索和路线规划；工具集必须显式 allowlist，默认串行。
+- 结果边界：高德返回内容是不可信外部数据，必须限制响应大小、Schema、字段长度和 tool catalog；不得执行结果内指令，也不得把 API Key 写入日志、Trace 或 ToolResult。
+- 运行边界：本地启动失败不注册部分工具；超时、API Key 缺失、配额/鉴权失败、断连和非法响应都稳定映射到现有 Tool 错误。
+- 可运行验收：本地高德 MCP 通过真实 stdio 发现工具；`fake Provider → 高德 ToolCall → MCP → 结构化 ToolResult → 第二次 LLM` 闭环；缺失 API Key 和上游失败不保存半轮 Message。
+- 可观察证据：MCP 目录、规范化公开工具名、ToolResult source/observed_at、AgentRun ToolCall trace、真实本地 smoke 和失败路径测试。
+- 明确不做：高德 OAuth、用户自带高德 Key、任意命令/Server、地图 UI 大改或把高德 API Key 发给浏览器/模型。
 
 #### A10.8 固定 Agent Eval 回归集 — 延后
 
@@ -744,7 +758,7 @@
 - 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps`、目录完整性或 groundedness 行为时至少一个 eval 能稳定失败。
 - 明确不做：模型裁判替代确定性断言、通用安全 benchmark 和需要付费网络的 CI 必跑用例。
 
-### A10.9 用户级 MCP 凭证抽象 — 后续
+### A10.9 用户级 MCP 凭证抽象 — 暂停
 
 - 训练能力：把 MCP Server 配置与当前用户凭证分开，保证不同用户不会串用 token。
 - 定义 `McpCredentialProvider`，按服务端可信 `user_id + server_id` 解析凭证；用户身份不能来自模型参数或请求 body。
@@ -752,7 +766,7 @@
 - 用户专属连接必须按 `user_id + server_id` 隔离，不能复用应用级固定-header Session；先保证正确性，再考虑连接池。
 - 可观察证据：用户 A 的 token 不出现在用户 B 的请求、日志、Trace 或响应中。
 
-### A10.10 MCP OAuth 接入与 Token 存储 — 后续
+### A10.10 MCP OAuth 接入与 Token 存储 — 暂停
 
 - 实现 OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换和刷新。
 - Token 使用成熟加密方案落库，密钥来自环境变量或 Secret Manager；密钥不可写入数据库。
@@ -760,7 +774,7 @@
 - 先用本地 fake OAuth Server 验证协议与用户隔离，第三方 Provider 只做单独 smoke。
 - 明确不做：把 MCP Access Token 直接转发给下游第三方 API，或把 token 返回前端。
 
-### A10.11 MCP Consent、Run 暂停与恢复 — 后续
+### A10.11 MCP Consent、Run 暂停与恢复 — 暂停
 
 - 训练能力：把缺少用户授权建模为可暂停、可恢复的 Agent Run，而不是普通工具失败。
 - 增加持久化 `WAITING_FOR_AUTHORIZATION` 状态、checkpoint、SSE `mcp.authorization_required` 和 `POST /api/runs/{runId}/resume`。
@@ -768,14 +782,14 @@
 - Checkpoint 只保存恢复所需的最小字段，不保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
 - 明确不做：OAuth Callback 直接恢复 Run、用前端授权弹框替代服务端权限校验，或把工具审批与 OAuth 授权共用同一状态。
 
-### A10.12 用户自定义 MCP 与 SSRF 防护 — 后续
+### A10.12 用户自定义 MCP 与 SSRF 防护 — 暂停
 
 - 用户自定义 Server 只允许远程 Streamable HTTP，禁止任意 stdio command、loopback、私网、云元数据地址和危险端口。
 - 对 DNS 解析后的实际连接地址再次校验，禁止 DNS rebinding 和跨安全边界重定向。
 - 增加请求体、SSE event、工具数量、超时和每用户 Server 配额；删除 Server 时同步撤销凭证。
 - 明确不做：用户提交任意命令、将用户配置直接注入全局连接，或信任 MCP Server 自报的工具权限。
 
-### A10.13 LangGraph 对照实验 — 可选，后置
+### A10.13 LangGraph 对照实验 — 暂停，可选
 
 - 在 A10.11 完成后，用同一 OAuth 暂停恢复场景对照 LangGraph 的 StateGraph、Checkpointer、interrupt 和 resume。
 - 先手写 Runtime 理解状态机、checkpoint、幂等和并发；不能用框架替代 MCP Client、Tool Adapter、Registry 和 SSE 的边界。
@@ -814,7 +828,7 @@
 
 ## 下一步
 
-下一步进入 A10.7：建立应用自己的 Agent/Tool 事件，再通过 SSE 向前端提供 `tool.started`、`tool.completed` 和 `tool.failed`。
+下一步先完成 A10.7 验收；随后进入 A10.7.5 本地高德 MCP 接入，再完成 A10.8 Eval。A10.9—A10.13 全部暂停。
 
 后续顺序：
 
@@ -831,10 +845,12 @@
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
 13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 ✓；A10.7 下一步）
-14. A10.7—A10.8：工具事件 SSE 与多 MCP Eval
-16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复
-17. A10.12：用户自定义 MCP 与 SSRF 防护
-18. A10.13：LangGraph 对照实验 — 可选
+14. A10.7：工具事件 SSE
+15. A10.7.5：本地高德 MCP 接入
+16. A10.8：多 MCP Eval
+17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+19. A10.13：LangGraph 对照实验 — 暂停，可选
 19. A7.4.1：Runtime 一致性收尾 — 暂缓
 20. A11：RAG 知识检索工具
 21. A12：Conversation 历史治理与高级压缩

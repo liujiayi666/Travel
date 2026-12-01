@@ -433,6 +433,7 @@ MCP Server 仍位于独立目录 `mcp_servers/travel_places/server.py`，不能�
 - A10.6.2b：系统级 token 只来自后端环境或密钥管理边界；为每个 Server 独立注入认证头，禁止重定向、认证头泄漏和不安全 HTTP URL。任一 Server 启动失败时关闭此前连接，不注册部分工具；启动顺序保持确定，关闭顺序保持 LIFO。
 - A10.6.3：增加内置 Server 配置加载器。YAML 只保存 Server、Transport、认证模式和环境变量名称，不保存真实 token；YAML 与未来数据库配置最终都归一化为同一个内部配置模型，Manager 不感知配置来源。第一版静态配置可先使用环境变量，YAML 不是安全认证的前置条件。
 - A10.7：工具事件 SSE 是 Consent 交互的基础。先定义应用自己的 `tool.started`、`tool.completed`、`tool.failed` 等内部事件，再由 SSE 传输层编码；前端不解析 MCP SDK 或 Provider 原始事件。
+- A10.7.5：优先接入本地高德 MCP，作为系统管理的静态 stdio Server。YAML 保存受控 entrypoint 和工具 allowlist，`AMAP_MAPS_API_KEY` 只从后端 env 注入；stdio 子进程只能接收显式声明的 env 白名单。首批仅开放地理编码、POI/地点搜索和路线规划等只读工具，默认串行，外部结果继续按不可信数据校验。A10.9—A10.13 暂停，不让用户 OAuth、自定义 MCP 或 LangGraph 阻塞真实工具闭环。
 - A10.8：先固定静态多 MCP 的 Eval 场景，包括两个 Server 正常、同名工具映射、重复 server ID、单 Server 失败回滚、认证失败、重定向、token 泄漏、工具总数上限和取消。
 - A10.9：引入 `McpCredentialProvider`，按服务端认证上下文中的 `user_id + server_id` 解析用户凭证。用户 token 不能作为工具参数，不能由模型提供，也不能在全局固定-header 连接中缓存。第一版用 fake/in-memory credential store 验证两个用户交错调用时不串用；用户隔离优先于连接池优化。
 - A10.10：接入 MCP OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换与刷新。Token 必须使用成熟加密方案存储，密钥不进入 DB；刷新需要并发保护，授权撤销和过期要有明确行为。建议先用本地 fake OAuth Server，避免第三方网络把协议和安全边界混在一起。
@@ -720,9 +721,10 @@ outputTokens
 - 在工具来源与协议稳定后补齐固定 eval 场景：正常、混合工具、失败、非法参数、达到上限、Provider 失败和取消。
 - A10.6.2 拆成静态多 MCP 配置与认证两个小步：先建立多 Server 配置、独立 credential、总数上限和回滚，再补认证失败、重定向拒绝、异常脱敏与关闭清理。
 - A10.6.3 再引入内置 YAML Loader；YAML 只写 Server、Transport、allowlist 和 `token_env`，真实密钥留在环境变量或 Secret Manager。
-- A10.8 完成后进入 A10.9—A10.12：用户级 `McpCredentialProvider`、MCP OAuth、Run 暂停恢复和用户自定义 Server。A10.10 的 OAuth 与 A10.11 的 Run Resume 不得提前合并；先有 token，再设计等待与恢复。
-- 用户自定义 MCP 放在最后，并先补 SSRF、DNS rebinding、私网地址、任意 stdio 命令和配额防护。
-- LangGraph 只作为 A10.11 之后的可选对照实验，不替换当前 Provider、MCP Client、Registry 和 Runtime 基础设施。
+- A10.7 完成后优先做 A10.7.5 本地高德 MCP；补受控 stdio env 注入、只读工具 allowlist、真实本地 smoke 和失败路径，再进入 A10.8 Eval。
+- A10.9—A10.13 暂时暂停：用户级 `McpCredentialProvider`、MCP OAuth、Run 暂停恢复、用户自定义 Server 和 LangGraph 对照实验不阻塞本轮真实地图工具闭环。
+- 恢复这些阶段时必须保持原安全边界：用户专属连接不能共享固定认证头；用户自定义 MCP 先补 SSRF/DNS rebinding/私网地址/配额防护；OAuth 与 Run Resume 分开设计。
+- LangGraph 只在暂停阶段恢复后作为可选对照实验，不替换当前 Provider、MCP Client、Registry 和 Runtime 基础设施。
 
 完成标准：Agent 能完成受控工具调用，失败和超限不会永久挂起，回归场景可重复运行。
 
