@@ -435,6 +435,18 @@
       </ul>
       <blockquote>把远程 MCP 认证当作固定信任边界：先验证配置，再禁止目标改道，最后把外部异常在 transport 内分类并重新构造；对外只暴露稳定工具错误，内部不保留可能携带 Authorization headers 的原始 HTTP 异常链。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">d3a4786</span><time>2026-12-01</time><h2>A10.6.3 内置 MCP YAML 单一配置源</h2></header>
+      <ul>
+        <li><code>builtin.yaml</code> 成为内置 Server 唯一配置源；删除 env JSON、<code>RemoteMcpServerSettings</code> 和双轨合并逻辑，env 只解析 YAML 的 <code>token_env</code> 引用与全局参数</li>
+        <li>Pydantic discriminated union 按 transport 校验 stdio/HTTP schema，allowlist 非空、并行工具子集、未知字段拒绝，并限制远程 Server 数</li>
+        <li>每个远程 Server 必须使用独立 token_env；共享凭据引用直接失败，避免泄漏半径扩大和无法独立轮换</li>
+        <li>stdio 不暴露 command/args，只允许 backend root 内的 Python entrypoint；resolve 后检查路径穿越和文件存在，实际命令固定 <code>sys.executable</code></li>
+        <li>自定义 SafeLoader 拒绝 duplicate YAML key；缺少密钥、非法 YAML、未知 transport、路径攻击均有失败测试</li>
+        <li>证据：配置加载/依赖专项 16 passed、完整 backend 288 passed、Ruff 与提交钩子前端测试/build 通过</li>
+      </ul>
+      <blockquote>配置层应只保留一个权威来源：YAML 描述 non-secret Server intent，env 只解析对应密钥；再用严格 schema、唯一凭据引用和受控 entrypoint 把配置错误与任意命令执行都挡在启动阶段。</blockquote>
+    </article>
   </div>
 </div>
 </body>

@@ -64,6 +64,7 @@
 | 36 | 2026-12-01 | 路线细化：把外部多 MCP 架构草案收敛到 `docs/architecture.md`；拆分静态多 Server 配置、认证、内置 YAML、用户凭证、OAuth、Run 暂停恢复和用户自定义 Server |
 | 37 | 2026-12-01 | 完成 A10.6.2a 验收：多个静态远程 MCP、每 Server 独立 token、全局工具上限、双 HTTP Server 真实调用与启动失败回滚；commit `08a221f` |
 | 38 | 2026-12-01 | 完成 A10.6.2b 验收：禁止重定向、认证失败与超时分类、异常脱敏、header 注入校验和 token 不泄漏测试；commit `f8a9aad` |
+| 39 | 2026-12-01 | 完成 A10.6.3 验收：YAML 成为唯一内置 MCP 配置源，env 只解析独立密钥，删除 env JSON 双配置路径；commit `d3a4786` |
 
 ## 易错本
 
@@ -183,6 +184,10 @@
 - 不要把 `HTTPError` 当作所有 HTTP 故障的精确边界；认证失败、协议错误和 SDK 未知异常都可能落在其他类型，transport 边界需要明确分类后对未知异常 fail closed
 - `raise ... from None` 只抑制 traceback 展示，仍可能保留 suppressed `__context__`；要彻底不持有原始 HTTP 异常，应保存安全的领域异常到变量，离开 `except` 块后再抛出
 - 远程 MCP 必须拒绝所有重定向：重定向会改变 Host 已验证的请求目标和信任边界，并可能把认证请求引向未配置目标；这不仅是一类 SSRF，也是一类凭据边界问题
+- 不要为配置格式保留双轨兼容：YAML 与 env JSON 同时定义 Server 会产生漂移和优先级歧义；内置配置只认 YAML，env 只解析 YAML 的 `token_env` 引用
+- YAML 的 `servers` 是 map，天然应有唯一 server_id；但 PyYAML 默认会静默覆盖重复 key，必须使用拒绝重复 key 的 SafeLoader
+- 内置 stdio 配置不能暴露任意 executable/args；只允许 backend root 内受控的 Python `entrypoint`，并在 resolve 后同时检查目录边界和文件存在性
+- 多个远程 Server 复用同一个 `token_env` 会放大凭据泄露半径并破坏独立轮换；配置期必须拒绝共享 credential reference
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -710,14 +715,22 @@
 - 学到：认证失败与网络失败对前端使用通用稳定错误，不为排障暴露远端状态、URL 或凭据；内部定位依赖 error code、错误类型和已有 runId/启动日志边界。
 - 学到：拒绝重定向是固定信任边界策略，不是只在疑似 SSRF 时才启用；任何目标变化都必须重新经过配置与授权。
 
-#### A10.6.3 内置 MCP 配置加载器 — 下一步
+#### A10.6.3 内置 MCP 配置加载器 — ✓ 2026-12-01（commit `d3a4786`）
 
-- 增加 YAML Loader，将 `builtin.yaml` 中的 Server、Transport、allowlist、认证模式归一化为内部配置。
-- YAML 只保存 `token_env` 等环境变量名称，不保存真实 token；环境变量缺失时启动失败。
-- YAML、环境变量和未来数据库配置最终共用同一内部模型，Manager 不感知配置来源。
-- 明确不做：内置配置保存明文密钥、用户提交任意 stdio command，或由模型动态选择 Server。
+- 单一配置源：`backend/config/mcp/builtin.yaml` 是唯一内置 Server 定义；env 只保存 `token_env` 指向的真实密钥和全局运行参数，不再保留 `MCP_REMOTE_SERVERS` 或 `RemoteMcpServerSettings`。
+- Schema：Pydantic discriminated union 按 `transport` 区分 stdio 与 Streamable HTTP，`extra="forbid"` 拒绝未知字段；allowlist 非空，并行白名单必须是 allowlist 子集。
+- Credential：每个远程 Server 必须有独立 `token_env`；缺失变量启动失败，复用同一 token_env 直接拒绝，多个 Server 在配置期受 `mcp_max_remote_servers` 限制。
+- stdio 边界：YAML 只能填写受控 `entrypoint`，不能指定任意 command；Loader resolve 路径后检查必须位于 backend root 内且目标文件存在，实际命令固定为 `sys.executable`。
+- YAML 安全：使用 SafeLoader 并额外拒绝 duplicate key；文件缺失、非法 YAML、未知 transport/schema 都 fail closed。
+- Happy path：YAML 本地 stdio Server 生成 `McpServerConfig`；两个远程 Server 分别从两个 env 变量生成独立 `StreamableHttpMcpServerConfig`，repr 不含 secret。
+- Failure path：缺 token、共享 token_env、重复 YAML key、未知 transport、未知字段、非法 parallel allowlist、路径穿越和远程 Server 超限均有测试。
+- 可观察证据：`test_load_builtin_config_builds_stdio_server`、`test_load_builtin_config_builds_remote_servers_with_own_tokens`、`test_load_builtin_config_rejects_shared_token_env`、`test_load_builtin_config_rejects_duplicate_yaml_key`、`test_load_builtin_config_rejects_stdio_path_outside_root`。
+- 当前验证：配置加载/依赖专项 16 passed；完整 backend 288 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：配置格式不能为了“兼容”长期保留两套；迁移期双轨会把确定的架构问题拖成永久分支。学习项目应在边界稳定后直接删除旧路径。
+- 学到：YAML 只描述 non-secret intent，env 只提供引用目标和 secret value；Manager 最终只接收统一内部 dataclass，不感知配置格式。
+- 学到：配置边界也应 fail closed，尤其 duplicate key、路径穿越和共享凭据，不能依赖人工 code review。
 
-#### A10.7 工具事件 SSE — 后续
+#### A10.7 工具事件 SSE — 下一步
 
 - 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
 - 前端只消费应用事件，不解析 MCP 或供应商原始事件。
@@ -801,7 +814,7 @@
 
 ## 下一步
 
-下一步进入 A10.6.3：实现内置 MCP YAML Loader，把版本化 Server 配置与环境变量凭据引用归一化为现有内部配置。
+下一步进入 A10.7：建立应用自己的 Agent/Tool 事件，再通过 SSE 向前端提供 `tool.started`、`tool.completed` 和 `tool.failed`。
 
 后续顺序：
 
@@ -817,9 +830,8 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6.1 ✓；A10.6.2a ✓；A10.6.2b ✓；A10.6.3 下一步）
-14. A10.6.3：内置 MCP 配置加载
-15. A10.7—A10.8：工具事件 SSE 与多 MCP Eval
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 ✓；A10.7 下一步）
+14. A10.7—A10.8：工具事件 SSE 与多 MCP Eval
 16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复
 17. A10.12：用户自定义 MCP 与 SSRF 防护
 18. A10.13：LangGraph 对照实验 — 可选
