@@ -287,12 +287,22 @@ async def _execute_parallel_tools(
             task.cancel()
 
     try:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        task_outcomes = list(await asyncio.gather(*tasks, return_exceptions=True))
     except asyncio.CancelledError:
         caller_cancelled = True
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        task_outcomes = list(await asyncio.gather(*tasks, return_exceptions=True))
+
+    # execute_one normally records failures itself. This captures unexpected
+    # programming errors outside its handled tool-execution section.
+    for index, outcome in enumerate(task_outcomes):
+        if (
+            isinstance(outcome, BaseException)
+            and not isinstance(outcome, asyncio.CancelledError)
+            and index not in failures
+        ):
+            failures[index] = outcome
 
     # Trace order follows model ToolCall order, not completion order.
     for index, (call, _, started_at, started_monotonic) in enumerate(attempts):

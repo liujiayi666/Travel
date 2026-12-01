@@ -848,6 +848,44 @@ async def test_parallel_tool_events_are_correlated_by_call_id() -> None:
 
 
 @pytest.mark.anyio
+async def test_parallel_unhandled_task_error_is_not_masked_as_cancellation() -> None:
+    first_call = ToolCall(
+        id="call_parallel_1",
+        name="get_weather",
+        arguments={},
+    )
+    second_call = ToolCall(
+        id="call_parallel_2",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+
+    async def failing_sink(event: AgentEvent) -> None:
+        if isinstance(event, ToolStartedEvent) and event.call_id == first_call.id:
+            raise RuntimeError("event sink failed")
+
+    with pytest.raises(RuntimeError, match="event sink failed"):
+        await run_agent(
+            provider,
+            ToolRegistry([RecordingWeatherTool()]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=failing_sink,
+        )
+
+
+@pytest.mark.anyio
 async def test_mixed_safety_batch_falls_back_to_serial_execution() -> None:
     concurrency = {"active": 0, "max_active": 0}
     safe_tool = MixedSafetyTool(
