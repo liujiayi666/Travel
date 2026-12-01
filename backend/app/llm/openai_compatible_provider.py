@@ -105,7 +105,7 @@ class OpenAICompatibleProvider:
         text_parts: list[str] = []
         usage: LlmUsage | None = None
         tool_call_accumulators: dict[
-            int,
+            int | str,
             _ToolCallAccumulator,
         ] = {}
 
@@ -136,11 +136,19 @@ class OpenAICompatibleProvider:
                         "index",
                         None,
                     )
-                    if not isinstance(index, int):
-                        raise LlmProviderError("Streamed tool call has no index")
+                    call_id = getattr(upstream_call, "id", None)
+
+                    if isinstance(index, int):
+                        accumulator_key: int | str = index
+                    elif isinstance(call_id, str) and call_id:
+                        accumulator_key = call_id
+                    elif len(tool_call_accumulators) == 1:
+                        accumulator_key = next(iter(tool_call_accumulators))
+                    else:
+                        raise LlmProviderError("Streamed tool call has no index or call ID")
 
                     accumulator = tool_call_accumulators.setdefault(
-                        index,
+                        accumulator_key,
                         _ToolCallAccumulator(),
                     )
                     accumulator.append_fragment(upstream_call)
@@ -154,9 +162,15 @@ class OpenAICompatibleProvider:
                         "Language model stream returned both text and tool calls"
                     )
 
+                if all(isinstance(key, int) for key in tool_call_accumulators):
+                    ordered_accumulators = [
+                        tool_call_accumulators[key] for key in sorted(tool_call_accumulators)
+                    ]
+                else:
+                    ordered_accumulators = list(tool_call_accumulators.values())
+
                 tool_calls = tuple(
-                    tool_call_accumulators[index].to_tool_call()
-                    for index in sorted(tool_call_accumulators)
+                    accumulator.to_tool_call() for accumulator in ordered_accumulators
                 )
                 yield LlmModelResponseCompleted(
                     response=LlmResponse(

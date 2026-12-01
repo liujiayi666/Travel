@@ -522,6 +522,55 @@ async def test_provider_streams_and_reassembles_tool_call_fragments() -> None:
 
 
 @pytest.mark.anyio
+async def test_provider_streams_tool_calls_without_index_using_call_ids() -> None:
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk(
+                tool_calls=[
+                    SimpleNamespace(
+                        id="call_geo",
+                        type="function",
+                        function=SimpleNamespace(
+                            name="maps_geo",
+                            arguments='{"address":"王府井"}',
+                        ),
+                    ),
+                    SimpleNamespace(
+                        id="call_distance",
+                        type="function",
+                        function=SimpleNamespace(
+                            name="maps_distance",
+                            arguments=('{"origins":"116.4,39.9","destination":"116.3,39.9"}'),
+                        ),
+                    ),
+                ]
+            ),
+            make_usage_chunk(),
+        ]
+    )
+    client, _ = make_client(upstream)
+    provider = make_provider(client)
+
+    events = [
+        event
+        async for event in provider.stream(
+            LlmRequest(messages=[LlmMessage(role="user", content="北京路线")])
+        )
+    ]
+
+    completed = events[-1]
+    assert isinstance(completed, LlmModelResponseCompleted)
+    assert [call.id for call in completed.response.tool_calls] == [
+        "call_geo",
+        "call_distance",
+    ]
+    assert [call.name for call in completed.response.tool_calls] == [
+        "maps_geo",
+        "maps_distance",
+    ]
+
+
+@pytest.mark.anyio
 async def test_provider_stream_rejects_missing_usage() -> None:
     upstream = FakeAsyncStream([make_streaming_chunk(content="回答")])
     client, _ = make_client(upstream)
