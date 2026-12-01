@@ -1,17 +1,49 @@
 import os
 
+import uvicorn
 from server import server
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+
+class StaticBearerAuthMiddleware:
+    def __init__(self, app: ASGIApp, expected_token: str) -> None:
+        self._app = app
+        self._expected_token = f"Bearer {expected_token}"
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] == "http":
+            authorization = Headers(scope=scope).get("authorization")
+            if authorization != self._expected_token:
+                response = JSONResponse(
+                    {"error": "invalid_token"},
+                    status_code=401,
+                )
+                await response(scope, receive, send)
+                return
+
+        await self._app(scope, receive, send)
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("MCP_HTTP_PORT", "8765"))
+    expected_token = os.environ.get("MCP_HTTP_TOKEN")
 
-    server.run(
-        transport="streamable-http",
+    app: ASGIApp = server.streamable_http_app(
         host="127.0.0.1",
-        port=port,
         streamable_http_path="/mcp",
         stateless_http=True,
         max_request_body_size=1_048_576,
         max_sessions=32,
         session_idle_timeout=60,
     )
+    if expected_token is not None:
+        app = StaticBearerAuthMiddleware(app, expected_token)
+
+    uvicorn.run(app, host="127.0.0.1", port=port)

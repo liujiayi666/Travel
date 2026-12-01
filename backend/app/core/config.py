@@ -2,8 +2,40 @@ from decimal import Decimal
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RemoteMcpServerSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    server_id: str = Field(
+        pattern=r"^[a-z][a-z0-9_]{0,31}$",
+    )
+    url: str = Field(min_length=1)
+    auth_token: SecretStr
+    allowed_tools: frozenset[str]
+    parallel_safe_tools: frozenset[str] = frozenset()
+    max_sse_event_bytes: int = Field(
+        default=1_048_576,
+        ge=1,
+        le=4_194_304,
+    )
+
+    @model_validator(mode="after")
+    def validate_remote_server_policy(self) -> Self:
+        token = self.auth_token.get_secret_value()
+
+        if not token or any(character.isspace() for character in token):
+            raise ValueError("auth_token must be a non-blank bearer token")
+
+        if not self.allowed_tools:
+            raise ValueError("allowed_tools must not be empty")
+
+        unsafe_parallel_tools = self.parallel_safe_tools - self.allowed_tools
+        if unsafe_parallel_tools:
+            raise ValueError("parallel_safe_tools must be a subset of allowed_tools")
+
+        return self
 
 
 class Settings(BaseSettings):
@@ -56,6 +88,9 @@ class Settings(BaseSettings):
     mcp_timeout: float = Field(default=10.0, gt=0)
     mcp_max_tool_pages: int = Field(default=10, ge=1, le=50)
     mcp_max_tools: int = Field(default=10, ge=1, le=100)
+    mcp_remote_servers: tuple[RemoteMcpServerSettings, ...] = ()
+    mcp_max_remote_servers: int = Field(default=4, ge=1, le=8)
+    mcp_max_total_tools: int = Field(default=20, ge=1, le=100)
 
     agent_run_timeout: float = Field(default=60.0, gt=0)
     agent_max_steps: int = Field(default=5, ge=1, le=10)
@@ -125,6 +160,17 @@ class Settings(BaseSettings):
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Unknown timezone: {value}") from exc
         return value
+
+    @model_validator(mode="after")
+    def validate_remote_mcp_servers(self) -> Self:
+        if len(self.mcp_remote_servers) > self.mcp_max_remote_servers:
+            raise ValueError("too many remote MCP servers are configured")
+
+        server_ids = [server.server_id for server in self.mcp_remote_servers]
+        if len(server_ids) != len(set(server_ids)):
+            raise ValueError("remote MCP server_id values must be unique")
+
+        return self
 
 
 settings = Settings()

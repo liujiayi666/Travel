@@ -15,6 +15,7 @@ from app.agent.tools.base import Tool
 from app.agent.tools.errors import (
     McpConnectionError,
     McpInvalidToolDefinitionError,
+    McpToolCatalogLimitError,
     ToolError,
     ToolTimeoutError,
 )
@@ -235,11 +236,15 @@ class McpToolManager:
         self,
         configs: Sequence[AnyMcpServerConfig],
         *,
+        max_total_tools: int = 20,
         client_factory: McpClientFactory = connect_mcp_client,
     ) -> None:
+        if max_total_tools < 1:
+            raise ValueError("max_total_tools must be at least 1")
 
         self._configs = tuple(configs)
         self._client_factory = client_factory
+        self._max_total_tools = max_total_tools
         self._exit_stack: AsyncExitStack | None = None
         self._tools: tuple[Tool, ...] | None = None
 
@@ -253,6 +258,10 @@ class McpToolManager:
 
         try:
             for config in self._configs:
+                if len(tools) >= self._max_total_tools:
+                    raise McpToolCatalogLimitError(
+                        f"MCP tool catalog exceeds {self._max_total_tools} tools"
+                    )
                 client = await exit_stack.enter_async_context(self._client_factory(config))
                 descriptors = await client.list_tools()
                 server_tools = build_server_tools(
@@ -261,6 +270,11 @@ class McpToolManager:
                     client=client,
                 )
                 for tool in server_tools:
+                    if len(tools) >= self._max_total_tools:
+                        raise McpToolCatalogLimitError(
+                            f"MCP tool catalog exceeds {self._max_total_tools} tools"
+                        )
+
                     name = tool.definition.name
                     if name in public_names:
                         raise McpInvalidToolDefinitionError(

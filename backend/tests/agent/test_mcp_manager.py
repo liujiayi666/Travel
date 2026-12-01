@@ -6,9 +6,13 @@ from typing import Any
 
 import pytest
 
-from app.agent.tools.errors import McpInvalidToolDefinitionError
+from app.agent.tools.errors import (
+    McpInvalidToolDefinitionError,
+    McpToolCatalogLimitError,
+)
 from app.agent.tools.mcp.client import McpCallResult, McpToolDescriptor
 from app.agent.tools.mcp.manager import (
+    AnyMcpServerConfig,
     McpClientFactory,
     McpServerConfig,
     McpToolManager,
@@ -69,7 +73,7 @@ async def make_factory(
     clients: dict[str, FakeMcpClient],
 ) -> AsyncGenerator[McpClientFactory]:
     @asynccontextmanager
-    async def factory(config: McpServerConfig):
+    async def factory(config: AnyMcpServerConfig):
         if config.server_id == "broken":
             raise RuntimeError("connection failed")
 
@@ -206,6 +210,96 @@ async def test_manager_rejects_colliding_public_names() -> None:
 
     assert first_client.closed is True
     assert second_client.closed is True
+
+
+@pytest.mark.anyio
+async def test_manager_merges_tools_from_multiple_servers_in_config_order() -> None:
+    places_client = FakeMcpClient((make_descriptor("search_places"),))
+    weather_client = FakeMcpClient((make_descriptor("get_forecast"),))
+    clients = {
+        "remote_places": places_client,
+        "remote_weather": weather_client,
+    }
+    configs = [
+        make_config("remote_places", {"search_places"}),
+        make_config("remote_weather", {"get_forecast"}),
+    ]
+
+    async with make_factory(clients) as factory:
+        manager = McpToolManager(configs, client_factory=factory)
+
+        tools = await manager.start()
+
+        assert [tool.definition.name for tool in tools] == [
+            "mcp_remote_places_search_places",
+            "mcp_remote_weather_get_forecast",
+        ]
+        assert places_client.closed is False
+        assert weather_client.closed is False
+
+        await manager.aclose()
+
+    assert places_client.closed is True
+    assert weather_client.closed is True
+
+
+@pytest.mark.anyio
+async def test_manager_rejects_total_catalog_before_connecting_later_server() -> None:
+    first_client = FakeMcpClient((make_descriptor("search_places"),))
+    second_client = FakeMcpClient((make_descriptor("get_forecast"),))
+    clients = {
+        "remote_places": first_client,
+        "remote_weather": second_client,
+    }
+    configs = [
+        make_config("remote_places", {"search_places"}),
+        make_config("remote_weather", {"get_forecast"}),
+    ]
+
+    async with make_factory(clients) as factory:
+        manager = McpToolManager(
+            configs,
+            max_total_tools=1,
+            client_factory=factory,
+        )
+
+        with pytest.raises(McpToolCatalogLimitError) as exc_info:
+            await manager.start()
+
+    assert exc_info.value.code == "mcp_tool_catalog_limit"
+    assert first_client.closed is True
+    assert second_client.closed is False
+
+
+@pytest.mark.anyio
+async def test_manager_closes_server_when_catalog_exceeds_total_limit() -> None:
+    client = FakeMcpClient(
+        (
+            make_descriptor("search_places"),
+            make_descriptor("get_directions"),
+        )
+    )
+    config = make_config(
+        "remote_places",
+        {"search_places", "get_directions"},
+    )
+
+    async with make_factory({"remote_places": client}) as factory:
+        manager = McpToolManager(
+            [config],
+            max_total_tools=1,
+            client_factory=factory,
+        )
+
+        with pytest.raises(McpToolCatalogLimitError):
+            await manager.start()
+
+    assert client.closed is True
+
+
+def test_manager_rejects_non_positive_total_tool_limit() -> None:
+    with pytest.raises(ValueError, match="max_total_tools"):
+        McpToolManager([], max_total_tools=0)
 
 
 @pytest.mark.anyio

@@ -12,6 +12,7 @@ from types import TracebackType
 import anyio
 import httpx2
 import pytest
+from pydantic import SecretStr
 
 from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall
@@ -54,6 +55,27 @@ def stop_server(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
 
 
+def start_http_server(
+    port: int,
+    *,
+    token: str | None = None,
+) -> subprocess.Popen[bytes]:
+    server_path = (
+        Path(__file__).resolve().parents[2] / "mcp_servers" / "travel_places" / "http_server.py"
+    )
+    environment = os.environ.copy()
+    environment["MCP_HTTP_PORT"] = str(port)
+    if token is not None:
+        environment["MCP_HTTP_TOKEN"] = token
+
+    return subprocess.Popen(
+        [sys.executable, str(server_path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=environment,
+    )
+
+
 class FailingHttpClient:
     def __init__(self, *, error: Exception, **_kwargs: object) -> None:
         self._error = error
@@ -82,20 +104,7 @@ def make_context() -> AgentRuntimeContext:
 @pytest.mark.anyio
 async def test_manager_discovers_and_calls_streamable_http_server() -> None:
     port = reserve_free_port()
-    server_path = (
-        Path(__file__).resolve().parents[2] / "mcp_servers" / "travel_places" / "http_server.py"
-    )
-    environment = os.environ.copy()
-    environment["MCP_HTTP_PORT"] = str(port)
-    process = await anyio.to_thread.run_sync(
-        partial(
-            subprocess.Popen,
-            [sys.executable, str(server_path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            env=environment,
-        )
-    )
+    process = await anyio.to_thread.run_sync(partial(start_http_server, port))
 
     try:
         await anyio.to_thread.run_sync(wait_for_server, process, port)
@@ -139,6 +148,76 @@ async def test_manager_discovers_and_calls_streamable_http_server() -> None:
         ]
     finally:
         await anyio.to_thread.run_sync(stop_server, process)
+
+
+@pytest.mark.anyio
+async def test_manager_calls_two_http_servers_with_independent_tokens() -> None:
+    places_port = reserve_free_port()
+    weather_port = reserve_free_port()
+    places_process = await anyio.to_thread.run_sync(
+        partial(start_http_server, places_port, token="places-token")
+    )
+    weather_process = await anyio.to_thread.run_sync(
+        partial(start_http_server, weather_port, token="weather-token")
+    )
+
+    try:
+        await anyio.to_thread.run_sync(wait_for_server, places_process, places_port)
+        await anyio.to_thread.run_sync(wait_for_server, weather_process, weather_port)
+
+        manager = McpToolManager(
+            [
+                StreamableHttpMcpServerConfig(
+                    server_id="places_remote",
+                    url=f"http://127.0.0.1:{places_port}/mcp",
+                    allowed_tools=frozenset({"search_places"}),
+                    timeout=3,
+                    headers=(("Authorization", SecretStr("Bearer places-token")),),
+                ),
+                StreamableHttpMcpServerConfig(
+                    server_id="weather_remote",
+                    url=f"http://127.0.0.1:{weather_port}/mcp",
+                    allowed_tools=frozenset({"search_places"}),
+                    timeout=3,
+                    headers=(("Authorization", SecretStr("Bearer weather-token")),),
+                ),
+            ]
+        )
+
+        tools = await manager.start()
+
+        try:
+            assert [tool.definition.name for tool in tools] == [
+                "mcp_places_remote_search_places",
+                "mcp_weather_remote_search_places",
+            ]
+
+            places_result = await tools[0].execute(
+                ToolCall(
+                    id="call_places",
+                    name="mcp_places_remote_search_places",
+                    arguments={"destination": "杭州"},
+                ),
+                make_context(),
+            )
+            weather_result = await tools[1].execute(
+                ToolCall(
+                    id="call_weather",
+                    name="mcp_weather_remote_search_places",
+                    arguments={"destination": "杭州"},
+                ),
+                make_context(),
+            )
+        finally:
+            await manager.aclose()
+
+        assert places_result.status == "success"
+        assert weather_result.status == "success"
+        assert places_result.source == "mcp:places_remote"
+        assert weather_result.source == "mcp:weather_remote"
+    finally:
+        await anyio.to_thread.run_sync(stop_server, places_process)
+        await anyio.to_thread.run_sync(stop_server, weather_process)
 
 
 @pytest.mark.parametrize(
