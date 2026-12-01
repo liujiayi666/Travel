@@ -67,6 +67,31 @@ class StreamableHttpMcpServerConfig(McpServerPolicy):
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
 
+        header_names: set[str] = set()
+
+        for name, value in self.headers:
+            normalized_name = name.casefold()
+
+            if (
+                not name
+                or not name.isascii()
+                or normalized_name in header_names
+                or any(character.isspace() or character in ":\r\n" for character in name)
+            ):
+                raise ValueError("MCP headers must have unique valid HTTP names")
+
+            header_names.add(normalized_name)
+            header_value = value.get_secret_value()
+
+            if (
+                not header_value
+                or header_value.strip() != header_value
+                or "\r" in header_value
+                or "\n" in header_value
+                or "\x00" in header_value
+            ):
+                raise ValueError("MCP header values must be non-empty and single-line")
+
 
 type AnyMcpServerConfig = McpServerConfig | StreamableHttpMcpServerConfig
 
@@ -111,11 +136,13 @@ async def connect_streamable_http_client(
     config: StreamableHttpMcpServerConfig,
 ) -> AsyncGenerator[McpClient]:
     headers = {name: value.get_secret_value() for name, value in config.headers}
+    failure: BaseException | None = None
 
     try:
         async with httpx2.AsyncClient(
             headers=headers,
             timeout=httpx2.Timeout(config.timeout),
+            follow_redirects=False,
         ) as http_client:
             transport = streamable_http_client(
                 config.url,
@@ -137,20 +164,26 @@ async def connect_streamable_http_client(
     except ToolError:
         raise
     except BaseExceptionGroup as exc:
-        if _exception_group_contains(exc, (asyncio.CancelledError,)):
-            raise asyncio.CancelledError() from exc
         if _exception_group_contains(
+            exc,
+            (asyncio.CancelledError,),
+        ):
+            failure = asyncio.CancelledError()
+        elif _exception_group_contains(
             exc,
             (TimeoutError, httpx2.TimeoutException),
         ):
-            raise ToolTimeoutError("MCP HTTP connection timed out") from exc
-        raise McpConnectionError("MCP HTTP connection failed") from exc
-    except (TimeoutError, httpx2.TimeoutException) as exc:
-        raise ToolTimeoutError("MCP HTTP connection timed out") from exc
-    except (MCPError, httpx2.RequestError, OSError) as exc:
-        raise McpConnectionError("MCP HTTP connection failed") from exc
-    except Exception as exc:
-        raise McpConnectionError("MCP HTTP connection failed") from exc
+            failure = ToolTimeoutError("MCP HTTP connection timed out")
+        else:
+            failure = McpConnectionError("MCP HTTP connection failed")
+    except (TimeoutError, httpx2.TimeoutException):
+        failure = ToolTimeoutError("MCP HTTP connection timed out")
+    except (MCPError, httpx2.HTTPError, OSError):
+        failure = McpConnectionError("MCP HTTP connection failed")
+    except Exception:  # noqa: BLE001 - sanitize unknown MCP SDK transport errors
+        failure = McpConnectionError("MCP HTTP connection failed")
+    if failure is not None:
+        raise failure
 
 
 @asynccontextmanager
