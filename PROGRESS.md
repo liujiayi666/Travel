@@ -62,6 +62,7 @@
 | 34 | 2026-11-30 | 完成 A10.6.1 验收：Streamable HTTP MCP transport、本地 HTTP Server、URL 安全校验、连接错误映射和真实 HTTP 发现/调用契约测试；commit `2745615` |
 | 35 | 2026-11-30 | PR #38 后续加固：并行 caller cancellation 优先级、地点推荐 grounded 约束和 Compose 可选本地 env；commits `11c88e7`、`708ad82`、`cdfe44e` |
 | 36 | 2026-12-01 | 路线细化：把外部多 MCP 架构草案收敛到 `docs/architecture.md`；拆分静态多 Server 配置、认证、内置 YAML、用户凭证、OAuth、Run 暂停恢复和用户自定义 Server |
+| 37 | 2026-12-01 | 完成 A10.6.2a 验收：多个静态远程 MCP、每 Server 独立 token、全局工具上限、双 HTTP Server 真实调用与启动失败回滚；commit `08a221f` |
 
 ## 易错本
 
@@ -174,6 +175,9 @@
 - 远程 MCP URL 不得内嵌账号密码，非 loopback 的 HTTP 必须拒绝；认证头使用 `SecretStr`，不能进入模型、响应或日志
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
+- 每个 Server 的 `max_tools` 上限乘以 Server 数仍可能超过全局上下文预算；多 MCP 必须有跨 Server 的 `mcp_max_total_tools`，达到上限后不再连接后续 Server
+- MCP 在 FastAPI lifespan 启动期失败时还没有 AgentRun/runId；应查配置校验、Manager 启动异常和资源关闭顺序，不能用 `/api/runs/{runId}` 定位启动失败
+- 配置生成测试和真实 transport 测试是两份证据：只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -674,16 +678,21 @@
 - 当前验证：HTTP 专项 7 passed；完整 backend 263 passed；Ruff check/format 与提交钩子全部通过。
 - 学到：远程 transport 只改变 Client 内部连接方式，Adapter、Registry、Orchestrator、ToolResult 和 Trace 契约保持不变。
 
-#### A10.6.2a 静态多 MCP 配置 — 下一步
+#### A10.6.2a 静态多 MCP 配置 — ✓ 2026-12-01（commit `08a221f`）
 
 - 训练能力：把多个系统管理的 MCP Server 归一化为同一套内部配置、目录和 Registry。
-- 训练重点：配置列表、每 Server 独立 `server_id`、allowlist、并行安全白名单、认证信息、全局 Server 数和工具总数上限。
-- 手写核心：`RemoteMcpServerSettings`、`Settings.mcp_remote_servers`、`create_mcp_server_configs()`，以及 Manager 的全局工具上限。
-- Happy path：两个 Server 使用不同 credential，发现为两个不同的 `mcp_<server>_<tool>` 公开名。
-- Failure path：重复 `server_id`、缺少 URL/token、并行工具不在 allowlist 时在连接前失败；第二个 Server 启动失败时关闭第一个连接且不注册部分工具。
-- 可观察证据：配置 repr 遮罩 token；两个 Server 的工具目录、调用结果、Trace 和关闭顺序可复查。
+- 配置契约：`RemoteMcpServerSettings` 包含规范 `server_id`、URL、`SecretStr` token、allowlist、显式并行安全白名单和 SSE event 上限；`extra="forbid"` 阻止配置拼写错误被静默忽略。
+- 归一化：`create_mcp_server_configs()` 先构造本地 stdio Server，再为 `Settings.mcp_remote_servers` 中每个远程 Server 构造独立 HTTP config 和 `Authorization: Bearer` header。
+- 资源上限：`mcp_max_remote_servers` 限制配置规模；`mcp_max_total_tools` 在 Manager 跨 Server 累计，达到上限后不再连接后续 Server。
+- Happy path：两个真实本地 Streamable HTTP Server 分别使用 `places-token` 和 `weather-token`，发现为 `mcp_places_remote_search_places` 与 `mcp_weather_remote_search_places`；两次真实调用来源分别为 `mcp:places_remote` 和 `mcp:weather_remote`。
+- Failure path：重复 `server_id`、缺少 URL/token、空 allowlist、并行工具超出 allowlist、Server 数或工具总数超限均失败；单 Server 目录超限或后续连接失败时关闭已进入连接，不提交部分 Registry。
+- 可观察证据：`test_create_mcp_server_configs_builds_multiple_remote_servers`、`test_settings_load_multiple_remote_servers_from_json_env`、`test_manager_merges_tools_from_multiple_servers_in_config_order`、`test_manager_rejects_total_catalog_before_connecting_later_server`、`test_manager_calls_two_http_servers_with_independent_tokens`。
+- 当前验证：Streamable HTTP 专项 9 passed；完整 backend 278 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：多 Server 的工具预算是全局资源，不是每 Server 独立预算；否则每个 Server 都“合规”，合起来仍可能让模型上下文和工具选择空间失控。
+- 学到：启动期 MCP 失败没有 AgentRun/runId；应从 Settings 校验、`McpToolManager.start()` 异常、ExitStack 回滚及 `create_tool_runtime` 的 client 关闭顺序定位。
+- 学到：配置生成正确和真实 transport 成功是两份证据；只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环。
 
-#### A10.6.2b 静态 MCP 认证与安全收口 — 后续
+#### A10.6.2b 静态 MCP 认证与安全收口 — 下一步
 
 - 每个 Server 使用独立 `SecretStr`，不共享默认 token；URL 和认证头不交给用户/模型。
 - 显式禁止 HTTP 重定向，非 loopback 只允许 HTTPS，拒绝 URL 内嵌账号密码。
@@ -783,7 +792,7 @@
 
 ## 下一步
 
-下一步进入 A10.6.2a：把远程 MCP 配置从单 Server 扩展为受控的多个静态 Server，验证独立 credential、全局工具上限、命名隔离和失败回滚。
+下一步进入 A10.6.2b：收口远程 MCP 的重定向拒绝、认证失败、异常脱敏、token 不泄漏和连接关闭证据。
 
 后续顺序：
 
@@ -799,8 +808,8 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6.1 ✓；A10.6.2a 下一步）
-14. A10.6.2a—A10.6.3：静态多 MCP 配置、认证收口与内置配置加载
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6.1 ✓；A10.6.2a ✓；A10.6.2b 下一步）
+14. A10.6.2b—A10.6.3：认证收口与内置配置加载
 15. A10.7—A10.8：工具事件 SSE 与多 MCP Eval
 16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复
 17. A10.12：用户自定义 MCP 与 SSRF 防护

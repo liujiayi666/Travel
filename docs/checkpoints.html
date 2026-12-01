@@ -412,6 +412,18 @@
       </ul>
       <blockquote>Streamable HTTP 只是 MCP Client 下的 transport 变化；Host 仍通过统一 Client、Adapter、Registry 和 ToolResult 契约暴露能力，从而避免远程传输细节污染 Agent 核心。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">08a221f</span><time>2026-12-01</time><h2>A10.6.2a 静态多 MCP 配置</h2></header>
+      <ul>
+        <li><code>RemoteMcpServerSettings</code> 把 Server ID、URL、token、allowlist、并行白名单和 SSE event 上限收敛为独立策略；<code>extra="forbid"</code> 让拼错字段直接启动失败</li>
+        <li><code>Settings.mcp_remote_servers</code> 支持多个 Server；配置工厂为每个 Server 生成独立 <code>SecretStr</code> Bearer header，本地 stdio 与远程 HTTP 最终共用 Manager、Adapter 和 Registry</li>
+        <li><code>mcp_max_total_tools</code> 是跨 Server 的全局预算；已满时不再连接后续 Server，单 Server 目录超限也会触发 ExitStack 回滚，不提交部分工具集</li>
+        <li>两个真实 Streamable HTTP fixture 分别校验不同 token，并完成发现、调用和 <code>mcp:&lt;server&gt;</code> 来源校验；配置生成与真实 transport 是两份独立证据</li>
+        <li>启动期失败发生在 AgentRun 创建前：失败链为 Manager 关闭已进入连接并 re-raise，<code>create_tool_runtime</code> 再关闭共享 HTTP client，最终 FastAPI lifespan 启动失败；此时没有 runId 可查</li>
+        <li>证据：Streamable HTTP 专项 9 passed、完整 backend 278 passed、Ruff 与提交钩子前端测试/build 通过</li>
+      </ul>
+      <blockquote>多 MCP 的安全边界不仅是每个 Server 各自合规，还要有跨 Server 的全局工具预算和确定性启动事务；任一连接失败都回滚已建立资源、拒绝部分 Registry，并让真实双 token 契约证明配置隔离确实落到 transport。</blockquote>
+    </article>
   </div>
 </div>
 </body>
