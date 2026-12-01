@@ -287,12 +287,18 @@ async def _execute_parallel_tools(
             task.cancel()
 
     try:
-        task_outcomes = list(await asyncio.gather(*tasks, return_exceptions=True))
+        task_outcomes = await asyncio.gather(
+            *tasks,
+            return_exceptions=True,
+        )
     except asyncio.CancelledError:
         caller_cancelled = True
         for task in tasks:
             task.cancel()
-        task_outcomes = list(await asyncio.gather(*tasks, return_exceptions=True))
+        task_outcomes = await asyncio.gather(
+            *tasks,
+            return_exceptions=True,
+        )
 
     # execute_one normally records failures itself. This captures unexpected
     # programming errors outside its handled tool-execution section.
