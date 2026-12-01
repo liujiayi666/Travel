@@ -62,9 +62,7 @@ def start_http_server(
     token: str | None = None,
     redirect_to: str | None = None,
 ) -> subprocess.Popen[bytes]:
-    server_path = (
-        Path(__file__).resolve().parents[2] / "mcp_servers" / "travel_places" / "http_server.py"
-    )
+    server_path = Path(__file__).resolve().parents[1] / "fixtures" / "travel_places_http.py"
     environment = os.environ.copy()
     environment["MCP_HTTP_PORT"] = str(port)
     if token is not None:

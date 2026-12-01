@@ -1,18 +1,23 @@
 servers:
-  travel_places:
+  amap:
     enabled: true
     transport: stdio
-    entrypoint: mcp_servers/travel_places/server.py
+    command: npx
+    args:
+      - "-y"
+      - "@amap/amap-maps-mcp-server@0.0.8"
+    env_from:
+      - AMAP_MAPS_API_KEY
     allowed_tools:
-      - search_places
-    parallel_safe_tools:
-      - search_places
-
-  remote_weather:
-    enabled: false
-    transport: streamable_http
-    url: https://weather.example.com/mcp
-    token_env: MCP_REMOTE_WEATHER_TOKEN
-    allowed_tools:
-      - get_weather
+      - maps_geo
+      - maps_regeocode
+      - maps_text_search
+      - maps_search_detail
+      - maps_around_search
+      - maps_direction_driving
+      - maps_direction_walking
+      - maps_direction_transit_integrated
+      - maps_bicycling
+      - maps_distance
+      - maps_weather
     parallel_safe_tools: []

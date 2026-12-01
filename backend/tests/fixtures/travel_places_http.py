@@ -1,10 +1,10 @@
 import os
 
 import uvicorn
-from server import server
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
+from travel_places_mcp import server
 
 
 class StaticBearerAuthMiddleware:

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Self
 
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.agent.tools.mcp.manager import (
@@ -41,7 +42,27 @@ class _BuiltinMcpServerBase(BaseModel):
 
 class BuiltinStdioMcpServerSettings(_BuiltinMcpServerBase):
     transport: Literal["stdio"]
-    entrypoint: str = Field(min_length=1)
+    command: Literal["python", "npx"] = "python"
+    entrypoint: str | None = None
+    args: tuple[str, ...] = ()
+    env_from: frozenset[str] = frozenset()
+
+    @model_validator(mode="after")
+    def validate_stdio_runner(self) -> Self:
+        if self.command == "python":
+            if self.entrypoint is None:
+                raise ValueError("python MCP runner requires entrypoint")
+        elif self.entrypoint is not None:
+            raise ValueError("npx MCP runner must not define entrypoint")
+
+        if self.command == "npx" and not self.args:
+            raise ValueError("npx MCP runner requires args")
+
+        for env_name in self.env_from:
+            if re.fullmatch(r"[A-Z_][A-Z0-9_]*", env_name) is None:
+                raise ValueError("invalid MCP env name")
+
+        return self
 
 
 class BuiltinStreamableHttpMcpServerSettings(_BuiltinMcpServerBase):
@@ -129,8 +150,21 @@ def load_builtin_mcp_configs(
     backend_root: Path = BACKEND_ROOT,
 ) -> tuple[AnyMcpServerConfig, ...]:
     current_settings = app_settings or settings
-    current_environment = environment if environment is not None else os.environ
     resolved_backend_root = backend_root.resolve()
+    if environment is None:
+        dotenv_environment = {
+            name: value
+            for name, value in dotenv_values(
+                resolved_backend_root / ".env",
+            ).items()
+            if value is not None
+        }
+        current_environment: Mapping[str, str] = {
+            **dotenv_environment,
+            **os.environ,
+        }
+    else:
+        current_environment = environment
 
     try:
         text = config_path.read_text(encoding="utf-8")
@@ -162,16 +196,40 @@ def load_builtin_mcp_configs(
             continue
 
         if isinstance(server, BuiltinStdioMcpServerSettings):
-            entrypoint = (resolved_backend_root / server.entrypoint).resolve()
+            if server.command == "python":
+                if server.entrypoint is None:
+                    raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+                entrypoint = (resolved_backend_root / server.entrypoint).resolve()
 
-            if not entrypoint.is_relative_to(resolved_backend_root) or not entrypoint.is_file():
-                raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+                if not entrypoint.is_relative_to(resolved_backend_root) or not entrypoint.is_file():
+                    raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+
+                command = sys.executable
+                command_args = (str(entrypoint), *server.args)
+            else:
+                command = "npx"
+                command_args = server.args
+
+            env_pairs: list[tuple[str, SecretStr]] = []
+            for env_name in sorted(server.env_from):
+                env_value = current_environment.get(env_name)
+                if (
+                    env_value is None
+                    or not env_value
+                    or env_value.strip() != env_value
+                    or "\r" in env_value
+                    or "\n" in env_value
+                    or "\x00" in env_value
+                ):
+                    raise ValueError(f"MCP environment variable is not configured: {env_name}")
+                env_pairs.append((env_name, SecretStr(env_value)))
 
             configs.append(
                 McpServerConfig(
                     server_id=server_id,
-                    command=sys.executable,
-                    args=(str(entrypoint),),
+                    command=command,
+                    args=command_args,
+                    env=tuple(env_pairs),
                     allowed_tools=server.allowed_tools,
                     parallel_safe_tools=server.parallel_safe_tools,
                     timeout=current_settings.mcp_timeout,

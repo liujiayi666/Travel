@@ -1,6 +1,3 @@
-import sys
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
@@ -8,6 +5,11 @@ from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools import dependencies
 from app.agent.tools.mcp.manager import AnyMcpServerConfig
 from app.core.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def configure_amap_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AMAP_MAPS_API_KEY", "test-amap-key")
 
 
 class FakeHttpClient:
@@ -89,16 +91,35 @@ def install_fake_runtime_dependencies(
     return http_client, manager
 
 
-def test_create_mcp_server_configs_describes_local_stdio_server() -> None:
+def test_create_mcp_server_configs_describes_amap_stdio_server() -> None:
     configs = dependencies.create_mcp_server_configs()
 
     assert len(configs) == 1
     config = configs[0]
-    assert config.server_id == "travel_places"
-    assert config.allowed_tools == frozenset({"search_places"})
-    assert config.parallel_safe_tools == frozenset({"search_places"})
-    assert config.command == sys.executable
-    assert Path(config.args[0]).is_file()
+    assert config.server_id == "amap"
+    assert config.command == "npx"
+    assert config.args == (
+        "-y",
+        "@amap/amap-maps-mcp-server@0.0.8",
+    )
+    assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)
+    assert config.env[0][1].get_secret_value() == "test-amap-key"
+    assert config.allowed_tools == frozenset(
+        {
+            "maps_geo",
+            "maps_regeocode",
+            "maps_text_search",
+            "maps_search_detail",
+            "maps_around_search",
+            "maps_direction_driving",
+            "maps_direction_walking",
+            "maps_direction_transit_integrated",
+            "maps_bicycling",
+            "maps_distance",
+            "maps_weather",
+        }
+    )
+    assert config.parallel_safe_tools == frozenset()
 
 
 @pytest.mark.anyio

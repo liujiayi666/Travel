@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "amap": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@amap/amap-maps-mcp-server@0.0.8"
+      ],
+      "env": {
+        "AMAP_MAPS_API_KEY": "replace-with-real-amap-key"
+      }
+    }
+  }
+}

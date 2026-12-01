@@ -304,9 +304,7 @@ def test_manager_rejects_non_positive_total_tool_limit() -> None:
 
 @pytest.mark.anyio
 async def test_manager_discovers_tools_from_real_stdio_server() -> None:
-    server_path = (
-        Path(__file__).resolve().parents[2] / "mcp_servers" / "travel_places" / "server.py"
-    )
+    server_path = Path(__file__).resolve().parents[1] / "fixtures" / "travel_places_mcp.py"
     config = McpServerConfig(
         server_id="travel_places",
         command=sys.executable,

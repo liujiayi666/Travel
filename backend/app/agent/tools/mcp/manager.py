@@ -37,6 +37,25 @@ class McpServerPolicy:
 class McpServerConfig(McpServerPolicy):
     command: str
     args: tuple[str, ...]
+    env: tuple[tuple[str, SecretStr], ...] = ()
+
+    def __post_init__(self) -> None:
+        env_names: set[str] = set()
+
+        for name, value in self.env:
+            if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) is None or name in env_names:
+                raise ValueError("MCP env names must be unique uppercase identifiers")
+
+            env_names.add(name)
+            env_value = value.get_secret_value()
+            if (
+                not env_value
+                or env_value.strip() != env_value
+                or "\r" in env_value
+                or "\n" in env_value
+                or "\x00" in env_value
+            ):
+                raise ValueError("MCP env values must be non-empty and single-line")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -117,7 +136,12 @@ def _exception_group_contains(
 async def connect_stdio_client(
     config: McpServerConfig,
 ) -> AsyncGenerator[McpClient]:
-    parameters = StdioServerParameters(command=config.command, args=list(config.args))
+    env = {name: value.get_secret_value() for name, value in config.env}
+    parameters = StdioServerParameters(
+        command=config.command,
+        args=list(config.args),
+        env=env or None,
+    )
 
     async with SdkClient(  # mp sdk client
         parameters,

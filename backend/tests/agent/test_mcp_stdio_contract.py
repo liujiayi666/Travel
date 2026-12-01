@@ -7,9 +7,7 @@ from mcp.client.stdio import stdio_client
 
 
 def make_server_parameters() -> StdioServerParameters:
-    server_path = (
-        Path(__file__).resolve().parents[2] / "mcp_servers" / "travel_places" / "server.py"
-    )
+    server_path = Path(__file__).resolve().parents[1] / "fixtures" / "travel_places_mcp.py"
     return StdioServerParameters(
         command=sys.executable,
         args=[str(server_path)],

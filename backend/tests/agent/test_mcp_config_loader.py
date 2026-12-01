@@ -59,6 +59,120 @@ def test_load_builtin_config_builds_stdio_server(tmp_path: Path) -> None:
     assert config.parallel_safe_tools == frozenset({"search_places"})
 
 
+def test_load_builtin_config_builds_npx_server_with_env_allowlist(
+    tmp_path: Path,
+) -> None:
+    config_path = write_yaml(
+        tmp_path,
+        """
+        servers:
+          amap:
+            transport: stdio
+            command: npx
+            args:
+              - "-y"
+              - "@amap/amap-maps-mcp-server@0.0.8"
+            env_from:
+              - AMAP_MAPS_API_KEY
+            allowed_tools:
+              - maps_geo
+              - maps_text_search
+            parallel_safe_tools: []
+        """,
+    )
+
+    configs = load_builtin_mcp_configs(
+        config_path=config_path,
+        backend_root=tmp_path,
+        app_settings=make_settings(),
+        environment={
+            "AMAP_MAPS_API_KEY": "amap-secret",
+            "UNRELATED_SECRET": "must-not-leak",
+        },
+    )
+
+    assert len(configs) == 1
+    config = configs[0]
+    assert isinstance(config, McpServerConfig)
+    assert config.server_id == "amap"
+    assert config.command == "npx"
+    assert config.args == (
+        "-y",
+        "@amap/amap-maps-mcp-server@0.0.8",
+    )
+    assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)
+    assert config.env[0][1].get_secret_value() == "amap-secret"
+    assert "amap-secret" not in repr(config)
+    assert "must-not-leak" not in repr(config)
+
+
+def test_load_builtin_config_rejects_missing_stdio_env(
+    tmp_path: Path,
+) -> None:
+    config_path = write_yaml(
+        tmp_path,
+        """
+        servers:
+          amap:
+            transport: stdio
+            command: npx
+            args:
+              - "-y"
+              - "@amap/amap-maps-mcp-server@0.0.8"
+            env_from:
+              - AMAP_MAPS_API_KEY
+            allowed_tools:
+              - maps_geo
+        """,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="MCP environment variable is not configured: AMAP_MAPS_API_KEY",
+    ):
+        load_builtin_mcp_configs(
+            config_path=config_path,
+            backend_root=tmp_path,
+            app_settings=make_settings(),
+            environment={},
+        )
+
+
+def test_load_builtin_config_resolves_stdio_env_from_dotenv(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "AMAP_MAPS_API_KEY=dotenv-secret\n",
+        encoding="utf-8",
+    )
+    config_path = write_yaml(
+        tmp_path,
+        """
+        servers:
+          amap:
+            transport: stdio
+            command: npx
+            args:
+              - "-y"
+              - "@amap/amap-maps-mcp-server@0.0.8"
+            env_from:
+              - AMAP_MAPS_API_KEY
+            allowed_tools:
+              - maps_geo
+        """,
+    )
+
+    configs = load_builtin_mcp_configs(
+        config_path=config_path,
+        backend_root=tmp_path,
+        app_settings=make_settings(),
+    )
+
+    config = configs[0]
+    assert isinstance(config, McpServerConfig)
+    assert config.env[0][1].get_secret_value() == "dotenv-secret"
+
+
 def test_load_builtin_config_builds_remote_servers_with_own_tokens(
     tmp_path: Path,
 ) -> None:
