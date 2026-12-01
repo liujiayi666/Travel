@@ -1,0 +1,18 @@
+servers:
+  travel_places:
+    enabled: true
+    transport: stdio
+    entrypoint: mcp_servers/travel_places/server.py
+    allowed_tools:
+      - search_places
+    parallel_safe_tools:
+      - search_places
+
+  remote_weather:
+    enabled: false
+    transport: streamable_http
+    url: https://weather.example.com/mcp
+    token_env: MCP_REMOTE_WEATHER_TOKEN
+    allowed_tools:
+      - get_weather
+    parallel_safe_tools: []

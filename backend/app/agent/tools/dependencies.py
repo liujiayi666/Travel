@@ -1,22 +1,17 @@
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 from fastapi import Request
-from pydantic import SecretStr
 
+from app.agent.tools.mcp.config_loader import BUILTIN_MCP_CONFIG_PATH, load_builtin_mcp_configs
 from app.agent.tools.mcp.manager import (
     AnyMcpServerConfig,
-    McpServerConfig,
     McpToolManager,
-    StreamableHttpMcpServerConfig,
 )
 from app.agent.tools.registry import ToolRegistry
 from app.agent.tools.travel.weather import OpenMeteoWeatherClient, WeatherTool
 from app.core.config import Settings, settings
-
-BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
 
 @dataclass(frozen=True)
@@ -28,41 +23,14 @@ class ToolRuntime:
 
 def create_mcp_server_configs(
     app_settings: Settings | None = None,
+    *,
+    builtin_config_path: Path = BUILTIN_MCP_CONFIG_PATH,
 ) -> tuple[AnyMcpServerConfig, ...]:
     current_settings = app_settings or settings
-    configs: list[AnyMcpServerConfig] = [
-        McpServerConfig(
-            server_id="travel_places",
-            command=sys.executable,
-            args=(str(BACKEND_ROOT / "mcp_servers" / "travel_places" / "server.py"),),
-            allowed_tools=frozenset({"search_places"}),
-            parallel_safe_tools=frozenset({"search_places"}),
-            timeout=current_settings.mcp_timeout,
-            max_tool_pages=current_settings.mcp_max_tool_pages,
-            max_tools=current_settings.mcp_max_tools,
-        )
-    ]
-    for remote_server in current_settings.mcp_remote_servers:
-        configs.append(
-            StreamableHttpMcpServerConfig(
-                server_id=remote_server.server_id,
-                url=remote_server.url,
-                allowed_tools=remote_server.allowed_tools,
-                parallel_safe_tools=remote_server.parallel_safe_tools,
-                timeout=current_settings.mcp_timeout,
-                max_tool_pages=current_settings.mcp_max_tool_pages,
-                max_tools=current_settings.mcp_max_tools,
-                max_sse_event_bytes=(remote_server.max_sse_event_bytes),
-                headers=(
-                    (
-                        "Authorization",
-                        SecretStr(f"Bearer {remote_server.auth_token.get_secret_value()}"),
-                    ),
-                ),
-            )
-        )
-
-    return tuple(configs)
+    return load_builtin_mcp_configs(
+        config_path=builtin_config_path,
+        app_settings=current_settings,
+    )
 
 
 async def create_tool_runtime() -> ToolRuntime:

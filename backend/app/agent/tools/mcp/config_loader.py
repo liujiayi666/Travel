@@ -1,0 +1,212 @@
+import os
+import re
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from app.agent.tools.mcp.manager import (
+    AnyMcpServerConfig,
+    McpServerConfig,
+    StreamableHttpMcpServerConfig,
+)
+from app.core.config import Settings, settings
+
+BACKEND_ROOT = Path(__file__).resolve().parents[4]
+BUILTIN_MCP_CONFIG_PATH = BACKEND_ROOT / "config" / "mcp" / "builtin.yaml"
+SERVER_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+class _BuiltinMcpServerBase(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    allowed_tools: frozenset[str]
+    parallel_safe_tools: frozenset[str] = frozenset()
+
+    @model_validator(mode="after")
+    def validate_policy(self) -> Self:
+        if not self.allowed_tools:
+            raise ValueError("allowed_tools must not be empty")
+
+        unsafe_parallel_tools = self.parallel_safe_tools - self.allowed_tools
+        if unsafe_parallel_tools:
+            raise ValueError("parallel_safe_tools must be a subset of allowed_tools")
+
+        return self
+
+
+class BuiltinStdioMcpServerSettings(_BuiltinMcpServerBase):
+    transport: Literal["stdio"]
+    entrypoint: str = Field(min_length=1)
+
+
+class BuiltinStreamableHttpMcpServerSettings(_BuiltinMcpServerBase):
+    transport: Literal["streamable_http"]
+    url: str = Field(min_length=1)
+    token_env: str = Field(
+        pattern=r"^[A-Z][A-Z0-9_]{0,127}$",
+    )
+    max_sse_event_bytes: int = Field(
+        default=1_048_576,
+        ge=1,
+        le=4_194_304,
+    )
+
+
+type BuiltinMcpServerSettings = Annotated[
+    BuiltinStdioMcpServerSettings | BuiltinStreamableHttpMcpServerSettings,
+    Field(discriminator="transport"),
+]
+
+
+class BuiltinMcpConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    servers: dict[str, BuiltinMcpServerSettings] = Field(
+        default_factory=dict,
+    )
+
+    @model_validator(mode="after")
+    def validate_server_ids(self) -> Self:
+        for server_id in self.servers:
+            if SERVER_ID_PATTERN.fullmatch(server_id) is None:
+                raise ValueError(f"Invalid built-in MCP server_id: {server_id}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_unique_credential_references(self) -> Self:
+        token_envs = [
+            server.token_env
+            for server in self.servers.values()
+            if isinstance(server, BuiltinStreamableHttpMcpServerSettings)
+        ]
+
+        if len(token_envs) != len(set(token_envs)):
+            raise ValueError("each remote MCP server must reference a unique token_env")
+
+        return self
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeySafeLoader,
+    node: yaml.MappingNode,
+    deep: bool = False,
+) -> dict[object, object]:
+    mapping: dict[object, object] = {}
+
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ValueError("Duplicate key in built-in MCP YAML")
+
+        mapping[key] = loader.construct_object(
+            value_node,
+            deep=deep,
+        )
+
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def load_builtin_mcp_configs(
+    *,
+    config_path: Path = BUILTIN_MCP_CONFIG_PATH,
+    app_settings: Settings | None = None,
+    environment: Mapping[str, str] | None = None,
+    backend_root: Path = BACKEND_ROOT,
+) -> tuple[AnyMcpServerConfig, ...]:
+    current_settings = app_settings or settings
+    current_environment = environment if environment is not None else os.environ
+    resolved_backend_root = backend_root.resolve()
+
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError("Unable to read built-in MCP config") from exc
+
+    try:
+        raw_config = yaml.load(
+            text,
+            Loader=_UniqueKeySafeLoader,
+        )
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError("Invalid built-in MCP YAML") from exc
+
+    parsed = BuiltinMcpConfig.model_validate(raw_config or {})
+    enabled_remote_servers = [
+        server
+        for server in parsed.servers.values()
+        if server.enabled and isinstance(server, BuiltinStreamableHttpMcpServerSettings)
+    ]
+
+    if len(enabled_remote_servers) > current_settings.mcp_max_remote_servers:
+        raise ValueError("too many remote MCP servers are configured")
+
+    configs: list[AnyMcpServerConfig] = []
+
+    for server_id, server in parsed.servers.items():
+        if not server.enabled:
+            continue
+
+        if isinstance(server, BuiltinStdioMcpServerSettings):
+            entrypoint = (resolved_backend_root / server.entrypoint).resolve()
+
+            if not entrypoint.is_relative_to(resolved_backend_root) or not entrypoint.is_file():
+                raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+
+            configs.append(
+                McpServerConfig(
+                    server_id=server_id,
+                    command=sys.executable,
+                    args=(str(entrypoint),),
+                    allowed_tools=server.allowed_tools,
+                    parallel_safe_tools=server.parallel_safe_tools,
+                    timeout=current_settings.mcp_timeout,
+                    max_tool_pages=(current_settings.mcp_max_tool_pages),
+                    max_tools=current_settings.mcp_max_tools,
+                )
+            )
+            continue
+
+        auth_token = current_environment.get(server.token_env)
+        if (
+            auth_token is None
+            or not auth_token
+            or auth_token.strip() != auth_token
+            or any(character.isspace() for character in auth_token)
+        ):
+            raise ValueError(f"MCP credential is not configured for server: {server_id}")
+
+        configs.append(
+            StreamableHttpMcpServerConfig(
+                server_id=server_id,
+                url=server.url,
+                allowed_tools=server.allowed_tools,
+                parallel_safe_tools=server.parallel_safe_tools,
+                timeout=current_settings.mcp_timeout,
+                max_tool_pages=(current_settings.mcp_max_tool_pages),
+                max_tools=current_settings.mcp_max_tools,
+                max_sse_event_bytes=server.max_sse_event_bytes,
+                headers=(
+                    (
+                        "Authorization",
+                        SecretStr(f"Bearer {auth_token}"),
+                    ),
+                ),
+            )
+        )
+
+    return tuple(configs)
