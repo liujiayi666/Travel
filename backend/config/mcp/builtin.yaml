@@ -2,10 +2,8 @@ servers:
   amap:
     enabled: true
     transport: stdio
-    command: npx
-    args:
-      - "-y"
-      - "mcp-amap"
+    command: mcp-amap
+    args: []
     env_from:
       - AMAP_MAPS_API_KEY
     allowed_tools:
