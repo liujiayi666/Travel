@@ -110,6 +110,17 @@ function failedEventStream(): AsyncGenerator<MessageStreamEvent> {
   ]);
 }
 
+function preRunFailedStream(): AsyncGenerator<MessageStreamEvent> {
+  return eventStream([
+    {
+      type: "run.failed",
+      runId: null,
+      code: "internal_error",
+      message: "The response could not be completed.",
+    },
+  ]);
+}
+
 function failingStream(
   error: unknown,
 ): AsyncGenerator<MessageStreamEvent> {
@@ -428,6 +439,27 @@ describe("useChatRuntime", () => {
       });
     });
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("handles failures before the server assigns a run id", async () => {
+    streamMessageMock.mockImplementation(preRunFailedStream);
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "杭州玩两天");
+    const { Wrapper } = createWrapper();
+
+    renderHook(
+      () =>
+        useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
+        phase: "failed",
+        error: "The response could not be completed.",
+      });
+    });
   });
 
   it("stops an active stream without syncing history or applying late events", async () => {

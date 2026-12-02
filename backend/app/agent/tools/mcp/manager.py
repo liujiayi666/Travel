@@ -15,6 +15,7 @@ from app.agent.tools.base import Tool
 from app.agent.tools.errors import (
     McpConnectionError,
     McpInvalidToolDefinitionError,
+    McpToolCatalogLimitError,
     ToolError,
     ToolTimeoutError,
 )
@@ -30,12 +31,32 @@ class McpServerPolicy:
     max_tool_pages: int = 10
     max_tools: int = 10
     parallel_safe_tools: frozenset[str] = frozenset()
+    text_json_tools: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, kw_only=True)
 class McpServerConfig(McpServerPolicy):
     command: str
     args: tuple[str, ...]
+    env: tuple[tuple[str, SecretStr], ...] = ()
+
+    def __post_init__(self) -> None:
+        env_names: set[str] = set()
+
+        for name, value in self.env:
+            if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) is None or name in env_names:
+                raise ValueError("MCP env names must be unique uppercase identifiers")
+
+            env_names.add(name)
+            env_value = value.get_secret_value()
+            if (
+                not env_value
+                or env_value.strip() != env_value
+                or "\r" in env_value
+                or "\n" in env_value
+                or "\x00" in env_value
+            ):
+                raise ValueError("MCP env values must be non-empty and single-line")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,6 +87,31 @@ class StreamableHttpMcpServerConfig(McpServerPolicy):
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
 
+        header_names: set[str] = set()
+
+        for name, value in self.headers:
+            normalized_name = name.casefold()
+
+            if (
+                not name
+                or not name.isascii()
+                or normalized_name in header_names
+                or any(character.isspace() or character in ":\r\n" for character in name)
+            ):
+                raise ValueError("MCP headers must have unique valid HTTP names")
+
+            header_names.add(normalized_name)
+            header_value = value.get_secret_value()
+
+            if (
+                not header_value
+                or header_value.strip() != header_value
+                or "\r" in header_value
+                or "\n" in header_value
+                or "\x00" in header_value
+            ):
+                raise ValueError("MCP header values must be non-empty and single-line")
+
 
 type AnyMcpServerConfig = McpServerConfig | StreamableHttpMcpServerConfig
 
@@ -91,7 +137,12 @@ def _exception_group_contains(
 async def connect_stdio_client(
     config: McpServerConfig,
 ) -> AsyncGenerator[McpClient]:
-    parameters = StdioServerParameters(command=config.command, args=list(config.args))
+    env = {name: value.get_secret_value() for name, value in config.env}
+    parameters = StdioServerParameters(
+        command=config.command,
+        args=list(config.args),
+        env=env or None,
+    )
 
     async with SdkClient(  # mp sdk client
         parameters,
@@ -110,11 +161,13 @@ async def connect_streamable_http_client(
     config: StreamableHttpMcpServerConfig,
 ) -> AsyncGenerator[McpClient]:
     headers = {name: value.get_secret_value() for name, value in config.headers}
+    failure: BaseException | None = None
 
     try:
         async with httpx2.AsyncClient(
             headers=headers,
             timeout=httpx2.Timeout(config.timeout),
+            follow_redirects=False,
         ) as http_client:
             transport = streamable_http_client(
                 config.url,
@@ -136,20 +189,26 @@ async def connect_streamable_http_client(
     except ToolError:
         raise
     except BaseExceptionGroup as exc:
-        if _exception_group_contains(exc, (asyncio.CancelledError,)):
-            raise asyncio.CancelledError() from exc
         if _exception_group_contains(
+            exc,
+            (asyncio.CancelledError,),
+        ):
+            failure = asyncio.CancelledError()
+        elif _exception_group_contains(
             exc,
             (TimeoutError, httpx2.TimeoutException),
         ):
-            raise ToolTimeoutError("MCP HTTP connection timed out") from exc
-        raise McpConnectionError("MCP HTTP connection failed") from exc
-    except (TimeoutError, httpx2.TimeoutException) as exc:
-        raise ToolTimeoutError("MCP HTTP connection timed out") from exc
-    except (MCPError, httpx2.RequestError, OSError) as exc:
-        raise McpConnectionError("MCP HTTP connection failed") from exc
-    except Exception as exc:
-        raise McpConnectionError("MCP HTTP connection failed") from exc
+            failure = ToolTimeoutError("MCP HTTP connection timed out")
+        else:
+            failure = McpConnectionError("MCP HTTP connection failed")
+    except (TimeoutError, httpx2.TimeoutException):
+        failure = ToolTimeoutError("MCP HTTP connection timed out")
+    except (MCPError, httpx2.HTTPError, OSError):
+        failure = McpConnectionError("MCP HTTP connection failed")
+    except Exception:  # noqa: BLE001 - sanitize unknown MCP SDK transport errors
+        failure = McpConnectionError("MCP HTTP connection failed")
+    if failure is not None:
+        raise failure
 
 
 @asynccontextmanager
@@ -201,6 +260,13 @@ def build_server_tools(
             f"as parallel-safe: {unknown_tools}"
         )
 
+    unknown_text_json_tools = config.text_json_tools - config.allowed_tools
+    if unknown_text_json_tools:
+        unknown_tools = ", ".join(sorted(unknown_text_json_tools))
+        raise McpInvalidToolDefinitionError(
+            f"MCP server {config.server_id} marks non-allowed tools as text JSON: {unknown_tools}"
+        )
+
     remote_names = [descriptor.remote_name for descriptor in descriptors]
     if len(remote_names) != len(set(remote_names)):
         raise McpInvalidToolDefinitionError(
@@ -224,6 +290,9 @@ def build_server_tools(
             descriptor=descriptor,
             client=client,
             parallel_safe=descriptor.remote_name in config.parallel_safe_tools,
+            result_mode=(
+                "text_json" if descriptor.remote_name in config.text_json_tools else "structured"
+            ),
         )
         for descriptor in descriptors
         if descriptor.remote_name in config.allowed_tools
@@ -235,11 +304,15 @@ class McpToolManager:
         self,
         configs: Sequence[AnyMcpServerConfig],
         *,
+        max_total_tools: int = 20,
         client_factory: McpClientFactory = connect_mcp_client,
     ) -> None:
+        if max_total_tools < 1:
+            raise ValueError("max_total_tools must be at least 1")
 
         self._configs = tuple(configs)
         self._client_factory = client_factory
+        self._max_total_tools = max_total_tools
         self._exit_stack: AsyncExitStack | None = None
         self._tools: tuple[Tool, ...] | None = None
 
@@ -253,6 +326,10 @@ class McpToolManager:
 
         try:
             for config in self._configs:
+                if len(tools) >= self._max_total_tools:
+                    raise McpToolCatalogLimitError(
+                        f"MCP tool catalog exceeds {self._max_total_tools} tools"
+                    )
                 client = await exit_stack.enter_async_context(self._client_factory(config))
                 descriptors = await client.list_tools()
                 server_tools = build_server_tools(
@@ -261,6 +338,11 @@ class McpToolManager:
                     client=client,
                 )
                 for tool in server_tools:
+                    if len(tools) >= self._max_total_tools:
+                        raise McpToolCatalogLimitError(
+                            f"MCP tool catalog exceeds {self._max_total_tools} tools"
+                        )
+
                     name = tool.definition.name
                     if name in public_names:
                         raise McpInvalidToolDefinitionError(

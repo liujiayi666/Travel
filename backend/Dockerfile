@@ -1,4 +1,21 @@
 ARG PYTHON_BASE_IMAGE=python:3.12-slim
+ARG NODE_BASE_IMAGE=node:24-bookworm-slim
+
+FROM ${NODE_BASE_IMAGE} AS node-runtime
+
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+
+WORKDIR /mcp-runtime/npm
+
+COPY mcp-runtime/npm/package.json mcp-runtime/npm/package-lock.json ./
+
+RUN npm ci \
+        --omit=dev \
+        --ignore-scripts \
+    && npm cache clean --force
+
 
 FROM ${PYTHON_BASE_IMAGE}
 
@@ -12,6 +29,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+
+RUN node --version
 
 RUN pip install uv==0.13.4
 
@@ -29,11 +54,12 @@ RUN groupadd --gid 10001 app \
         --shell /usr/sbin/nologin \
         app
 
+COPY --from=node-runtime --chown=app:app /mcp-runtime/npm ./mcp-runtime/npm
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
+COPY --chown=app:app config ./config
 COPY --chown=app:app docker ./docker
 COPY --chown=app:app app ./app
-COPY --chown=app:app mcp_servers ./mcp_servers
 
 USER app
 

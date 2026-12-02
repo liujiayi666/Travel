@@ -11,6 +11,7 @@ interface SectionProps {
   isLoadingOlderMessages?: boolean;
   onLoadOlderMessages?: () => void;
   isSending?: boolean;
+  toolStatus?: string | null;
   sendError?: string | null;
   errorTitle?: string;
   onRetry?: () => void;
@@ -30,6 +31,7 @@ export const Section = ({
   isLoadingOlderMessages,
   onLoadOlderMessages,
   isSending = false,
+  toolStatus = null,
   sendError = null,
   errorTitle,
   onRetry,
@@ -60,6 +62,7 @@ export const Section = ({
         isLoadingOlderMessages={isLoadingOlderMessages}
         onLoadOlderMessages={onLoadOlderMessages}
         isSending={isSending}
+        toolStatus={toolStatus}
         sendError={sendError}
         errorTitle={errorTitle}
         onRetry={onRetry}

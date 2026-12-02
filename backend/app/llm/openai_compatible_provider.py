@@ -1,5 +1,6 @@
 import json
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any, cast
 
 from openai import APIError, APITimeoutError, AsyncOpenAI
@@ -12,8 +13,10 @@ from app.llm.contracts import (
     LlmAssistantMessage,
     LlmContextMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmRequest,
     LlmResponse,
+    LlmStreamEvent,
     LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
@@ -79,33 +82,116 @@ class OpenAICompatibleProvider:
             message=LlmAssistantMessage(role="assistant", content=content), usage=usage
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        if request.tools:
-            raise LlmInvalidRequestError("Tool calls are not supported in streaming mode")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmStreamEvent, None]:
         if not request.messages:
             raise LlmInvalidRequestError("Language model request has no messages")
 
         messages = [to_sdk_message(message) for message in request.messages]
+        arguments: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if request.tools:
+            arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
+            arguments["tool_choice"] = "auto"
 
         upstream_stream = None
-        produced_text = False
+        text_parts: list[str] = []
+        usage: LlmUsage | None = None
+        tool_call_accumulators: dict[
+            int | str,
+            _ToolCallAccumulator,
+        ] = {}
 
         try:
-            upstream_stream = await self._client.chat.completions.create(
-                model=self.model, messages=messages, max_tokens=self.max_tokens, stream=True
-            )
+            upstream_stream = await self._client.chat.completions.create(**arguments)
 
             async for chunk in upstream_stream:
+                if chunk.usage is not None:
+                    usage = to_llm_usage(
+                        chunk.usage,
+                        reconcile_output_tokens_with_total=(
+                            self._reconcile_output_tokens_with_total
+                        ),
+                    )
+
                 if not chunk.choices:
                     continue
-                content = chunk.choices[0].delta.content
-                if not content:
-                    continue
 
-                produced_text = True
-                yield LlmTextDelta(text=content)
-            if not produced_text:
-                raise LlmProviderError("Language model returned no text")
+                delta = chunk.choices[0].delta
+                content = delta.content
+                if content:
+                    text_parts.append(content)
+                    yield LlmTextDelta(text=content)
+
+                for upstream_call in getattr(delta, "tool_calls", None) or []:
+                    index = getattr(
+                        upstream_call,
+                        "index",
+                        None,
+                    )
+                    call_id = getattr(upstream_call, "id", None)
+
+                    if isinstance(index, int):
+                        accumulator_key: int | str = index
+                    elif isinstance(call_id, str) and call_id:
+                        accumulator_key = call_id
+                    elif len(tool_call_accumulators) == 1:
+                        accumulator_key = next(iter(tool_call_accumulators))
+                    else:
+                        raise LlmProviderError("Streamed tool call has no index or call ID")
+
+                    accumulator = tool_call_accumulators.setdefault(
+                        accumulator_key,
+                        _ToolCallAccumulator(),
+                    )
+                    accumulator.append_fragment(upstream_call)
+
+            if usage is None:
+                raise LlmProviderError("Language model stream returned no usage")
+
+            if tool_call_accumulators:
+                if text_parts:
+                    raise LlmProviderError(
+                        "Language model stream returned both text and tool calls"
+                    )
+
+                if all(isinstance(key, int) for key in tool_call_accumulators):
+                    ordered_accumulators = [
+                        tool_call_accumulators[key] for key in sorted(tool_call_accumulators)
+                    ]
+                else:
+                    ordered_accumulators = list(tool_call_accumulators.values())
+
+                tool_calls = tuple(
+                    accumulator.to_tool_call() for accumulator in ordered_accumulators
+                )
+                yield LlmModelResponseCompleted(
+                    response=LlmResponse(
+                        tool_calls=tool_calls,
+                        usage=usage,
+                    )
+                )
+                return
+
+            if not text_parts:
+                raise LlmProviderError("Language model returned no text or tool calls")
+
+            yield LlmModelResponseCompleted(
+                response=LlmResponse(
+                    message=LlmAssistantMessage(
+                        role="assistant",
+                        content="".join(text_parts),
+                    ),
+                    usage=usage,
+                )
+            )
 
         except APITimeoutError as exc:
             raise LlmTimeoutError("Language model request timed out") from exc
@@ -250,3 +336,72 @@ def to_application_tool_call(upstream_call: Any) -> ToolCall:
         )
     except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
         raise LlmProviderError("Language model returned an invalid tool call") from exc
+
+
+@dataclass
+class _ToolCallAccumulator:
+    call_id: str = ""
+    name: str = ""
+    arguments: str = ""
+    provider_metadata: dict[str, Any] | None = None
+
+    def append_fragment(self, upstream_call: Any) -> None:
+        call_type = getattr(upstream_call, "type", None)
+        if call_type not in (None, "function"):
+            raise LlmProviderError("Unsupported streamed tool call type")
+
+        call_id = getattr(upstream_call, "id", None)
+        function = getattr(upstream_call, "function", None)
+        name = getattr(function, "name", None)
+        arguments = getattr(function, "arguments", None)
+
+        for fragment, field_name in (
+            (call_id, "id"),
+            (name, "name"),
+            (arguments, "arguments"),
+        ):
+            if fragment is not None and not isinstance(fragment, str):
+                raise LlmProviderError(f"Invalid streamed tool call {field_name}")
+
+        if call_id:
+            self.call_id += call_id
+        if name:
+            self.name += name
+        if arguments:
+            self.arguments += arguments
+
+        try:
+            metadata = to_provider_metadata(upstream_call)
+        except TypeError as exc:
+            raise LlmProviderError(
+                "Language model returned invalid streamed tool metadata"
+            ) from exc
+        if metadata is not None:
+            self.provider_metadata = {
+                **(self.provider_metadata or {}),
+                **metadata,
+            }
+
+    def to_tool_call(self) -> ToolCall:
+        if not self.call_id or not self.name:
+            raise LlmProviderError("Incomplete streamed tool call")
+
+        try:
+            parsed_arguments = json.loads(self.arguments)
+        except json.JSONDecodeError as exc:
+            raise LlmProviderError(
+                "Language model returned invalid streamed tool arguments"
+            ) from exc
+
+        if not isinstance(parsed_arguments, dict):
+            raise LlmProviderError("Streamed tool arguments must be a JSON object")
+
+        try:
+            return ToolCall(
+                id=self.call_id,
+                name=self.name,
+                arguments=parsed_arguments,
+                provider_metadata=self.provider_metadata,
+            )
+        except ValidationError as exc:
+            raise LlmProviderError("Language model returned invalid streamed tool call") from exc

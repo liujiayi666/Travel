@@ -14,6 +14,13 @@ from app.agent.errors import (
     AgentTokenBudgetExceededError,
     AgentToolCallLimitError,
 )
+from app.agent.events import (
+    AgentStreamEvent,
+    AgentStreamSink,
+    ToolCompletedEvent,
+    ToolFailedEvent,
+    ToolStartedEvent,
+)
 from app.agent.orchestrator import run_agent as _run_agent
 from app.agent.tools.errors import (
     ToolExecutionError,
@@ -28,10 +35,10 @@ from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmPricing,
     LlmRequest,
     LlmResponse,
-    LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
@@ -45,6 +52,18 @@ TEST_CONTEXT = AgentRuntimeContext(
     current_time=datetime(2026, 11, 30, 14, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
     timezone="Asia/Shanghai",
 )
+
+
+def make_event_sink() -> tuple[
+    list[AgentStreamEvent],
+    AgentStreamSink,
+]:
+    events: list[AgentStreamEvent] = []
+
+    async def sink(event: AgentStreamEvent) -> None:
+        events.append(event)
+
+    return events, sink
 
 
 async def run_agent(*args, **kwargs):
@@ -70,9 +89,14 @@ class SequenceProvider:
         self.requests.append(request)
         return next(self.responses)
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        yield LlmModelResponseCompleted(
+            response=next(self.responses),
+        )
 
 
 class RecordingWeatherTool:
@@ -403,9 +427,18 @@ class SlowProvider:
             usage=DEFAULT_USAGE,
         )
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        await asyncio.sleep(0.05)
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="too late"),
+                usage=DEFAULT_USAGE,
+            )
+        )
 
 
 class BlockingProvider:
@@ -421,9 +454,20 @@ class BlockingProvider:
         await asyncio.Event().wait()
         raise AssertionError("cancelled provider must not return")
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-        raise AssertionError("Agent loop tests must not stream")
-        yield LlmTextDelta(text="unreachable")
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        self.requests.append(request)
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("cancelled provider must not return")
+        yield LlmModelResponseCompleted(
+            response=LlmResponse(
+                message=LlmAssistantMessage(content="unreachable"),
+                usage=DEFAULT_USAGE,
+            )
+        )
 
 
 def make_request() -> LlmRequest:
@@ -593,6 +637,141 @@ async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
 
 
 @pytest.mark.anyio
+async def test_agent_loop_emits_started_and_completed_for_successful_tool() -> None:
+    call = make_call(1)
+    provider = SequenceProvider(
+        [
+            LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE),
+            LlmResponse(
+                message=LlmAssistantMessage(content="工具执行完成。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([RecordingWeatherTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    assert len(events) == 2
+    started, completed = events
+    assert started == ToolStartedEvent(
+        step=1,
+        call_id=call.id,
+        tool_name=call.name,
+    )
+    assert isinstance(completed, ToolCompletedEvent)
+    assert completed.step == 1
+    assert completed.call_id == call.id
+    assert completed.tool_name == call.name
+    assert completed.status == "success"
+    assert completed.error_code is None
+    assert completed.duration_ms >= 0
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_completed_for_domain_error() -> None:
+    call = make_call(1)
+    provider = SequenceProvider(
+        [
+            LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE),
+            LlmResponse(
+                message=LlmAssistantMessage(content="无法确认地点。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([DegradedWeatherTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    assert isinstance(events[0], ToolStartedEvent)
+    completed = events[1]
+    assert isinstance(completed, ToolCompletedEvent)
+    assert completed.step == 1
+    assert completed.call_id == call.id
+    assert completed.tool_name == call.name
+    assert completed.status == "error"
+    assert completed.error_code == "weather_location_not_found"
+    assert completed.duration_ms >= 0
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_failed_for_technical_tool_error() -> None:
+    call = make_call(1)
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
+    events, sink = make_event_sink()
+
+    with pytest.raises(ToolExecutionError):
+        await run_agent(
+            provider,
+            ToolRegistry([FailingWeatherTool()]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=sink,
+        )
+
+    assert isinstance(events[0], ToolStartedEvent)
+    failed = events[1]
+    assert isinstance(failed, ToolFailedEvent)
+    assert failed.step == 1
+    assert failed.call_id == call.id
+    assert failed.tool_name == call.name
+    assert failed.phase == "execution"
+    assert failed.error_code == "tool_execution_error"
+    assert failed.duration_ms >= 0
+
+
+@pytest.mark.anyio
+async def test_agent_loop_emits_validation_failure_without_started_event() -> None:
+    call = make_call(1)
+    provider = SequenceProvider([LlmResponse(tool_calls=(call,), usage=DEFAULT_USAGE)])
+    events, sink = make_event_sink()
+
+    with pytest.raises(ToolInvalidArgumentsError):
+        await run_agent(
+            provider,
+            ToolRegistry([PreflightWeatherTool(invalid_call_id=call.id)]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=sink,
+        )
+
+    assert len(events) == 1
+    failed = events[0]
+    assert isinstance(failed, ToolFailedEvent)
+    assert failed.step == 1
+    assert failed.call_id == call.id
+    assert failed.tool_name == call.name
+    assert failed.phase == "validation"
+    assert failed.error_code == "tool_invalid_arguments"
+    assert failed.duration_ms >= 0
+
+
+@pytest.mark.anyio
 async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None:
     first_call = ToolCall(
         id="call_parallel_1",
@@ -643,6 +822,93 @@ async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None
         first_call.id,
         second_call.id,
     ]
+
+
+@pytest.mark.anyio
+async def test_parallel_tool_events_are_correlated_by_call_id() -> None:
+    first_call = ToolCall(
+        id="call_parallel_1",
+        name="get_weather",
+        arguments={},
+    )
+    second_call = ToolCall(
+        id="call_parallel_2",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            ),
+            LlmResponse(
+                message=LlmAssistantMessage(content="并行结果已汇总。"),
+                usage=DEFAULT_USAGE,
+            ),
+        ]
+    )
+    events, sink = make_event_sink()
+
+    await run_agent(
+        provider,
+        ToolRegistry([CoordinatedParallelTool()]),
+        make_request(),
+        max_steps=2,
+        max_tool_calls_per_step=2,
+        max_total_tokens=1_000,
+        trace=AgentRunTrace(),
+        event_sink=sink,
+    )
+
+    started_events = [event for event in events if isinstance(event, ToolStartedEvent)]
+    completed_events = [event for event in events if isinstance(event, ToolCompletedEvent)]
+    assert {event.call_id for event in started_events} == {
+        first_call.id,
+        second_call.id,
+    }
+    assert {event.call_id for event in completed_events} == {
+        first_call.id,
+        second_call.id,
+    }
+
+
+@pytest.mark.anyio
+async def test_parallel_unhandled_task_error_is_not_masked_as_cancellation() -> None:
+    first_call = ToolCall(
+        id="call_parallel_1",
+        name="get_weather",
+        arguments={},
+    )
+    second_call = ToolCall(
+        id="call_parallel_2",
+        name="get_weather",
+        arguments={},
+    )
+    provider = SequenceProvider(
+        [
+            LlmResponse(
+                tool_calls=(first_call, second_call),
+                usage=DEFAULT_USAGE,
+            )
+        ]
+    )
+
+    async def failing_sink(event: AgentStreamEvent) -> None:
+        if isinstance(event, ToolStartedEvent) and event.call_id == first_call.id:
+            raise RuntimeError("event sink failed")
+
+    with pytest.raises(RuntimeError, match="event sink failed"):
+        await run_agent(
+            provider,
+            ToolRegistry([RecordingWeatherTool()]),
+            make_request(),
+            max_steps=2,
+            max_tool_calls_per_step=2,
+            max_total_tokens=1_000,
+            trace=AgentRunTrace(),
+            event_sink=failing_sink,
+        )
 
 
 @pytest.mark.anyio

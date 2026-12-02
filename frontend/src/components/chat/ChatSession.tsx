@@ -58,6 +58,17 @@ export const ChatSession = ({
     }
   }
   const visibleMessages = [...runtime.messages, ...pendingMessages];
+  const latestToolActivity = runtime.run?.toolActivities?.at(-1);
+  const toolStatus =
+    latestToolActivity?.status === "started"
+      ? `Using ${latestToolActivity.toolName}…`
+      : latestToolActivity?.status === "success"
+        ? `Used ${latestToolActivity.toolName}. Preparing the answer…`
+        : latestToolActivity?.status === "error"
+          ? `${latestToolActivity.toolName} returned no usable data. Preparing a fallback…`
+          : latestToolActivity?.status === "failed"
+            ? `${latestToolActivity.toolName} failed.`
+            : null;
   const historyError = invalidConversationId || runtime.historyState.status === "error";
   const sendError = runtime.error;
   const errorTitle = runtime.syncFailed
@@ -124,6 +135,7 @@ export const ChatSession = ({
         void runtime.loadOlderMessages();
       }}
       isSending={runtime.isSending && runtime.streamingText.length === 0}
+      toolStatus={toolStatus}
       sendError={sendError}
       errorTitle={errorTitle}
       onRetry={runtime.syncFailed ? runtime.retrySync : undefined}

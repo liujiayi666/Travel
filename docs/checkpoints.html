@@ -412,6 +412,64 @@
       </ul>
       <blockquote>Streamable HTTP 只是 MCP Client 下的 transport 变化；Host 仍通过统一 Client、Adapter、Registry 和 ToolResult 契约暴露能力，从而避免远程传输细节污染 Agent 核心。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">08a221f</span><time>2026-12-01</time><h2>A10.6.2a 静态多 MCP 配置</h2></header>
+      <ul>
+        <li><code>RemoteMcpServerSettings</code> 把 Server ID、URL、token、allowlist、并行白名单和 SSE event 上限收敛为独立策略；<code>extra="forbid"</code> 让拼错字段直接启动失败</li>
+        <li><code>Settings.mcp_remote_servers</code> 支持多个 Server；配置工厂为每个 Server 生成独立 <code>SecretStr</code> Bearer header，本地 stdio 与远程 HTTP 最终共用 Manager、Adapter 和 Registry</li>
+        <li><code>mcp_max_total_tools</code> 是跨 Server 的全局预算；已满时不再连接后续 Server，单 Server 目录超限也会触发 ExitStack 回滚，不提交部分工具集</li>
+        <li>两个真实 Streamable HTTP fixture 分别校验不同 token，并完成发现、调用和 <code>mcp:&lt;server&gt;</code> 来源校验；配置生成与真实 transport 是两份独立证据</li>
+        <li>启动期失败发生在 AgentRun 创建前：失败链为 Manager 关闭已进入连接并 re-raise，<code>create_tool_runtime</code> 再关闭共享 HTTP client，最终 FastAPI lifespan 启动失败；此时没有 runId 可查</li>
+        <li>证据：Streamable HTTP 专项 9 passed、完整 backend 278 passed、Ruff 与提交钩子前端测试/build 通过</li>
+      </ul>
+      <blockquote>多 MCP 的安全边界不仅是每个 Server 各自合规，还要有跨 Server 的全局工具预算和确定性启动事务；任一连接失败都回滚已建立资源、拒绝部分 Registry，并让真实双 token 契约证明配置隔离确实落到 transport。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">f8a9aad</span><time>2026-12-01</time><h2>A10.6.2b 远程 MCP 认证与异常脱敏</h2></header>
+      <ul>
+        <li>Transport header 在配置期检查 ASCII 合法名称、大小写不敏感唯一和单行非空值，拒绝 CRLF/NUL 注入且错误不包含 header value</li>
+        <li>Streamable HTTP 显式 <code>follow_redirects=False</code>；目标 endpoint 必须是配置中的固定信任边界，不能通过 307 改道到未配置服务</li>
+        <li><code>ReadTimeout</code> 同时继承 <code>TimeoutException</code> 与 <code>HTTPError</code>，必须优先匹配 timeout；取消、timeout、connection 和未知 SDK 异常分别稳定收敛</li>
+        <li>安全领域异常在离开 <code>except</code> 后再抛出，避免保留原始 HTTP exception 的 <code>__cause__</code>/<code>__context__</code>；token 不进入异常、日志或 ToolResult</li>
+        <li>真实认证与重定向 fixture 覆盖 401、307、错误 token、重复/非法/CRLF header 和未知 SDK 异常；HTTP 专项 16 passed，完整 backend 285 passed</li>
+      </ul>
+      <blockquote>把远程 MCP 认证当作固定信任边界：先验证配置，再禁止目标改道，最后把外部异常在 transport 内分类并重新构造；对外只暴露稳定工具错误，内部不保留可能携带 Authorization headers 的原始 HTTP 异常链。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">d3a4786</span><time>2026-12-01</time><h2>A10.6.3 内置 MCP YAML 单一配置源</h2></header>
+      <ul>
+        <li><code>builtin.yaml</code> 成为内置 Server 唯一配置源；删除 env JSON、<code>RemoteMcpServerSettings</code> 和双轨合并逻辑，env 只解析 YAML 的 <code>token_env</code> 引用与全局参数</li>
+        <li>Pydantic discriminated union 按 transport 校验 stdio/HTTP schema，allowlist 非空、并行工具子集、未知字段拒绝，并限制远程 Server 数</li>
+        <li>每个远程 Server 必须使用独立 token_env；共享凭据引用直接失败，避免泄漏半径扩大和无法独立轮换</li>
+        <li>stdio 不暴露 command/args，只允许 backend root 内的 Python entrypoint；resolve 后检查路径穿越和文件存在，实际命令固定 <code>sys.executable</code></li>
+        <li>自定义 SafeLoader 拒绝 duplicate YAML key；缺少密钥、非法 YAML、未知 transport、路径攻击均有失败测试</li>
+        <li>证据：配置加载/依赖专项 16 passed、完整 backend 288 passed、Ruff 与提交钩子前端测试/build 通过</li>
+      </ul>
+      <blockquote>配置层应只保留一个权威来源：YAML 描述 non-secret Server intent，env 只解析对应密钥；再用严格 schema、唯一凭据引用和受控 entrypoint 把配置错误与任意命令执行都挡在启动阶段。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">ccf91be · 9be0452 · bd2e07c · 84bee3f</span><time>2026-12-02</time><h2>A10.7 Tool 生命周期 SSE</h2></header>
+      <ul>
+        <li>Provider 流只统一输出 text delta、完整 ToolCalls 和 usage，不产生应用 Tool 事件；Gemini 无 index 的 ToolCall 分片按唯一 call ID 聚合，有 index 时稳定排序</li>
+        <li>Agent Loop 产生 <code>ToolStartedEvent</code>、<code>ToolCompletedEvent</code>、<code>ToolFailedEvent</code>，再由 SSE 层映射为应用事件；工具成功顺序为 <code>run.started → tool.started → tool.completed → text.delta* → run.completed</code></li>
+        <li>领域 ToolResult error 表示工具正常给出可处理失败，因此仍是 completed；超时、断连等技术故障才是 failed；非法参数在 validate 阶段失败，不产生 started</li>
+        <li>前端只消费应用 SSE 并按 <code>callId</code> 配对进度，不解析 Provider chunk、MCP JSON-RPC 或供应商原始事件；Provider 只看到统一工具 Schema，Host 负责 MCP 与原生工具路由</li>
+        <li>SSE 的 <code>runId</code> 改为持久化 <code>AgentRun.id</code>；Run 创建后可查询 Trace，但启动期 MCP 失败尚未创建 Run，因此只有启动日志、没有 runId</li>
+        <li>证据：完整 backend 304 passed、frontend 85 passed，PR #39 Backend/Frontend CI SUCCESS；覆盖 Tool 事件顺序、validation failure、无 index 流式 ToolCall 和真实 Run ID</li>
+      </ul>
+      <blockquote>把“模型说了什么”和“Agent 做了什么”拆成两层事件：Provider 只返回完整响应，Agent 负责校验、路由和 Tool 生命周期，SSE 再映射给前端；执行记录使用真实持久化 Run ID，才能从失败事件追到同一次 Trace。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">77ec4a9 · 20437dc · f920c94</span><time>2026-12-02</time><h2>A10.7.5 本地高德 MCP 接入</h2></header>
+      <ul>
+        <li>架构为 <code>FastAPI Host → stdio → local Amap MCP → HTTPS → Amap API</code>；本地 MCP 只说明 Host 与 Server 之间的 transport 是 stdio，不代表高德能力完全离线</li>
+        <li>YAML 固定 <code>@amap/amap-maps-mcp-server@0.0.8</code>、工具 allowlist 和结果格式；仅为 stdio 子进程注入显式声明的 <code>AMAP_MAPS_API_KEY</code>，不继承整个后端环境</li>
+        <li>高德工具实际把 JSON 放在 text content；只有逐 Tool 加入 <code>text_json_tools</code> 的只读工具才解析有界 JSON object，不能按整个 Server 猜测任意文本或执行其中指令</li>
+        <li>11 个只读地图工具统一进入现有 Tool Registry，MCP 工具默认串行；真实链路完成两次地理编码、距离、步行和驾车调用，最终 grounded 回答王府井到天安门约 2.1 km、步行约 28 分钟</li>
+        <li>证据：配置 env 白名单、dotenv 解析、按 Tool 文本 JSON、越界配置拒绝和完整 Agent 链路测试通过；真实 Key 只存在 gitignored <code>backend/.env</code></li>
+      </ul>
+      <blockquote>第三方 MCP 接入的核心不是“连上”，而是把运行命令、凭据注入、工具权限和不可信结果都限制在 Host 的安全边界内；transport 在远端还是本地不改变模型只消费标准化 ToolResult 的事实。</blockquote>
+    </article>
   </div>
 </div>
 </body>

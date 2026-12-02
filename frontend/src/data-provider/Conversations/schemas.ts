@@ -78,12 +78,28 @@ export const streamRunCompletedSchema = z.object({
 });
 
 export const streamRunFailedSchema = z.object({
-  runId: z.string(),
-  code: z.enum([
-    "provider_timeout",
-    "provider_error",
-    "internal_error",
-    "conversation_busy",
-  ]),
+  runId: z.string().nullable(),
+  code: z.string(),
   message: z.string(),
+});
+
+const streamToolEventBase = z.object({
+  runId: z.string(),
+  step: z.int().nonnegative(),
+  callId: z.string(),
+  toolName: z.string(),
+});
+
+export const streamToolStartedSchema = streamToolEventBase;
+
+export const streamToolCompletedSchema = streamToolEventBase.extend({
+  status: z.union([z.literal("success"), z.literal("error")]),
+  errorCode: z.string().nullable(),
+  durationMs: z.int().nonnegative(),
+});
+
+export const streamToolFailedSchema = streamToolEventBase.extend({
+  phase: z.union([z.literal("validation"), z.literal("execution")]),
+  errorCode: z.string(),
+  durationMs: z.int().nonnegative(),
 });

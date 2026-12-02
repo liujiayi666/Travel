@@ -55,7 +55,9 @@ class Settings(BaseSettings):
 
     mcp_timeout: float = Field(default=10.0, gt=0)
     mcp_max_tool_pages: int = Field(default=10, ge=1, le=50)
-    mcp_max_tools: int = Field(default=10, ge=1, le=100)
+    mcp_max_tools: int = Field(default=20, ge=1, le=100)
+    mcp_max_remote_servers: int = Field(default=4, ge=1, le=8)
+    mcp_max_total_tools: int = Field(default=20, ge=1, le=100)
 
     agent_run_timeout: float = Field(default=60.0, gt=0)
     agent_max_steps: int = Field(default=5, ge=1, le=10)

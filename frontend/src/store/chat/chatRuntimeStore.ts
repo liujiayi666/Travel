@@ -9,6 +9,16 @@ export type ChatRunPhase =
   | "cancelled"
   | "failed"; // Conversation 创建或 Message 发送失败；保留消息内容供用户重试。
 
+export interface ChatToolActivity {
+  callId: string;
+  step: number;
+  toolName: string;
+  status: "started" | "success" | "error" | "failed";
+  errorCode?: string | null;
+  durationMs?: number;
+  phase?: "validation" | "execution";
+}
+
 export interface ChatRun {
   id: string;
   conversationId: string | null;
@@ -16,6 +26,7 @@ export interface ChatRun {
   phase: ChatRunPhase;
   error: string | null;
   streamingText: string;
+  toolActivities?: ChatToolActivity[];
 }
 
 export interface ChatRuntimeState {
@@ -52,6 +63,7 @@ export interface ChatRuntimeState {
   markSyncing(runId: string): void;
 
   appendStreamingText(runId: string, delta: string): void;
+  upsertToolActivity(runId: string, activity: ChatToolActivity): void;
 
   /**
    * Message 已发送但历史刷新失败时调用：syncing-history -> sync-failed。
@@ -215,7 +227,13 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
       return {
         runsById: {
           ...state.runsById,
-          [runId]: { ...run, phase: "sending", error: null, streamingText: "" },
+          [runId]: {
+            ...run,
+            phase: "sending",
+            error: null,
+            streamingText: "",
+            toolActivities: [],
+          },
         },
       };
     });
@@ -233,6 +251,31 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             ...state.runsById[runId],
             streamingText: run.streamingText + delta,
           },
+        },
+      };
+    });
+  },
+
+  upsertToolActivity: (runId, activity) => {
+    set((state) => {
+      const run = state.runsById[runId];
+      if (!run || run.phase !== "sending") return state;
+
+      const activities = run.toolActivities ?? [];
+      const existingIndex = activities.findIndex(
+        (item) => item.callId === activity.callId,
+      );
+      const toolActivities =
+        existingIndex === -1
+          ? [...activities, activity]
+          : activities.map((item, index) =>
+              index === existingIndex ? { ...item, ...activity } : item,
+            );
+
+      return {
+        runsById: {
+          ...state.runsById,
+          [runId]: { ...run, toolActivities },
         },
       };
     });

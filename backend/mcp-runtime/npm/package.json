@@ -1,0 +1,16 @@
+{
+  "name": "@travel/mcp-runtime",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@amap/amap-maps-mcp-server": "0.0.8"
+  },
+  "overrides": {
+    "@amap/amap-maps-mcp-server": {
+      "@modelcontextprotocol/sdk": "1.32.0"
+    },
+    "zod": "4.6.6"
+  }
+}

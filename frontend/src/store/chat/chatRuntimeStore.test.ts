@@ -77,6 +77,42 @@ describe("chatRuntimeStore", () => {
     });
   });
 
+  it("merges tool lifecycle events by call id", () => {
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage("conversation-1", "杭州天气");
+    const store = useChatRuntimeStore.getState();
+
+    store.claimForSending(runId);
+    store.upsertToolActivity(runId, {
+      callId: "call-weather",
+      step: 1,
+      toolName: "get_weather",
+      status: "started",
+    });
+    store.upsertToolActivity(runId, {
+      callId: "call-weather",
+      step: 1,
+      toolName: "get_weather",
+      status: "success",
+      errorCode: null,
+      durationMs: 42,
+    });
+
+    expect(
+      useChatRuntimeStore.getState().runsById[runId].toolActivities,
+    ).toEqual([
+      {
+        callId: "call-weather",
+        step: 1,
+        toolName: "get_weather",
+        status: "success",
+        errorCode: null,
+        durationMs: 42,
+      },
+    ]);
+  });
+
   it("replaces a cancelled run when the conversation continues", () => {
     const store = useChatRuntimeStore.getState();
     const cancelledRunId = store.enqueueConversationMessage(

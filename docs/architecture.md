@@ -408,7 +408,7 @@ LLM
 - `manager.py` 负责应用生命周期、连接配置、工具发现、allowlist、应用工具名映射和资源关闭。
 - `adapter.py` 为每个允许的 MCP 工具实现现有 `Tool`，负责参数预检、原始结果归一化和稳定错误映射。
 
-MCP Server 仍位于独立目录 `mcp_servers/travel_places/server.py`，不能移入 FastAPI 的 `app/` 包。
+A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 fixture 只保留在 `backend/tests/fixtures/`。A10.7.5 起产品内置 Server 使用本地高德 MCP（stdio），仍不能移入 FastAPI 的 `app/` 包。Node 运行依赖由 `backend/mcp-runtime/npm/package.json` 与 lockfile 锁定；本地和容器都通过 `npm ci` 安装，`builtin.yaml` 只引用相对运行时入口，不在启动时解析或下载包版本。
 
 可运行 happy path：登录用户询问地点推荐，fake Provider 提议 `mcp_travel_places_search_places`；adapter 调用本地 Server，返回结构化地点、来源和观测时间，第二次 LLM 基于 `ToolResult` 完成回答。
 
@@ -424,6 +424,29 @@ MCP Server 仍位于独立目录 `mcp_servers/travel_places/server.py`，不能�
 - A10.6 在 adapter 下增加 Streamable HTTP transport，认证信息和 Server 地址只来自后端配置。连接恢复不能自动重放结果未知的工具调用；对只读调用和对有副作用调用使用不同 retry policy。所有连接、请求和结果都有上限并在 lifespan 关闭。
 - A10.7 定义应用自己的 Agent 事件，再由 SSE route 转为 `tool.started`、`tool.completed` 等传输事件；前端不解析 MCP 或供应商原始事件。Stop 必须同时停止传输订阅、待执行工具和上游模型调用。
 - A10.8 用 fake Provider、native/MCP fake tools 和可控 clock 建立跨场景 eval，覆盖正常混合工具、并行、注入、非法批量、技术失败、取消、MCP 断连和上限。真实 MCP/Provider smoke 单独手动运行。
+
+### 8.7 A10.6—A10.13 多 MCP、凭证与授权演进
+
+多 MCP 不是一次性建设完整 OAuth 平台。先证明系统管理的静态多 Server 配置安全、可回滚和可评测，再引入用户级凭证、OAuth、Run 暂停恢复和用户自定义 Server。每一阶段都必须有独立可运行证据，不能用后一阶段的功能替代前一阶段的验收。
+
+- A10.6.2a：后端配置支持多个静态 MCP Server；每个 Server 独立拥有 URL、认证信息、allowlist、超时和并行安全白名单。`server_id` 全局唯一，工具公开名继续使用 `mcp_<server>_<tool>`。配置层增加全局 Server 数和工具总数上限，避免多个 Server 共同挤占 Agent 上下文。
+- A10.6.2b：系统级 token 只来自后端环境或密钥管理边界；为每个 Server 独立注入认证头，禁止重定向、认证头泄漏和不安全 HTTP URL。任一 Server 启动失败时关闭此前连接，不注册部分工具；启动顺序保持确定，关闭顺序保持 LIFO。
+- A10.6.3：增加内置 Server 配置加载器。YAML 只保存 Server、Transport、认证模式和环境变量名称，不保存真实 token；YAML 与未来数据库配置最终都归一化为同一个内部配置模型，Manager 不感知配置来源。第一版静态配置可先使用环境变量，YAML 不是安全认证的前置条件。
+- A10.7：工具事件 SSE 是 Consent 交互的基础。先定义应用自己的 `tool.started`、`tool.completed`、`tool.failed` 等内部事件，再由 SSE 传输层编码；前端不解析 MCP SDK 或 Provider 原始事件。
+- A10.7.5：优先接入本地高德 MCP，作为系统管理的静态 stdio Server。YAML 保存受控 runner 和工具 allowlist，`AMAP_MAPS_API_KEY` 只从后端 env 注入；stdio 子进程只能接收显式声明的 env 白名单。高德当前以 text content 返回 JSON，必须按具体 Tool 使用 `text_json_tools` 白名单做有界、仅 object 的归一化，不能按 Server 全局放宽或猜测任意文本。首批仅开放地理编码、POI/地点搜索和路线规划等只读工具，默认串行。A10.9—A10.13 暂停。
+- A10.8：先固定静态多 MCP 的 Eval 场景，包括两个 Server 正常、同名工具映射、重复 server ID、单 Server 失败回滚、认证失败、重定向、token 泄漏、工具总数上限和取消。
+- A10.9：引入 `McpCredentialProvider`，按服务端认证上下文中的 `user_id + server_id` 解析用户凭证。用户 token 不能作为工具参数，不能由模型提供，也不能在全局固定-header 连接中缓存。第一版用 fake/in-memory credential store 验证两个用户交错调用时不串用；用户隔离优先于连接池优化。
+- A10.10：接入 MCP OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换与刷新。Token 必须使用成熟加密方案存储，密钥不进入 DB；刷新需要并发保护，授权撤销和过期要有明确行为。建议先用本地 fake OAuth Server，避免第三方网络把协议和安全边界混在一起。
+- A10.11：实现 `WAITING_FOR_AUTHORIZATION`、可恢复 checkpoint、授权事件、`POST /api/runs/{runId}/resume` 和 owner/state 校验。暂停时必须释放 Conversation lease；恢复时重新获取 lease 与 fencing token。checkpoint 只保存恢复所需的最小 pending ToolCall 和上下文，不能保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
+- A10.12：用户自定义 MCP 必须限制为远程 Streamable HTTP，禁止任意 stdio command、loopback/私网/云元数据地址、DNS rebinding 和跨安全边界重定向，并施加请求大小、超时、工具数量与每用户配额。删除 Server 时同步撤销凭证。
+- A10.13：LangGraph 对照实验后置。先用手写 Runtime 理解状态机、checkpoint、中断、恢复、幂等和并发；不要为了使用框架重写已经稳定的 MCP 通信、工具适配和 SSE 基础设施。
+
+跨阶段不变量：
+
+- 模型只产生应用 `ToolCall`，不选择 MCP URL、认证头或 Server；Registry、Adapter 和 Host 策略负责路由与授权。
+- MCP Access Token 是 Travel 后端到远程 MCP 服务的凭证，不是最终用户资源权限，也不是下游第三方 API token。用户资源授权仍由后端 owner/member 条件执行。
+- 系统级静态 Server 可以使用应用级连接；用户专属 Server 必须使用按 `user_id + server_id` 隔离的连接作用域或短生命周期连接，不能共享固定认证头。
+- OAuth Consent Event、工具审批和 MCP 令牌失效是不同状态；它们不得共用同一个含糊的“需要确认”响应。
 
 ## 9. 核心数据模型
 
@@ -696,6 +719,12 @@ outputTokens
 - 先接入本地 MCP Server 与应用 Tool Adapter，证明工具发现、调用、超时、断连和生命周期边界。
 - 再扩展多工具路由与并行 ToolCall，随后接入远程 Streamable HTTP MCP 和工具事件 SSE。
 - 在工具来源与协议稳定后补齐固定 eval 场景：正常、混合工具、失败、非法参数、达到上限、Provider 失败和取消。
+- A10.6.2 拆成静态多 MCP 配置与认证两个小步：先建立多 Server 配置、独立 credential、总数上限和回滚，再补认证失败、重定向拒绝、异常脱敏与关闭清理。
+- A10.6.3 再引入内置 YAML Loader；YAML 只写 Server、Transport、allowlist 和 `token_env`，真实密钥留在环境变量或 Secret Manager。
+- A10.7 完成后优先做 A10.7.5 本地高德 MCP；补受控 stdio env 注入、只读工具 allowlist、真实本地 smoke 和失败路径，再进入 A10.8 Eval。
+- A10.9—A10.13 暂时暂停：用户级 `McpCredentialProvider`、MCP OAuth、Run 暂停恢复、用户自定义 Server 和 LangGraph 对照实验不阻塞本轮真实地图工具闭环。
+- 恢复这些阶段时必须保持原安全边界：用户专属连接不能共享固定认证头；用户自定义 MCP 先补 SSRF/DNS rebinding/私网地址/配额防护；OAuth 与 Run Resume 分开设计。
+- LangGraph 只在暂停阶段恢复后作为可选对照实验，不替换当前 Provider、MCP Client、Registry 和 Runtime 基础设施。
 
 完成标准：Agent 能完成受控工具调用，失败和超限不会永久挂起，回归场景可重复运行。
 

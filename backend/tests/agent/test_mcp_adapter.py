@@ -1,6 +1,6 @@
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -53,7 +53,11 @@ class FakeMcpClient:
         return self.result
 
 
-def make_adapter(result: McpCallResult) -> tuple[McpToolAdapter, FakeMcpClient]:
+def make_adapter(
+    result: McpCallResult,
+    *,
+    result_mode: Literal["structured", "text_json"] = "structured",
+) -> tuple[McpToolAdapter, FakeMcpClient]:
     client = FakeMcpClient(result)
     adapter = McpToolAdapter(
         server_id="travel_places",
@@ -65,6 +69,7 @@ def make_adapter(result: McpCallResult) -> tuple[McpToolAdapter, FakeMcpClient]:
         ),
         client=client,
         parallel_safe=True,
+        result_mode=result_mode,
     )
     return adapter, client
 
@@ -138,6 +143,48 @@ async def test_adapter_rejects_missing_structured_content() -> None:
     adapter, _ = make_adapter(McpCallResult(content=[], structured_content=None, is_error=False))
 
     with pytest.raises(McpInvalidResultError):
+        await adapter.execute(
+            make_call({"destination": "杭州"}),
+            TEST_CONTEXT,
+        )
+
+
+@pytest.mark.anyio
+async def test_adapter_parses_configured_text_json_result() -> None:
+    adapter, _ = make_adapter(
+        McpCallResult(
+            content=[],
+            structured_content=None,
+            is_error=False,
+            text_content=('{"return": [{"location": "116.411220,39.915458"}]}',),
+        ),
+        result_mode="text_json",
+    )
+
+    result = await adapter.execute(
+        make_call({"destination": "杭州"}),
+        TEST_CONTEXT,
+    )
+
+    assert result.status == "success"
+    assert result.data == {
+        "return": [{"location": "116.411220,39.915458"}],
+    }
+
+
+@pytest.mark.anyio
+async def test_adapter_rejects_invalid_json_text_result() -> None:
+    adapter, _ = make_adapter(
+        McpCallResult(
+            content=[],
+            structured_content=None,
+            is_error=False,
+            text_content=("{not-json",),
+        ),
+        result_mode="text_json",
+    )
+
+    with pytest.raises(McpInvalidResultError, match="invalid JSON text"):
         await adapter.execute(
             make_call({"destination": "杭州"}),
             TEST_CONTEXT,

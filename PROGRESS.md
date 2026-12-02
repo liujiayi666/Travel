@@ -61,6 +61,13 @@
 | 33 | 2026-11-30 | 完成 A10.5.3 验收：显式并行安全策略、MCP 默认串行安全白名单、只读批次并行、兄弟任务取消、deadline 清理和稳定结果顺序；commit `be0a02a` |
 | 34 | 2026-11-30 | 完成 A10.6.1 验收：Streamable HTTP MCP transport、本地 HTTP Server、URL 安全校验、连接错误映射和真实 HTTP 发现/调用契约测试；commit `2745615` |
 | 35 | 2026-11-30 | PR #38 后续加固：并行 caller cancellation 优先级、地点推荐 grounded 约束和 Compose 可选本地 env；commits `11c88e7`、`708ad82`、`cdfe44e` |
+| 36 | 2026-12-01 | 路线细化：把外部多 MCP 架构草案收敛到 `docs/architecture.md`；拆分静态多 Server 配置、认证、内置 YAML、用户凭证、OAuth、Run 暂停恢复和用户自定义 Server |
+| 37 | 2026-12-01 | 完成 A10.6.2a 验收：多个静态远程 MCP、每 Server 独立 token、全局工具上限、双 HTTP Server 真实调用与启动失败回滚；commit `08a221f` |
+| 38 | 2026-12-01 | 完成 A10.6.2b 验收：禁止重定向、认证失败与超时分类、异常脱敏、header 注入校验和 token 不泄漏测试；commit `f8a9aad` |
+| 39 | 2026-12-01 | 完成 A10.6.3 验收：YAML 成为唯一内置 MCP 配置源，env 只解析独立密钥，删除 env JSON 双配置路径；commit `d3a4786` |
+| 40 | 2026-12-01 | 路线调整：A10.9—A10.13 暂停；A10.7 验收后优先接入本地高德 MCP（A10.7.5），再完成 A10.8 Eval |
+| 41 | 2026-12-02 | 完成 A10.7 验收：Provider 流式 ToolCall/usage、单一 Agent Loop、Tool 生命周期 SSE、前端进度、真实 AgentRun ID；commits `ccf91be`—`84bee3f` |
+| 42 | 2026-12-02 | 完成 A10.7.5 验收：本地高德 MCP、受控 env、按 Tool 文本 JSON 归一化、Gemini 无 index ToolCall 兼容和真实地图问答；commits `77ec4a9`—`f920c94` |
 
 ## 易错本
 
@@ -173,6 +180,17 @@
 - 远程 MCP URL 不得内嵌账号密码，非 loopback 的 HTTP 必须拒绝；认证头使用 `SecretStr`，不能进入模型、响应或日志
 - Host JSON Schema 能确认的参数错误必须在调用 MCP 前终止；远程 MCP Server 对合法结构参数的领域拒绝应以 `ToolResult(status="error", error_code="mcp_tool_error")` 回填模型
 - MCP 运行期断连、超时和未知调用失败不是 Manager 启动错误；它们沿 Adapter → Orchestrator → send_message 冒泡，先持久化 failed AgentRun，再由 finally 释放 Conversation lease
+- 每个 Server 的 `max_tools` 上限乘以 Server 数仍可能超过全局上下文预算；多 MCP 必须有跨 Server 的 `mcp_max_total_tools`，达到上限后不再连接后续 Server
+- MCP 在 FastAPI lifespan 启动期失败时还没有 AgentRun/runId；应查配置校验、Manager 启动异常和资源关闭顺序，不能用 `/api/runs/{runId}` 定位启动失败
+- 配置生成测试和真实 transport 测试是两份证据：只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环
+- `httpx2.ReadTimeout` 是 `TimeoutException` 的子类，也是 `HTTPError` 的子类；异常分支必须让更具体的 timeout 先匹配，否则会误映射为普通连接失败
+- 不要把 `HTTPError` 当作所有 HTTP 故障的精确边界；认证失败、协议错误和 SDK 未知异常都可能落在其他类型，transport 边界需要明确分类后对未知异常 fail closed
+- `raise ... from None` 只抑制 traceback 展示，仍可能保留 suppressed `__context__`；要彻底不持有原始 HTTP 异常，应保存安全的领域异常到变量，离开 `except` 块后再抛出
+- 远程 MCP 必须拒绝所有重定向：重定向会改变 Host 已验证的请求目标和信任边界，并可能把认证请求引向未配置目标；这不仅是一类 SSRF，也是一类凭据边界问题
+- 不要为配置格式保留双轨兼容：YAML 与 env JSON 同时定义 Server 会产生漂移和优先级歧义；内置配置只认 YAML，env 只解析 YAML 的 `token_env` 引用
+- YAML 的 `servers` 是 map，天然应有唯一 server_id；但 PyYAML 默认会静默覆盖重复 key，必须使用拒绝重复 key 的 SafeLoader
+- 内置 stdio 配置不能暴露任意 executable/args；只允许 backend root 内受控的 Python `entrypoint`，并在 resolve 后同时检查目录边界和文件存在性
+- 多个远程 Server 复用同一个 `token_env` 会放大凭据泄露半径并破坏独立轮换；配置期必须拒绝共享 credential reference
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -673,26 +691,118 @@
 - 当前验证：HTTP 专项 7 passed；完整 backend 263 passed；Ruff check/format 与提交钩子全部通过。
 - 学到：远程 transport 只改变 Client 内部连接方式，Adapter、Registry、Orchestrator、ToolResult 和 Trace 契约保持不变。
 
-#### A10.6.2 远程 MCP 应用配置与认证 — 下一步
+#### A10.6.2a 静态多 MCP 配置 — ✓ 2026-12-01（commit `08a221f`）
 
-- 从后端配置构造远程 MCP Server，不把 URL 或认证头交给用户/模型。
-- 验证认证头不进入日志、异常、ToolResult 或前端。
-- 增加远程 Server 的不可用、认证失败、重定向拒绝和关闭清理测试。
-- 在配置层继续强制远程工具默认串行，只有显式只读白名单可并行。
+- 训练能力：把多个系统管理的 MCP Server 归一化为同一套内部配置、目录和 Registry。
+- 配置契约：`RemoteMcpServerSettings` 包含规范 `server_id`、URL、`SecretStr` token、allowlist、显式并行安全白名单和 SSE event 上限；`extra="forbid"` 阻止配置拼写错误被静默忽略。
+- 归一化：`create_mcp_server_configs()` 先构造本地 stdio Server，再为 `Settings.mcp_remote_servers` 中每个远程 Server 构造独立 HTTP config 和 `Authorization: Bearer` header。
+- 资源上限：`mcp_max_remote_servers` 限制配置规模；`mcp_max_total_tools` 在 Manager 跨 Server 累计，达到上限后不再连接后续 Server。
+- Happy path：两个真实本地 Streamable HTTP Server 分别使用 `places-token` 和 `weather-token`，发现为 `mcp_places_remote_search_places` 与 `mcp_weather_remote_search_places`；两次真实调用来源分别为 `mcp:places_remote` 和 `mcp:weather_remote`。
+- Failure path：重复 `server_id`、缺少 URL/token、空 allowlist、并行工具超出 allowlist、Server 数或工具总数超限均失败；单 Server 目录超限或后续连接失败时关闭已进入连接，不提交部分 Registry。
+- 可观察证据：`test_create_mcp_server_configs_builds_multiple_remote_servers`、`test_settings_load_multiple_remote_servers_from_json_env`、`test_manager_merges_tools_from_multiple_servers_in_config_order`、`test_manager_rejects_total_catalog_before_connecting_later_server`、`test_manager_calls_two_http_servers_with_independent_tokens`。
+- 当前验证：Streamable HTTP 专项 9 passed；完整 backend 278 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：多 Server 的工具预算是全局资源，不是每 Server 独立预算；否则每个 Server 都“合规”，合起来仍可能让模型上下文和工具选择空间失控。
+- 学到：启动期 MCP 失败没有 AgentRun/runId；应从 Settings 校验、`McpToolManager.start()` 异常、ExitStack 回滚及 `create_tool_runtime` 的 client 关闭顺序定位。
+- 学到：配置生成正确和真实 transport 成功是两份证据；只有两个 HTTP Server 各自验证 token 并完成调用，才能证明多 Server 与 credential 隔离真正闭环。
 
-#### A10.7 工具事件 SSE — 后续
+#### A10.6.2b 静态 MCP 认证与安全收口 — ✓ 2026-12-01（commit `f8a9aad`）
 
-- 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
-- 前端只消费应用事件，不解析 MCP 或供应商原始事件。
+- Header 契约：每个 transport header 名称必须非空、ASCII、合法且大小写不敏感唯一；值不能为空、带首尾空白或包含 CRLF/NUL。配置错误不输出 header 值。
+- Transport 契约：`httpx2.AsyncClient` 显式 `follow_redirects=False`；非 loopback HTTP 与 URL 内嵌 credentials 继续拒绝。
+- 错误分类：`ReadTimeout` 等 timeout 必须先于 `HTTPError` 匹配；直接或 ExceptionGroup 中的取消、timeout、connection 分别稳定映射。
+- 脱敏边界：业务异常在离开 `except` 后抛出，不保留底层 HTTP `__cause__` 或 suppressed `__context__`；未知 SDK 异常通过有注释的 fallback fail closed。
+- Happy path：两个受保护 HTTP Server 使用各自 token 完成发现与调用，`ToolResult` JSON 不包含 credential。
+- Failure path：真实 401 统一返回 `mcp_connection_failed`，异常与 DEBUG 日志不含正确/错误 token；307 不跟随；重复、非法和 CRLF header 在网络前拒绝。
+- 可复查测试：`test_http_authentication_failure_is_sanitized`、`test_http_redirect_is_not_followed`、`test_http_start_maps_transport_failure_to_stable_tool_error`、`test_streamable_http_config_rejects_unsafe_headers`。
+- 当前验证：Streamable HTTP 专项 16 passed；完整 backend 285 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：认证失败与网络失败对前端使用通用稳定错误，不为排障暴露远端状态、URL 或凭据；内部定位依赖 error code、错误类型和已有 runId/启动日志边界。
+- 学到：拒绝重定向是固定信任边界策略，不是只在疑似 SSRF 时才启用；任何目标变化都必须重新经过配置与授权。
 
-#### A10.8 固定 Agent Eval 回归集 — 延后
+#### A10.6.3 内置 MCP 配置加载器 — ✓ 2026-12-01（commit `d3a4786`）
+
+- 单一配置源：`backend/config/mcp/builtin.yaml` 是唯一内置 Server 定义；env 只保存 `token_env` 指向的真实密钥和全局运行参数，不再保留 `MCP_REMOTE_SERVERS` 或 `RemoteMcpServerSettings`。
+- Schema：Pydantic discriminated union 按 `transport` 区分 stdio 与 Streamable HTTP，`extra="forbid"` 拒绝未知字段；allowlist 非空，并行白名单必须是 allowlist 子集。
+- Credential：每个远程 Server 必须有独立 `token_env`；缺失变量启动失败，复用同一 token_env 直接拒绝，多个 Server 在配置期受 `mcp_max_remote_servers` 限制。
+- stdio 边界：YAML 只能填写受控 `entrypoint`，不能指定任意 command；Loader resolve 路径后检查必须位于 backend root 内且目标文件存在，实际命令固定为 `sys.executable`。
+- YAML 安全：使用 SafeLoader 并额外拒绝 duplicate key；文件缺失、非法 YAML、未知 transport/schema 都 fail closed。
+- Happy path：YAML 本地 stdio Server 生成 `McpServerConfig`；两个远程 Server 分别从两个 env 变量生成独立 `StreamableHttpMcpServerConfig`，repr 不含 secret。
+- Failure path：缺 token、共享 token_env、重复 YAML key、未知 transport、未知字段、非法 parallel allowlist、路径穿越和远程 Server 超限均有测试。
+- 可观察证据：`test_load_builtin_config_builds_stdio_server`、`test_load_builtin_config_builds_remote_servers_with_own_tokens`、`test_load_builtin_config_rejects_shared_token_env`、`test_load_builtin_config_rejects_duplicate_yaml_key`、`test_load_builtin_config_rejects_stdio_path_outside_root`。
+- 当前验证：配置加载/依赖专项 16 passed；完整 backend 288 passed；Ruff 与提交钩子前端测试/build 通过。
+- 学到：配置格式不能为了“兼容”长期保留两套；迁移期双轨会把确定的架构问题拖成永久分支。学习项目应在边界稳定后直接删除旧路径。
+- 学到：YAML 只描述 non-secret intent，env 只提供引用目标和 secret value；Manager 最终只接收统一内部 dataclass，不感知配置格式。
+- 学到：配置边界也应 fail closed，尤其 duplicate key、路径穿越和共享凭据，不能依赖人工 code review。
+
+#### A10.7 工具事件 SSE — ✓ 2026-12-02（commits `ccf91be`、`ac7887d`、`9be0452`、`97c4bcb`、`bd2e07c`、`84bee3f`）
+
+- Provider 流：`OpenAICompatibleProvider.stream()` 统一输出 text delta、完整 ToolCalls 和 usage；Gemini 缺失 ToolCall index 时按唯一 call ID 聚合，有 index 时按 index 稳定排序。
+- Agent 事件：`ToolStartedEvent`、`ToolCompletedEvent`、`ToolFailedEvent` 和 `AgentRunStartedEvent` 形成应用内部事件；领域 ToolResult error 使用 completed，技术故障使用 failed，校验失败标记 validation phase。
+- SSE 映射：`run.started → tool.started → tool.completed/failed → text.delta* → run.completed`；直接回答则 `run.started → text.delta* → run.completed`，中途失败使用 `run.failed`。
+- 单一执行路径：非流式与 SSE 共用 `send_message()` / `run_agent()`；前端只解析应用 SSE，不认识 Gemini chunk、MCP JSON-RPC 或 Adapter。
+- Run ID：SSE 使用已持久化的真实 `AgentRun.id`，不再生成 transport UUID；`/api/runs/{runId}` 可查询同一次 Run。
+- 前端：Zod 校验 `tool.*`，按 call ID 合并工具进度并展示 Using/Used/fallback 状态；最终文本仍逐 delta 展示。
+- 可复查测试：`test_agent_loop_emits_started_and_completed_for_successful_tool`、`test_agent_loop_emits_validation_failure_without_started_event`、`test_provider_streams_tool_calls_without_index_using_call_ids`、`test_stream_message_emits_tool_lifecycle_events`、`test_stream_message_emits_deltas_and_completed_with_persisted_messages`。
+- 当前验证：完整 backend 304 passed；frontend 85 passed；PR #39 Backend/Frontend CI SUCCESS。
+- 学到：Tool 事件由 Agent 层产生，Provider 只产出完整模型响应；前端不需要知道工具或模型供应商，Agent 也不依赖供应商 chunk 结构。
+- 学到：SSE 的 `runId` 必须是审计资源 ID，不是传输关联随机值；字段形状相同不代表语义相同。
+
+#### A10.7.5 本地高德 MCP 接入 — ✓ 2026-12-02（commits `77ec4a9`、`20437dc`、`f920c94`、`1387fb9`）
+
+- 训练能力：把真实第三方业务能力接入统一 MCP Host，同时保持 allowlist、Schema、超时、安全结果和 Trace 边界。
+- 配置：本地 `@amap/amap-maps-mcp-server@0.0.8` 作为 stdio Server；YAML 固定 runner、工具 allowlist 和 `text_json_tools`，只向子进程注入 `AMAP_MAPS_API_KEY`。
+- 首批能力：开放 geo/regeocode、地点搜索、周边搜索、步行/驾车/公交/骑行路线、距离和天气共 11 个只读工具；默认串行。
+- 结果边界：高德真实返回 `structuredContent=None`、JSON 位于 text content，因此仅对具体 Tool 的 `text_json_tools` 白名单解析有界 JSON object，不做 Server 级文本猜测。
+- 真实链路：Gemini 实际提议两个 geocoding、一个 distance、一个 walking、一个 driving ToolCall；五条 Amap 工具调用全部成功，最终生成王府井到天安门 2.1km、步行约 28 分钟的 grounded 回答。
+- 可复查测试：`test_load_builtin_config_builds_npx_server_with_env_allowlist`、`test_load_builtin_config_resolves_stdio_env_from_dotenv`、`test_adapter_parses_configured_text_json_result`、`test_build_server_tools_rejects_text_json_tool_outside_allowlist`。
+- 文档：`docs/local-amap-mcp.md` 记录应用配置、Inspector 本地安装和工具调试；真实 Key 只存在 gitignored `.env`。
+- 学到：本地 MCP 只代表 Host→MCP 是 stdio；该 Server 内部仍用 HTTPS 访问高德 API，不等同于远程 Streamable HTTP MCP。
+- 学到：结果格式按具体 Tool 声明，不能假设同一 Server 的所有工具统一返回 structuredContent。
+- 明确不做：高德 OAuth、用户自带高德 Key、任意命令/Server、地图 UI 大改或把高德 API Key 发给浏览器/模型。
+
+#### A10.8 固定 Agent Eval 回归集 — 下一步
 
 - 训练能力：用可重复场景证明可靠性和安全边界，不以一次真实模型演示或整段措辞相同作为通过标准。
-- 场景：直接回答、正常单/多工具、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连和“无数据不得伪造事实”。
+- 场景：直接回答、正常单/多工具、多 MCP 正常与回滚、同名工具映射、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连、认证失败、重定向和“无数据不得伪造事实”。
 - 数据契约：每个场景包含输入、预算、预期终态、预期工具轨迹、禁止出现的越权/无依据事实和必要的人工标注；断言结构化行为，不比较完整自然语言回答。
 - 可运行命令：`cd backend && uv run pytest tests/evals` 使用 fake Provider、fake tool 和可控 clock，不访问网络、不需要 API Key；少量真实 Provider smoke 单独手动运行。
 - 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps`、目录完整性或 groundedness 行为时至少一个 eval 能稳定失败。
 - 明确不做：模型裁判替代确定性断言、通用安全 benchmark 和需要付费网络的 CI 必跑用例。
+
+### A10.9 用户级 MCP 凭证抽象 — 暂停
+
+- 训练能力：把 MCP Server 配置与当前用户凭证分开，保证不同用户不会串用 token。
+- 定义 `McpCredentialProvider`，按服务端可信 `user_id + server_id` 解析凭证；用户身份不能来自模型参数或请求 body。
+- 第一版使用 fake/in-memory credential store，覆盖用户 A/B 交错调用、无凭证、过期和隔离失败。
+- 用户专属连接必须按 `user_id + server_id` 隔离，不能复用应用级固定-header Session；先保证正确性，再考虑连接池。
+- 可观察证据：用户 A 的 token 不出现在用户 B 的请求、日志、Trace 或响应中。
+
+### A10.10 MCP OAuth 接入与 Token 存储 — 暂停
+
+- 实现 OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换和刷新。
+- Token 使用成熟加密方案落库，密钥来自环境变量或 Secret Manager；密钥不可写入数据库。
+- 刷新使用数据库锁或单飞机制，避免并发刷新覆盖；支持过期、撤销和断开连接。
+- 先用本地 fake OAuth Server 验证协议与用户隔离，第三方 Provider 只做单独 smoke。
+- 明确不做：把 MCP Access Token 直接转发给下游第三方 API，或把 token 返回前端。
+
+### A10.11 MCP Consent、Run 暂停与恢复 — 暂停
+
+- 训练能力：把缺少用户授权建模为可暂停、可恢复的 Agent Run，而不是普通工具失败。
+- 增加持久化 `WAITING_FOR_AUTHORIZATION` 状态、checkpoint、SSE `mcp.authorization_required` 和 `POST /api/runs/{runId}/resume`。
+- 暂停时释放 Conversation lease；恢复时重新获取 lease 与 fencing token，并校验 Run owner、状态、授权结果和 pending ToolCall。
+- Checkpoint 只保存恢复所需的最小字段，不保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
+- 明确不做：OAuth Callback 直接恢复 Run、用前端授权弹框替代服务端权限校验，或把工具审批与 OAuth 授权共用同一状态。
+
+### A10.12 用户自定义 MCP 与 SSRF 防护 — 暂停
+
+- 用户自定义 Server 只允许远程 Streamable HTTP，禁止任意 stdio command、loopback、私网、云元数据地址和危险端口。
+- 对 DNS 解析后的实际连接地址再次校验，禁止 DNS rebinding 和跨安全边界重定向。
+- 增加请求体、SSE event、工具数量、超时和每用户 Server 配额；删除 Server 时同步撤销凭证。
+- 明确不做：用户提交任意命令、将用户配置直接注入全局连接，或信任 MCP Server 自报的工具权限。
+
+### A10.13 LangGraph 对照实验 — 暂停，可选
+
+- 在 A10.11 完成后，用同一 OAuth 暂停恢复场景对照 LangGraph 的 StateGraph、Checkpointer、interrupt 和 resume。
+- 先手写 Runtime 理解状态机、checkpoint、幂等和并发；不能用框架替代 MCP Client、Tool Adapter、Registry 和 SSE 的边界。
 
 ### A11 RAG 知识检索工具 — 后续
 
@@ -728,7 +838,7 @@
 
 ## 下一步
 
-下一步进入 A10.6.2：把 Streamable HTTP Remote MCP 接入后端配置与认证边界，验证密钥不泄漏、远程工具默认串行和连接失败收敛。
+下一步进入 A10.8：把直接回答、工具成功/失败、多 ToolCall、Gemini/MCP 兼容、真实 runId 和高德边界固化为无网络 Eval。A10.9—A10.13 继续暂停。
 
 后续顺序：
 
@@ -744,13 +854,17 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 进行中）
-14. A7.4.1：Runtime 一致性收尾 — 暂缓
-15. A11：RAG 知识检索工具
-16. A12：Conversation 历史治理与高级压缩
-17. A13：长期记忆工具
-18. A14：Trip 权限、私有知识与写入工具
-19. A15：文件、协作与工程化
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.7.5 ✓；A10.8 下一步）
+14. A10.8：固定 Agent Eval 回归集
+17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+19. A10.13：LangGraph 对照实验 — 暂停，可选
+19. A7.4.1：Runtime 一致性收尾 — 暂缓
+20. A11：RAG 知识检索工具
+21. A12：Conversation 历史治理与高级压缩
+22. A13：长期记忆工具
+23. A14：Trip 权限、私有知识与写入工具
+24. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 A6–A15 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 

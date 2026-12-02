@@ -1,0 +1,33 @@
+servers:
+  amap:
+    enabled: true
+    transport: stdio
+    command: node
+    entrypoint: mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
+    env_from:
+      - AMAP_MAPS_API_KEY
+    allowed_tools:
+      - maps_geo
+      - maps_regeocode
+      - maps_text_search
+      - maps_search_detail
+      - maps_around_search
+      - maps_direction_driving
+      - maps_direction_walking
+      - maps_direction_transit_integrated
+      - maps_bicycling
+      - maps_distance
+      - maps_weather
+    text_json_tools:
+      - maps_geo
+      - maps_regeocode
+      - maps_text_search
+      - maps_search_detail
+      - maps_around_search
+      - maps_direction_driving
+      - maps_direction_walking
+      - maps_direction_transit_integrated
+      - maps_bicycling
+      - maps_distance
+      - maps_weather
+    parallel_safe_tools: []

@@ -75,6 +75,72 @@ describe("parseMessagesStreamEvent", () => {
 
     expect(
       parseMessagesStreamEvent({
+        event: "tool.started",
+        data: JSON.stringify({
+          runId,
+          step: 1,
+          callId: "call-weather",
+          toolName: "get_weather",
+        }),
+      }),
+    ).toEqual({
+      type: "tool.started",
+      runId,
+      step: 1,
+      callId: "call-weather",
+      toolName: "get_weather",
+    });
+
+    expect(
+      parseMessagesStreamEvent({
+        event: "tool.completed",
+        data: JSON.stringify({
+          runId,
+          step: 1,
+          callId: "call-weather",
+          toolName: "get_weather",
+          status: "success",
+          errorCode: null,
+          durationMs: 42,
+        }),
+      }),
+    ).toEqual({
+      type: "tool.completed",
+      runId,
+      step: 1,
+      callId: "call-weather",
+      toolName: "get_weather",
+      status: "success",
+      errorCode: null,
+      durationMs: 42,
+    });
+
+    expect(
+      parseMessagesStreamEvent({
+        event: "tool.failed",
+        data: JSON.stringify({
+          runId,
+          step: 1,
+          callId: "call-weather",
+          toolName: "get_weather",
+          phase: "execution",
+          errorCode: "tool_timeout",
+          durationMs: 30000,
+        }),
+      }),
+    ).toEqual({
+      type: "tool.failed",
+      runId,
+      step: 1,
+      callId: "call-weather",
+      toolName: "get_weather",
+      phase: "execution",
+      errorCode: "tool_timeout",
+      durationMs: 30000,
+    });
+
+    expect(
+      parseMessagesStreamEvent({
         event: "run.failed",
         data: JSON.stringify({
           runId,
@@ -103,6 +169,22 @@ describe("parseMessagesStreamEvent", () => {
       runId,
       code: "conversation_busy",
       message: "The conversation changed while generating.",
+    });
+
+    expect(
+      parseMessagesStreamEvent({
+        event: "run.failed",
+        data: JSON.stringify({
+          runId: null,
+          code: "internal_error",
+          message: "The response could not be completed.",
+        }),
+      }),
+    ).toEqual({
+      type: "run.failed",
+      runId: null,
+      code: "internal_error",
+      message: "The response could not be completed.",
     });
   });
 
@@ -171,6 +253,25 @@ describe("streamMessage", () => {
       "event: text.delta",
       `data: ${JSON.stringify({ runId, delta: "先去西湖。" })}`,
       "",
+      "event: tool.started",
+      `data: ${JSON.stringify({
+        runId,
+        step: 1,
+        callId: "call-weather",
+        toolName: "get_weather",
+      })}`,
+      "",
+      "event: tool.completed",
+      `data: ${JSON.stringify({
+        runId,
+        step: 1,
+        callId: "call-weather",
+        toolName: "get_weather",
+        status: "success",
+        errorCode: null,
+        durationMs: 42,
+      })}`,
+      "",
       "event: run.completed",
       `data: ${JSON.stringify({
         runId,
@@ -196,6 +297,8 @@ describe("streamMessage", () => {
     expect(events.map((event) => event.type)).toEqual([
       "run.started",
       "text.delta",
+      "tool.started",
+      "tool.completed",
       "run.completed",
     ]);
     expect(

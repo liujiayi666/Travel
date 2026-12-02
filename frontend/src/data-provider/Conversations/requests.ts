@@ -8,6 +8,9 @@ import {
   streamRunFailedSchema,
   streamRunStartedSchema,
   streamTextDeltaSchema,
+  streamToolCompletedSchema,
+  streamToolFailedSchema,
+  streamToolStartedSchema,
 } from "./schemas";
 import {
   MessageStreamEventType,
@@ -75,6 +78,24 @@ export const parseMessagesStreamEvent = (sseEvent: SseEvent): MessageStreamEvent
       return {
         type: "text.delta",
         ...streamTextDeltaSchema.parse(payload),
+      };
+
+    case "tool.started":
+      return {
+        type: "tool.started",
+        ...streamToolStartedSchema.parse(payload),
+      };
+
+    case "tool.completed":
+      return {
+        type: "tool.completed",
+        ...streamToolCompletedSchema.parse(payload),
+      };
+
+    case "tool.failed":
+      return {
+        type: "tool.failed",
+        ...streamToolFailedSchema.parse(payload),
       };
 
     case "run.completed":

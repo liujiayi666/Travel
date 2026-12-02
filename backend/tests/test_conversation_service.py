@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.agent.context import AgentRuntimeContext
+from app.agent.events import AgentRunStartedEvent
+from app.agent.tools.registry import ToolRegistry
 from app.auth.models import User
 from app.conversations.errors import ConversationBusyError, ConversationNotFoundError
 from app.conversations.models import Conversation, Message
@@ -30,12 +32,13 @@ from app.conversations.service import (
     list_messages,
     prepare_message_stream,
     send_message,
-    stream_message,
+    stream_agent_message,
 )
 from app.core.config import Settings, settings
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmRequest,
     LlmResponse,
     LlmTextDelta,
@@ -44,6 +47,17 @@ from app.llm.contracts import (
 from app.llm.errors import LlmProviderError, LlmTimeoutError
 
 TEST_SERVICE_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
+
+
+def response_completed(
+    content: str,
+) -> LlmModelResponseCompleted:
+    return LlmModelResponseCompleted(
+        response=LlmResponse(
+            message=LlmAssistantMessage(content=content),
+            usage=TEST_SERVICE_USAGE,
+        )
+    )
 
 
 @pytest.fixture
@@ -185,9 +199,12 @@ async def test_send_message_releases_read_transaction_before_provider_call(
                     usage=TEST_SERVICE_USAGE,
                 )
 
-            async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+            async def stream(
+                self,
+                request: LlmRequest,
+            ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
                 transaction_states.append(session.in_transaction())
-                yield LlmTextDelta(text="reply")
+                yield response_completed("reply")
 
         await send_message(
             session,
@@ -239,9 +256,12 @@ async def test_provider_failure_releases_conversation_lease(
         async def complete(self, request: LlmRequest) -> LlmResponse:
             raise LlmProviderError("provider failed")
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
             raise LlmProviderError("provider failed")
-            yield LlmTextDelta(text="unreachable")
+            yield response_completed("unreachable")
 
     async with session_factory() as session:
         user = make_user("Lease release")
@@ -280,8 +300,11 @@ async def test_persistence_failure_releases_conversation_lease(
                 usage=TEST_SERVICE_USAGE,
             )
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
-            yield LlmTextDelta(text="reply")
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+            yield response_completed("reply")
 
     async with session_factory() as session:
         user = make_user("Persistence failure")
@@ -322,9 +345,16 @@ async def test_consumer_stop_releases_conversation_lease(
         async def complete(self, request: LlmRequest) -> LlmResponse:
             raise AssertionError("Streaming test must not call complete()")
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[
+            LlmTextDelta | LlmModelResponseCompleted,
+            None,
+        ]:
             yield LlmTextDelta(text="先去")
             yield LlmTextDelta(text="西湖")
+            yield response_completed("先去西湖")
 
     async with session_factory() as session:
         user = make_user("Stopped lease")
@@ -341,18 +371,21 @@ async def test_consumer_stop_releases_conversation_lease(
             conversation_id=conversation_id,
             content="question",
         )
-        stream = stream_message(
+        stream = stream_agent_message(
             session,
             SlowStreamingProvider(),
             prepared_message_stream=prepared,
+            tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
         first_delta = await anext(stream)
         await stream.aclose()
 
         lease_token = await session.scalar(
             select(Conversation.processing_token).where(Conversation.id == conversation_id)
         )
+        assert isinstance(started, AgentRunStartedEvent)
         assert first_delta == LlmTextDelta(text="先去")
         assert lease_token is None
 
@@ -368,12 +401,19 @@ async def test_stream_timeout_releases_conversation_lease(
         async def complete(self, request: LlmRequest) -> LlmResponse:
             raise AssertionError("Streaming test must not call complete()")
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[
+            LlmTextDelta | LlmModelResponseCompleted,
+            None,
+        ]:
             yield LlmTextDelta(text="先去")
             await asyncio.sleep(0.05)
             yield LlmTextDelta(text="西湖")
+            yield response_completed("先去西湖")
 
-    monkeypatch.setattr(settings, "llm_timeout", 0.01)
+    monkeypatch.setattr(settings, "agent_run_timeout", 0.01)
 
     async with session_factory() as session:
         user = make_user("Timed out lease")
@@ -390,12 +430,15 @@ async def test_stream_timeout_releases_conversation_lease(
             conversation_id=conversation_id,
             content="question",
         )
-        stream = stream_message(
+        stream = stream_agent_message(
             session,
             SlowStreamingProvider(),
             prepared_message_stream=prepared,
+            tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
+        assert isinstance(started, AgentRunStartedEvent)
         assert await anext(stream) == LlmTextDelta(text="先去")
         with pytest.raises(LlmTimeoutError):
             await anext(stream)
@@ -419,11 +462,17 @@ async def test_cancelled_stream_releases_conversation_lease(
         async def complete(self, request: LlmRequest) -> LlmResponse:
             raise AssertionError("Streaming test must not call complete()")
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[
+            LlmTextDelta | LlmModelResponseCompleted,
+            None,
+        ]:
             yield LlmTextDelta(text="先去")
             self.waiting.set()
             await asyncio.Event().wait()
-            yield LlmTextDelta(text="unreachable")
+            yield response_completed("unreachable")
 
     async with session_factory() as session:
         user = make_user("Cancelled lease")
@@ -441,12 +490,15 @@ async def test_cancelled_stream_releases_conversation_lease(
             conversation_id=conversation_id,
             content="question",
         )
-        stream = stream_message(
+        stream = stream_agent_message(
             session,
             provider,
             prepared_message_stream=prepared,
+            tool_registry=ToolRegistry([]),
         )
 
+        started = await anext(stream)
+        assert isinstance(started, AgentRunStartedEvent)
         assert await anext(stream) == LlmTextDelta(text="先去")
         pending_delta = asyncio.create_task(anext(stream))
         await provider.waiting.wait()
@@ -550,10 +602,17 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
         async def complete(self, request: LlmRequest) -> LlmResponse:
             raise AssertionError("Streaming test must not call complete()")
 
-        async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmTextDelta, None]:
+        async def stream(
+            self,
+            request: LlmRequest,
+        ) -> AsyncGenerator[
+            LlmTextDelta | LlmModelResponseCompleted,
+            None,
+        ]:
             try:
                 yield LlmTextDelta(text="先去")
-                yield LlmTextDelta(text="西湖")
+                await asyncio.Event().wait()
+                yield response_completed("unreachable")
             finally:
                 self.closed = True
 
@@ -580,12 +639,21 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
         ),
     )
 
-    session = cast(AsyncSession, AsyncMock())
-    stream = stream_message(session, provider, prepared_message_stream=prepared)
+    session_mock = AsyncMock()
+    session_mock.add = Mock()
+    session = cast(AsyncSession, session_mock)
+    stream = stream_agent_message(
+        session,
+        provider,
+        prepared_message_stream=prepared,
+        tool_registry=ToolRegistry([]),
+    )
 
+    started = await anext(stream)
     first_delta = await anext(stream)
     await stream.aclose()
 
+    assert isinstance(started, AgentRunStartedEvent)
     assert first_delta == LlmTextDelta(text="先去")
     assert provider.closed is True
 

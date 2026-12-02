@@ -1,13 +1,16 @@
-import sys
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools import dependencies
-from app.agent.tools.mcp.manager import McpServerConfig
+from app.agent.tools.mcp.config_loader import BUILTIN_MCP_CONFIG_PATH
+from app.agent.tools.mcp.manager import AnyMcpServerConfig
 from app.core.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def configure_amap_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AMAP_MAPS_API_KEY", "test-amap-key")
 
 
 class FakeHttpClient:
@@ -49,7 +52,8 @@ class FakeMcpManager:
     ) -> None:
         self.tools = tools
         self.start_error = start_error
-        self.configs: tuple[McpServerConfig, ...] = ()
+        self.configs: tuple[AnyMcpServerConfig, ...] = ()
+        self.max_total_tools: int | None = None
         self.closed = False
 
     async def start(self) -> tuple[FakeMcpTool, ...]:
@@ -70,8 +74,13 @@ def install_fake_runtime_dependencies(
     http_client = FakeHttpClient()
     manager = FakeMcpManager(tools, start_error=start_error)
 
-    def create_manager(configs: tuple[McpServerConfig, ...]):
+    def create_manager(
+        configs: tuple[AnyMcpServerConfig, ...],
+        *,
+        max_total_tools: int,
+    ):
         manager.configs = configs
+        manager.max_total_tools = max_total_tools
         return manager
 
     def create_http_client(*, timeout: float) -> FakeHttpClient:
@@ -83,16 +92,44 @@ def install_fake_runtime_dependencies(
     return http_client, manager
 
 
-def test_create_mcp_server_configs_describes_local_stdio_server() -> None:
+def test_create_mcp_server_configs_describes_amap_stdio_server() -> None:
     configs = dependencies.create_mcp_server_configs()
 
     assert len(configs) == 1
     config = configs[0]
-    assert config.server_id == "travel_places"
-    assert config.allowed_tools == frozenset({"search_places"})
-    assert config.parallel_safe_tools == frozenset({"search_places"})
-    assert config.command == sys.executable
-    assert Path(config.args[0]).is_file()
+    assert config.server_id == "amap"
+    assert config.command == "node"
+    assert config.args == (
+        str(
+            BUILTIN_MCP_CONFIG_PATH.parents[2]
+            / "mcp-runtime"
+            / "npm"
+            / "node_modules"
+            / "@amap"
+            / "amap-maps-mcp-server"
+            / "build"
+            / "index.js"
+        ),
+    )
+    assert config.text_json_tools == config.allowed_tools
+    assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)
+    assert config.env[0][1].get_secret_value() == "test-amap-key"
+    assert config.allowed_tools == frozenset(
+        {
+            "maps_geo",
+            "maps_regeocode",
+            "maps_text_search",
+            "maps_search_detail",
+            "maps_around_search",
+            "maps_direction_driving",
+            "maps_direction_walking",
+            "maps_direction_transit_integrated",
+            "maps_bicycling",
+            "maps_distance",
+            "maps_weather",
+        }
+    )
+    assert config.parallel_safe_tools == frozenset()
 
 
 @pytest.mark.anyio
@@ -113,6 +150,7 @@ async def test_create_tool_runtime_combines_native_and_mcp_tools(
     assert runtime.client is http_client
     assert runtime.mcp_manager is manager
     assert manager.configs == dependencies.create_mcp_server_configs()
+    assert manager.max_total_tools == dependencies.settings.mcp_max_total_tools
 
 
 @pytest.mark.anyio
@@ -157,3 +195,9 @@ def test_settings_reject_mcp_timeout_and_catalog_limits_outside_tool_budget() ->
 
     with pytest.raises(ValidationError):
         Settings(mcp_max_tools=0)
+
+    with pytest.raises(ValidationError):
+        Settings(mcp_max_remote_servers=0)
+
+    with pytest.raises(ValidationError):
+        Settings(mcp_max_total_tools=0)

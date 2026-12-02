@@ -8,7 +8,9 @@ from openai import APIError, APITimeoutError, AsyncOpenAI
 from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
+    LlmModelResponseCompleted,
     LlmRequest,
+    LlmTextDelta,
     LlmTextRole,
     LlmUsage,
 )
@@ -42,20 +44,35 @@ def make_completion(content: str | None):
     )
 
 
-def make_streaming_chunk(content: str | None):
-    delta = SimpleNamespace(content=content)
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+def make_streaming_chunk(
+    content: str | None,
+    *,
+    tool_calls: list[object] | None = None,
+    usage: object | None = None,
+):
+    delta = SimpleNamespace(
+        content=content,
+        tool_calls=tool_calls,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta)],
+        usage=usage,
+    )
+
+
+def make_usage_chunk(usage: object = TEST_USAGE):
+    return SimpleNamespace(choices=[], usage=usage)
 
 
 class FakeAsyncStream:
     def __init__(
         self,
-        contents: list[str | None],
+        chunks: list[object],
         *,
         error: Exception | None = None,
         error_after: int | None = None,
     ) -> None:
-        self.contents = contents
+        self.chunks = chunks
         self.error = error
         self.error_after = error_after
         self.index = 0
@@ -65,16 +82,16 @@ class FakeAsyncStream:
         return self
 
     async def __anext__(self):
-        if self.index >= len(self.contents):
+        if self.index >= len(self.chunks):
             if self.error is not None and self.error_after == self.index:
                 error = self.error
                 self.error = None
                 raise error
             raise StopAsyncIteration
 
-        content = self.contents[self.index]
+        chunk = self.chunks[self.index]
         self.index += 1
-        return make_streaming_chunk(content)
+        return chunk
 
     async def close(self) -> None:
         self.closed = True
@@ -217,14 +234,33 @@ async def test_provider_maps_sdk_api_error() -> None:
 
 @pytest.mark.anyio
 async def test_provider_streams_non_empty_text_and_closes_upstream() -> None:
-    upstream = FakeAsyncStream(["先去", None, "西湖", "", "。"])
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk("先去"),
+            make_streaming_chunk(None),
+            make_streaming_chunk("西湖"),
+            make_streaming_chunk(""),
+            make_streaming_chunk("。"),
+            make_usage_chunk(),
+        ]
+    )
     client, create = make_client(upstream)
     provider = make_provider(client)
     request = LlmRequest(messages=[make_message("杭州玩两天")])
 
-    deltas = [delta.text async for delta in provider.stream(request)]
+    events = [event async for event in provider.stream(request)]
 
-    assert deltas == ["先去", "西湖", "。"]
+    assert [event.text for event in events if isinstance(event, LlmTextDelta)] == [
+        "先去",
+        "西湖",
+        "。",
+    ]
+    assert isinstance(events[-1], LlmModelResponseCompleted)
+    assert events[-1].response.message == LlmAssistantMessage(content="先去西湖。")
+    assert events[-1].response.usage == LlmUsage(
+        input_tokens=12,
+        output_tokens=4,
+    )
     assert upstream.closed is True
     create.assert_awaited_once()
     await_args = create.await_args
@@ -233,22 +269,28 @@ async def test_provider_streams_non_empty_text_and_closes_upstream() -> None:
     assert call["model"] == "test-model"
     assert call["max_tokens"] == MAX_TOKENS
     assert call["stream"] is True
+    assert call["stream_options"] == {"include_usage": True}
     assert call["messages"] == [{"role": "user", "content": "杭州玩两天"}]
 
 
 @pytest.mark.anyio
 async def test_provider_maps_midstream_api_error_and_closes_upstream() -> None:
     sdk_error = APIError("upstream failed", request=cast(Any, None), body=None)
-    upstream = FakeAsyncStream(["先去"], error=sdk_error, error_after=1)
+    upstream = FakeAsyncStream(
+        [make_streaming_chunk("先去")],
+        error=sdk_error,
+        error_after=1,
+    )
     client, _ = make_client(upstream)
     provider = make_provider(client)
     received: list[str] = []
 
     with pytest.raises(LlmProviderError) as exc_info:
-        async for delta in provider.stream(
+        async for event in provider.stream(
             LlmRequest(messages=[make_message("杭州玩两天")]),
         ):
-            received.append(delta.text)
+            if isinstance(event, LlmTextDelta):
+                received.append(event.text)
 
     assert received == ["先去"]
     assert exc_info.value.__cause__ is sdk_error
@@ -257,7 +299,13 @@ async def test_provider_maps_midstream_api_error_and_closes_upstream() -> None:
 
 @pytest.mark.anyio
 async def test_provider_rejects_stream_without_usable_text() -> None:
-    upstream = FakeAsyncStream([None, ""])
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk(None),
+            make_streaming_chunk(""),
+            make_usage_chunk(),
+        ]
+    )
     client, _ = make_client(upstream)
     provider = make_provider(client)
 
@@ -272,13 +320,20 @@ async def test_provider_rejects_stream_without_usable_text() -> None:
 
 @pytest.mark.anyio
 async def test_provider_closes_upstream_when_consumer_stops() -> None:
-    upstream = FakeAsyncStream(["先去", "西湖"])
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk("先去"),
+            make_streaming_chunk("西湖"),
+            make_usage_chunk(),
+        ]
+    )
     client, _ = make_client(upstream)
     provider = make_provider(client)
     stream = provider.stream(LlmRequest(messages=[make_message("杭州玩两天")]))
 
-    first_delta = await anext(stream)
+    first_event = await anext(stream)
     await stream.aclose()
 
-    assert first_delta.text == "先去"
+    assert isinstance(first_event, LlmTextDelta)
+    assert first_event.text == "先去"
     assert upstream.closed is True

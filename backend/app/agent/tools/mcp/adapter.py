@@ -1,4 +1,6 @@
+import json
 from datetime import UTC, datetime
+from typing import Literal
 
 import jsonschema
 from jsonschema.exceptions import SchemaError as JsonSchemaSchemaError
@@ -15,7 +17,13 @@ from app.agent.tools.errors import (
     ToolExecutionError,
     ToolInvalidArgumentsError,
 )
-from app.agent.tools.mcp.client import McpClient, McpToolDescriptor
+from app.agent.tools.mcp.client import (
+    McpCallResult,
+    McpClient,
+    McpToolDescriptor,
+)
+
+MAX_TEXT_JSON_RESULT_CHARS = 200_000
 
 
 class McpToolAdapter(Tool):
@@ -27,12 +35,14 @@ class McpToolAdapter(Tool):
         descriptor: McpToolDescriptor,
         client: McpClient,
         parallel_safe: bool,
+        result_mode: Literal["structured", "text_json"] = "structured",
     ) -> None:
 
         self._server_id = server_id
         self._descriptor = descriptor
         self._client = client
         self.parallel_safe = parallel_safe
+        self._result_mode = result_mode
 
         description = (descriptor.description or "").strip()
         if not description:
@@ -69,6 +79,29 @@ class McpToolAdapter(Tool):
     ) -> None:
         self._validate_call(call)
 
+    def _normalize_result(self, outcome: McpCallResult) -> dict:
+        if isinstance(outcome.structured_content, dict):
+            return outcome.structured_content
+
+        if self._result_mode != "text_json":
+            raise McpInvalidResultError("MCP tool did not return structured object content")
+
+        if not outcome.text_content:
+            raise McpInvalidResultError("MCP tool did not return JSON text content")
+
+        text = "\n".join(outcome.text_content)
+        if len(text) > MAX_TEXT_JSON_RESULT_CHARS:
+            raise McpInvalidResultError("MCP tool JSON text result exceeded size limit")
+
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise McpInvalidResultError("MCP tool returned invalid JSON text content") from exc
+
+        if not isinstance(parsed, dict):
+            raise McpInvalidResultError("MCP tool JSON text content must be an object")
+        return parsed
+
     async def execute(
         self,
         call: ToolCall,
@@ -89,14 +122,13 @@ class McpToolAdapter(Tool):
                 error_code="mcp_tool_error",
             )
 
-        if not isinstance(outcome.structured_content, dict):
-            raise McpInvalidResultError("MCP tool did not return structured object content")
+        data = self._normalize_result(outcome)
 
         return ToolResult(
             call_id=call.id,
             name=self.definition.name,
             status="success",
-            data=outcome.structured_content,
+            data=data,
             source=f"mcp:{self._server_id}",
             observed_at=datetime.now(UTC),
         )
