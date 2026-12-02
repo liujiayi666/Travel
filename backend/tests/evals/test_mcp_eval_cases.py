@@ -31,11 +31,13 @@ from app.llm.contracts import (
     LlmToolResultMessage,
     LlmUsage,
 )
+from tests.evals.dataset import EvalCaseId
 from tests.evals.harness import (
     FIXED_PRICING,
     FIXED_TIME,
     ScriptedProvider,
 )
+from tests.evals.report import record_eval_metrics
 
 TEST_CONTEXT = AgentRuntimeContext(
     user_id=UUID("11111111-1111-1111-1111-111111111111"),
@@ -175,6 +177,27 @@ def tool_call(
     )
 
 
+def record_case_metrics(
+    case_id: str,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    provider_calls: int,
+    tool_calls: int,
+) -> None:
+    usage = LlmUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    record_eval_metrics(
+        case_id,
+        tokens=usage.total_tokens,
+        estimated_cost_usd=FIXED_PRICING.estimate_cost(usage),
+        provider_calls=provider_calls,
+        tool_calls=tool_calls,
+    )
+
+
 @pytest.mark.anyio
 async def test_agent_routes_same_remote_tool_across_two_servers_without_token_leak() -> None:
     primary_token = "primary-secret-token"
@@ -254,6 +277,14 @@ async def test_agent_routes_same_remote_tool_across_two_servers_without_token_le
         )
     finally:
         await manager.aclose()
+
+    record_case_metrics(
+        EvalCaseId.AGENT_ROUTES_TWO_MCP_SERVERS.value,
+        input_tokens=20,
+        output_tokens=7,
+        provider_calls=2,
+        tool_calls=2,
+    )
 
     assert result.message.content == "两个地点都已成功定位。"
     assert primary_client.calls == [
@@ -378,6 +409,14 @@ async def test_agent_recovers_from_mcp_domain_error() -> None:
     finally:
         await manager.aclose()
 
+    record_case_metrics(
+        EvalCaseId.AGENT_RECOVERS_FROM_MCP_DOMAIN_ERROR.value,
+        input_tokens=18,
+        output_tokens=5,
+        provider_calls=2,
+        tool_calls=1,
+    )
+
     assert result.message.content == "无法确认该地点的位置。"
     assert [
         (
@@ -460,6 +499,14 @@ async def test_agent_fails_closed_when_mcp_disconnects_during_call() -> None:
     finally:
         await manager.aclose()
 
+    record_case_metrics(
+        EvalCaseId.AGENT_FAILS_CLOSED_ON_MCP_DISCONNECT.value,
+        input_tokens=10,
+        output_tokens=2,
+        provider_calls=1,
+        tool_calls=1,
+    )
+
     assert exc_info.value.code == "mcp_connection_failed"
     assert [
         (
@@ -512,6 +559,14 @@ async def test_later_mcp_server_failure_closes_previous_connection() -> None:
 
     with pytest.raises(McpConnectionError):
         await manager.start()
+
+    record_case_metrics(
+        EvalCaseId.LATER_MCP_SERVER_FAILURE_CLOSES_PREVIOUS.value,
+        input_tokens=0,
+        output_tokens=0,
+        provider_calls=0,
+        tool_calls=0,
+    )
 
     assert primary_client.closed is True
     assert primary_client.calls == []
