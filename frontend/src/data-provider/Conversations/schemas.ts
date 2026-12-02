@@ -78,7 +78,7 @@ export const streamRunCompletedSchema = z.object({
 });
 
 export const streamRunFailedSchema = z.object({
-  runId: z.string(),
+  runId: z.string().nullable(),
   code: z.string(),
   message: z.string(),
 });

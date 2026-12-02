@@ -1007,6 +1007,49 @@ async def test_stream_message_emits_failed_and_persists_no_partial_exchange(
 
 
 @pytest.mark.anyio
+async def test_stream_message_allows_failure_before_run_id_is_assigned(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = await persist_user(session_factory, "Pre-run failure")
+    provider = FakeStreamingConversationProvider([FIRST_REPLY])
+
+    async with session_factory() as session:
+        conversation = Conversation(user_id=user_id, title="Pre-run failure")
+        session.add(conversation)
+        await session.commit()
+        conversation_id = conversation.id
+
+    async def fail_create_agent_run(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(
+        "app.conversations.service.create_agent_run",
+        fail_create_agent_run,
+    )
+
+    async with make_client(
+        session_factory,
+        user_id=user_id,
+        provider=provider,
+    ) as client:
+        response = await client.post(
+            f"/api/conversations/{conversation_id}/messages/stream",
+            json={"content": FIRST_MESSAGE},
+            headers={"Origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    events = parse_sse_events(response.text)
+    assert len(events) == 1
+    assert events[0][0] == "run.failed"
+    assert events[0][1]["runId"] is None
+    assert events[0][1]["code"] == "internal_error"
+    assert provider.requests == []
+
+
+@pytest.mark.anyio
 async def test_stream_message_hides_foreign_conversation_before_starting_stream(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

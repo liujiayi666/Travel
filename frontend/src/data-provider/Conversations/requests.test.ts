@@ -170,6 +170,22 @@ describe("parseMessagesStreamEvent", () => {
       code: "conversation_busy",
       message: "The conversation changed while generating.",
     });
+
+    expect(
+      parseMessagesStreamEvent({
+        event: "run.failed",
+        data: JSON.stringify({
+          runId: null,
+          code: "internal_error",
+          message: "The response could not be completed.",
+        }),
+      }),
+    ).toEqual({
+      type: "run.failed",
+      runId: null,
+      code: "internal_error",
+      message: "The response could not be completed.",
+    });
   });
 
   it("converts persisted messages in run.completed", () => {
