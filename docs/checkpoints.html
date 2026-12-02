@@ -470,6 +470,18 @@
       </ul>
       <blockquote>第三方 MCP 接入的核心不是“连上”，而是把运行命令、凭据注入、工具权限和不可信结果都限制在 Host 的安全边界内；transport 在远端还是本地不改变模型只消费标准化 ToolResult 的事实。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">48ca443 · eac8a7e</span><time>2026-12-02</time><h2>A10.8 固定 Agent Eval 回归集</h2></header>
+      <ul>
+        <li>建立唯一 <code>tests/evals/dataset.py</code> Case Catalog，统一 16 个稳定 ID、能力分类、执行层和任务输入；测试只执行，Report 只汇总</li>
+        <li>Fake 只替换 Provider、MCP transport 等不稳定边界；生产 Agent Loop、Registry、McpToolManager、McpToolAdapter 和 Trace 继续参与，覆盖混合工具、同名 Tool 路由、独立 token、断连和启动回滚</li>
+        <li>增加非法参数、注入未知工具、技术失败、Provider 失败、<code>max_steps</code>、token、取消和零预算 deadline；错误、事件顺序、资源关闭和禁止输出均为确定性断言</li>
+        <li>生成 JSON 与自包含 HTML 报告：总/能力域 pass rate、token、估算成本、Provider/Tool 调用数、平均/P95 耗时；不做模糊加权总分，并明确它不等于真实模型质量</li>
+        <li>Mutation 验证：故意破坏 <code>max_steps</code> 后对应 Eval 稳定失败，恢复生产逻辑后通过；16/16 Case、349 token、估算成本 $0.000432</li>
+        <li>证据：完整 backend 324 passed、frontend 86 passed，PR #40/#41 CI SUCCESS；DeepEval/Inspect AI 保留为后续真实语义评测层</li>
+      </ul>
+      <blockquote>先固定状态、工具轨迹、失败码、资源生命周期和成本边界，再讨论真实模型语义质量；确定性 Eval 是安全回归的地基，LLM Judge 只能作为后续真实模型层的补充，不能成为权限与终止逻辑的裁判。</blockquote>
+    </article>
   </div>
 </div>
 </body>

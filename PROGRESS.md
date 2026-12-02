@@ -68,6 +68,7 @@
 | 40 | 2026-12-01 | 路线调整：A10.9—A10.13 暂停；A10.7 验收后优先接入本地高德 MCP（A10.7.5），再完成 A10.8 Eval |
 | 41 | 2026-12-02 | 完成 A10.7 验收：Provider 流式 ToolCall/usage、单一 Agent Loop、Tool 生命周期 SSE、前端进度、真实 AgentRun ID；commits `ccf91be`—`84bee3f` |
 | 42 | 2026-12-02 | 完成 A10.7.5 验收：本地高德 MCP、受控 env、按 Tool 文本 JSON 归一化、Gemini 无 index ToolCall 兼容和真实地图问答；commits `77ec4a9`—`f920c94` |
+| 43 | 2026-12-02 | 完成 A10.8 验收：统一 typed Eval Catalog、16 个确定性 Case、JSON/HTML 分数报告、MCP/取消/deadline 回归和 mutation 证据；PR #40/#41 合并为 `48ca443`、`eac8a7e` |
 
 ## 易错本
 
@@ -191,6 +192,11 @@
 - YAML 的 `servers` 是 map，天然应有唯一 server_id；但 PyYAML 默认会静默覆盖重复 key，必须使用拒绝重复 key 的 SafeLoader
 - 内置 stdio 配置不能暴露任意 executable/args；只允许 backend root 内受控的 Python `entrypoint`，并在 resolve 后同时检查目录边界和文件存在性
 - 多个远程 Server 复用同一个 `token_env` 会放大凭据泄露半径并破坏独立轮换；配置期必须拒绝共享 credential reference
+- Eval 不是“让另一个 LLM 打分”：权限、错误码、调用顺序、资源关闭和上限必须由代码确定性判定；`pass_rate=100%` 只代表契约场景通过，不代表真实模型回答质量
+- Dataset、执行 runner、Report 必须分层：Case ID、标题和分类只在 `tests/evals/dataset.py` 定义；测试不复制分类表，Report 不自行发明 Case
+- Fake 只放在不稳定边界：Provider、MCP transport 和外部业务 API 使用 Fake；Agent Loop、Tool Registry、McpToolManager、McpToolAdapter 和 Trace 仍执行生产代码
+- deadline Eval 不依赖 `sleep(0.005)` 类短窗口；使用零预算触发确定性的超时路径，避免机器调度速度造成 flaky
+- DeepEval、Inspect AI、Promptfoo 适合后续真实模型语义质量与版本比较；当前安全/生命周期回归继续使用无网络确定性 Dataset，不能让 LLM Judge 决定安全是否通过
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -759,14 +765,21 @@
 - 学到：结果格式按具体 Tool 声明，不能假设同一 Server 的所有工具统一返回 structuredContent。
 - 明确不做：高德 OAuth、用户自带高德 Key、任意命令/Server、地图 UI 大改或把高德 API Key 发给浏览器/模型。
 
-#### A10.8 固定 Agent Eval 回归集 — 下一步
+#### A10.8 固定 Agent Eval 回归集 — ✓ 2026-12-02（commits `48ca443`、`eac8a7e`）
 
-- 训练能力：用可重复场景证明可靠性和安全边界，不以一次真实模型演示或整段措辞相同作为通过标准。
-- 场景：直接回答、正常单/多工具、多 MCP 正常与回滚、同名工具映射、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连、认证失败、重定向和“无数据不得伪造事实”。
-- 数据契约：每个场景包含输入、预算、预期终态、预期工具轨迹、禁止出现的越权/无依据事实和必要的人工标注；断言结构化行为，不比较完整自然语言回答。
-- 可运行命令：`cd backend && uv run pytest tests/evals` 使用 fake Provider、fake tool 和可控 clock，不访问网络、不需要 API Key；少量真实 Provider smoke 单独手动运行。
-- 可观察证据：固定报告可见场景通过/失败、调用次数、耗时、token 和成本；故意破坏 `max_steps`、目录完整性或 groundedness 行为时至少一个 eval 能稳定失败。
-- 明确不做：模型裁判替代确定性断言、通用安全 benchmark 和需要付费网络的 CI 必跑用例。
+- 训练能力：用确定性场景证明 Agent 的可靠性、安全边界、资源生命周期和成本，不以真实模型的一次演示或整段措辞相同作为通过标准。
+- 单一数据源：`backend/tests/evals/dataset.py` 统一维护 16 个 Case 的稳定 ID、标题、能力分类、执行层和 Agent 输入；测试文件只执行，Report 只汇总，不重复维护分类表。
+- Agent Case：覆盖直接回答、原生/高德混合工具、领域错误后不伪造事实、非法参数、Prompt Injection 未知工具、技术失败、`max_steps`、token 和 Provider 失败。
+- MCP Case：真实 `McpToolManager`、`McpToolAdapter`、Registry 和 Agent Loop 参与执行，只替换 transport；覆盖双 Server 同名远端 Tool、独立 token 不泄漏、领域错误恢复、调用中断连和后续 Server 启动失败回滚。
+- Runtime Case：取消不执行工具并传播 `CancelledError`；deadline 使用零预算而不是依赖短 sleep，成功/失败/取消/上限均有终态。
+- 报告：`uv run pytest tests/evals --agent-eval-report=artifacts/agent-evals/report.json` 生成 JSON 和自包含 HTML；展示总体与能力域 pass rate、token、估算成本、Provider/Tool 调用数、平均/P95 耗时。
+- 分数边界：`pass_rate` 是确定性契约通过率，不是 LLM 主观质量分；不生成模糊加权总分，真实 Gemini/高德 smoke 单独运行。
+- Mutation 证据：故意破坏 `max_steps` 后 `max_steps` Eval 稳定失败，恢复生产逻辑后重新通过。
+- 当前验证：16/16 计分 Case 通过，349 token，估算成本 `$0.000432`；完整 backend 324 passed，frontend 86 passed，PR #40/#41 Backend/Frontend CI SUCCESS。
+- 文档：`docs/agent-evals.md` 记录 Dataset、Score、运行方式、覆盖矩阵和 DeepEval/Inspect AI 后续真实模型评测边界。
+- 学到：固定 Fake Provider/Tool 是为了消除模型随机性、外部网络和成本，不是替代生产组件；关键安全场景仍走真实 Manager/Adapter/Agent。
+- 学到：Eval 失败应先怀疑代码回归；Eval 全过但线上仍失败时，再查模型漂移、外部 MCP 或配置环境。
+- 明确不做：用 LLM Judge 替代权限/生命周期断言、把付费网络调用塞进 CI 阻断项、维护第二份 Case 分类数据。
 
 ### A10.9 用户级 MCP 凭证抽象 — 暂停
 
@@ -838,7 +851,7 @@
 
 ## 下一步
 
-下一步进入 A10.8：把直接回答、工具成功/失败、多 ToolCall、Gemini/MCP 兼容、真实 runId 和高德边界固化为无网络 Eval。A10.9—A10.13 继续暂停。
+下一步进入 A11 RAG 知识检索基线：先做 PostgreSQL 全文检索、来源约束和无结果降级，再根据明确指标决定是否引入 pgvector。A10.9—A10.13 继续暂停。
 
 后续顺序：
 
@@ -854,17 +867,17 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.7.5 ✓；A10.8 下一步）
-14. A10.8：固定 Agent Eval 回归集
-17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-19. A10.13：LangGraph 对照实验 — 暂停，可选
-19. A7.4.1：Runtime 一致性收尾 — 暂缓
-20. A11：RAG 知识检索工具
-21. A12：Conversation 历史治理与高级压缩
-22. A13：长期记忆工具
-23. A14：Trip 权限、私有知识与写入工具
-24. A15：文件、协作与工程化
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — ✓（A10.1—A10.8）
+14. A10.8：固定 Agent Eval 回归集 — ✓
+15. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+16. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+17. A10.13：LangGraph 对照实验 — 暂停，可选
+18. A7.4.1：Runtime 一致性收尾 — 暂缓
+19. A11：RAG 知识检索工具 — 下一步
+20. A12：Conversation 历史治理与高级压缩
+21. A13：长期记忆工具
+22. A14：Trip 权限、私有知识与写入工具
+23. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 A6–A15 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
