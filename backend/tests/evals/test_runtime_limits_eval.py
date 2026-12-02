@@ -129,7 +129,7 @@ async def test_agent_cancellation_is_terminal() -> None:
 async def test_agent_deadline_is_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "agent_run_timeout", 0.005)
+    monkeypatch.setattr(settings, "agent_run_timeout", 0)
     provider = SlowProvider()
     trace = AgentRunTrace()
 
