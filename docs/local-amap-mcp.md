@@ -28,16 +28,28 @@ maps_weather
 
 高德工具默认串行，不信任 Server 自报的 read-only annotation。
 
-后端容器镜像会安装 Node.js/npm，并预装固定版本的
-`@amap/amap-maps-mcp-server@0.0.8`。镜像同时复制
-`config/mcp/builtin.yaml`，因此 Compose 启动时不需要临时安装 MCP 包。
+MCP Server 的 Node.js 依赖由
+`backend/mcp-runtime/npm/package.json` 和 `package-lock.json` 唯一管理。
+`builtin.yaml` 只引用安装后的稳定入口，不声明包版本。
 
-本地运行后端前也固定安装一次，避免每次启动 `npx` 都访问 npm：
+本地安装与容器构建使用同一条 `npm ci` 配置：
 
 ```bash
-fnm exec --using=v24.22.0 npm install --global \
-  @amap/amap-maps-mcp-server@0.0.8
+fnm exec --using=v24.22.0 npm \
+  --prefix backend/mcp-runtime/npm ci \
+  --omit=dev \
+  --ignore-scripts
 ```
+
+仓库根目录执行上述命令，再从 `backend` 启动后端。Dockerfile 在构建阶段执行
+相同的 `npm ci`，只把锁定后的 `node_modules` 和 Node.js 运行时复制进最终镜像；
+容器启动时不会访问 npm registry。
+
+高德包 `0.0.8` 仍声明旧版 `@modelcontextprotocol/sdk@1.0.1`，npm 审计会报告
+已知 SDK/Zod 风险。`package.json` 的 `overrides` 将其锁定到 SDK `1.32.0`
+和 Zod `4.6.6`；当前锁文件下 `npm audit --omit=dev --audit-level=high`
+为 0 vulnerabilities。真实 `tools/list` 已验证 11 个工具可用；升级高德包时
+应重新评估这些覆盖并在不再需要时删除。
 
 高德 MCP 当前不返回 `structuredContent`，而是把 JSON 字符串放在 text content。结果格式按具体 Tool 显式声明：
 
@@ -79,13 +91,13 @@ Proxy:  http://localhost:6277
 
 ```text
 Transport: STDIO
-Command: npx
-Arguments: -y @amap/amap-maps-mcp-server@0.0.8
+Command: node
+Arguments: backend/mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
 Environment:
   AMAP_MAPS_API_KEY=your-amap-web-service-key
 ```
 
-连接后先执行 `tools/list`，再选择工具做单次调用。
+Inspector 从仓库根目录启动，因此这里的入口与后端使用同一份已安装依赖。连接后先执行 `tools/list`，再选择工具做单次调用。
 
 ## Inspector CLI
 

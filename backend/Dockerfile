@@ -3,18 +3,29 @@ ARG NODE_BASE_IMAGE=node:24-bookworm-slim
 
 FROM ${NODE_BASE_IMAGE} AS node-runtime
 
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
+ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY}
+
+WORKDIR /mcp-runtime/npm
+
+COPY mcp-runtime/npm/package.json mcp-runtime/npm/package-lock.json ./
+
+RUN npm ci \
+        --omit=dev \
+        --ignore-scripts \
+    && npm cache clean --force
+
 
 FROM ${PYTHON_BASE_IMAGE}
 
 ARG PYPI_INDEX_URL=https://pypi.org/simple
-ARG NPM_REGISTRY=https://registry.npmjs.org/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_INDEX_URL=${PYPI_INDEX_URL} \
     UV_DEFAULT_INDEX=${PYPI_INDEX_URL} \
-    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
     PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
@@ -24,17 +35,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 
-RUN ln --symbolic \
-        ../lib/node_modules/npm/bin/npm-cli.js \
-        /usr/local/bin/npm \
-    && ln --symbolic \
-        ../lib/node_modules/npm/bin/npx-cli.js \
-        /usr/local/bin/npx \
-    && node --version \
-    && npm --version \
-    && npx --version
+RUN node --version
 
 RUN pip install uv==0.13.4
 
@@ -52,6 +54,7 @@ RUN groupadd --gid 10001 app \
         --shell /usr/sbin/nologin \
         app
 
+COPY --from=node-runtime --chown=app:app /mcp-runtime/npm ./mcp-runtime/npm
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app config ./config

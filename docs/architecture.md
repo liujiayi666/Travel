@@ -408,7 +408,7 @@ LLM
 - `manager.py` 负责应用生命周期、连接配置、工具发现、allowlist、应用工具名映射和资源关闭。
 - `adapter.py` 为每个允许的 MCP 工具实现现有 `Tool`，负责参数预检、原始结果归一化和稳定错误映射。
 
-A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 fixture 只保留在 `backend/tests/fixtures/`。A10.7.5 起产品内置 Server 使用本地高德 MCP（stdio + npx），仍不能移入 FastAPI 的 `app/` 包。
+A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 fixture 只保留在 `backend/tests/fixtures/`。A10.7.5 起产品内置 Server 使用本地高德 MCP（stdio），仍不能移入 FastAPI 的 `app/` 包。Node 运行依赖由 `backend/mcp-runtime/npm/package.json` 与 lockfile 锁定；本地和容器都通过 `npm ci` 安装，`builtin.yaml` 只引用相对运行时入口，不在启动时解析或下载包版本。
 
 可运行 happy path：登录用户询问地点推荐，fake Provider 提议 `mcp_travel_places_search_places`；adapter 调用本地 Server，返回结构化地点、来源和观测时间，第二次 LLM 基于 `ToolResult` 完成回答。
 

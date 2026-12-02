@@ -2,10 +2,8 @@ servers:
   amap:
     enabled: true
     transport: stdio
-    command: npx
-    args:
-      - "-y"
-      - "@amap/amap-maps-mcp-server@0.0.8"
+    command: node
+    entrypoint: mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
     env_from:
       - AMAP_MAPS_API_KEY
     allowed_tools:

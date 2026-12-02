@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools import dependencies
+from app.agent.tools.mcp.config_loader import BUILTIN_MCP_CONFIG_PATH
 from app.agent.tools.mcp.manager import AnyMcpServerConfig
 from app.core.config import Settings
 
@@ -97,10 +98,18 @@ def test_create_mcp_server_configs_describes_amap_stdio_server() -> None:
     assert len(configs) == 1
     config = configs[0]
     assert config.server_id == "amap"
-    assert config.command == "npx"
+    assert config.command == "node"
     assert config.args == (
-        "-y",
-        "mcp-amap",
+        str(
+            BUILTIN_MCP_CONFIG_PATH.parents[2]
+            / "mcp-runtime"
+            / "npm"
+            / "node_modules"
+            / "@amap"
+            / "amap-maps-mcp-server"
+            / "build"
+            / "index.js"
+        ),
     )
     assert config.text_json_tools == config.allowed_tools
     assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)

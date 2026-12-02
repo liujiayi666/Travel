@@ -19,6 +19,22 @@ def write_yaml(tmp_path: Path, content: str) -> Path:
     return config_path
 
 
+def write_node_entrypoint(tmp_path: Path) -> Path:
+    entrypoint = (
+        tmp_path
+        / "mcp-runtime"
+        / "npm"
+        / "node_modules"
+        / "@amap"
+        / "amap-maps-mcp-server"
+        / "build"
+        / "index.js"
+    )
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.write_text("// fixture\n", encoding="utf-8")
+    return entrypoint
+
+
 def make_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **overrides)
 
@@ -59,19 +75,18 @@ def test_load_builtin_config_builds_stdio_server(tmp_path: Path) -> None:
     assert config.parallel_safe_tools == frozenset({"search_places"})
 
 
-def test_load_builtin_config_builds_npx_server_with_env_allowlist(
+def test_load_builtin_config_builds_node_server_with_env_allowlist(
     tmp_path: Path,
 ) -> None:
+    entrypoint = write_node_entrypoint(tmp_path)
     config_path = write_yaml(
         tmp_path,
         """
         servers:
           amap:
             transport: stdio
-            command: npx
-            args:
-              - "-y"
-              - "@amap/amap-maps-mcp-server@0.0.8"
+            command: node
+            entrypoint: mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
             env_from:
               - AMAP_MAPS_API_KEY
             allowed_tools:
@@ -98,11 +113,8 @@ def test_load_builtin_config_builds_npx_server_with_env_allowlist(
     config = configs[0]
     assert isinstance(config, McpServerConfig)
     assert config.server_id == "amap"
-    assert config.command == "npx"
-    assert config.args == (
-        "-y",
-        "@amap/amap-maps-mcp-server@0.0.8",
-    )
+    assert config.command == "node"
+    assert config.args == (str(entrypoint.resolve()),)
     assert config.text_json_tools == frozenset({"maps_geo", "maps_text_search"})
     assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)
     assert config.env[0][1].get_secret_value() == "amap-secret"
@@ -113,16 +125,15 @@ def test_load_builtin_config_builds_npx_server_with_env_allowlist(
 def test_load_builtin_config_rejects_missing_stdio_env(
     tmp_path: Path,
 ) -> None:
+    write_node_entrypoint(tmp_path)
     config_path = write_yaml(
         tmp_path,
         """
         servers:
           amap:
             transport: stdio
-            command: npx
-            args:
-              - "-y"
-              - "@amap/amap-maps-mcp-server@0.0.8"
+            command: node
+            entrypoint: mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
             env_from:
               - AMAP_MAPS_API_KEY
             allowed_tools:
@@ -145,6 +156,7 @@ def test_load_builtin_config_rejects_missing_stdio_env(
 def test_load_builtin_config_resolves_stdio_env_from_dotenv(
     tmp_path: Path,
 ) -> None:
+    write_node_entrypoint(tmp_path)
     (tmp_path / ".env").write_text(
         "AMAP_MAPS_API_KEY=dotenv-secret\n",
         encoding="utf-8",
@@ -155,10 +167,8 @@ def test_load_builtin_config_resolves_stdio_env_from_dotenv(
         servers:
           amap:
             transport: stdio
-            command: npx
-            args:
-              - "-y"
-              - "@amap/amap-maps-mcp-server@0.0.8"
+            command: node
+            entrypoint: mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js
             env_from:
               - AMAP_MAPS_API_KEY
             allowed_tools:
@@ -400,6 +410,15 @@ def test_load_builtin_config_rejects_stdio_path_outside_root(
             parallel_safe_tools: [write_places]
             """,
             "parallel_safe_tools must be a subset of allowed_tools",
+        ),
+        (
+            """
+            transport: stdio
+            command: npx
+            args: ["-y", "@amap/amap-maps-mcp-server@0.0.8"]
+            allowed_tools: [maps_geo]
+            """,
+            "command",
         ),
     ],
 )

@@ -47,21 +47,15 @@ class _BuiltinMcpServerBase(BaseModel):
 
 class BuiltinStdioMcpServerSettings(_BuiltinMcpServerBase):
     transport: Literal["stdio"]
-    command: Literal["python", "npx"] = "python"
+    command: Literal["python", "node"] = "python"
     entrypoint: str | None = None
     args: tuple[str, ...] = ()
     env_from: frozenset[str] = frozenset()
 
     @model_validator(mode="after")
     def validate_stdio_runner(self) -> Self:
-        if self.command == "python":
-            if self.entrypoint is None:
-                raise ValueError("python MCP runner requires entrypoint")
-        elif self.entrypoint is not None:
-            raise ValueError("npx MCP runner must not define entrypoint")
-
-        if self.command == "npx" and not self.args:
-            raise ValueError("npx MCP runner requires args")
+        if self.entrypoint is None:
+            raise ValueError(f"{self.command} MCP runner requires entrypoint")
 
         for env_name in self.env_from:
             if re.fullmatch(r"[A-Z_][A-Z0-9_]*", env_name) is None:
@@ -201,19 +195,15 @@ def load_builtin_mcp_configs(
             continue
 
         if isinstance(server, BuiltinStdioMcpServerSettings):
-            if server.command == "python":
-                if server.entrypoint is None:
-                    raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
-                entrypoint = (resolved_backend_root / server.entrypoint).resolve()
+            if server.entrypoint is None:
+                raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+            entrypoint = (resolved_backend_root / server.entrypoint).resolve()
 
-                if not entrypoint.is_relative_to(resolved_backend_root) or not entrypoint.is_file():
-                    raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
+            if not entrypoint.is_relative_to(resolved_backend_root) or not entrypoint.is_file():
+                raise ValueError(f"Invalid stdio entrypoint for MCP server: {server_id}")
 
-                command = sys.executable
-                command_args = (str(entrypoint), *server.args)
-            else:
-                command = "npx"
-                command_args = server.args
+            command = sys.executable if server.command == "python" else "node"
+            command_args = (str(entrypoint), *server.args)
 
             env_pairs: list[tuple[str, SecretStr]] = []
             for env_name in sorted(server.env_from):
