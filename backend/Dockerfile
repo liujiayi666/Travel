@@ -3,24 +3,18 @@ ARG NODE_BASE_IMAGE=node:24-bookworm-slim
 
 FROM ${NODE_BASE_IMAGE} AS node-runtime
 
-ARG NPM_REGISTRY=https://registry.npmjs.org/
-
-RUN npm install \
-        --global \
-        --registry="${NPM_REGISTRY}" \
-        @amap/amap-maps-mcp-server@0.0.8 \
-    && npm cache clean --force
-
 
 FROM ${PYTHON_BASE_IMAGE}
 
 ARG PYPI_INDEX_URL=https://pypi.org/simple
+ARG NPM_REGISTRY=https://registry.npmjs.org/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_INDEX_URL=${PYPI_INDEX_URL} \
     UV_DEFAULT_INDEX=${PYPI_INDEX_URL} \
+    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
     PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
@@ -38,9 +32,6 @@ RUN ln --symbolic \
     && ln --symbolic \
         ../lib/node_modules/npm/bin/npx-cli.js \
         /usr/local/bin/npx \
-    && ln --symbolic \
-        ../lib/node_modules/@amap/amap-maps-mcp-server/build/index.js \
-        /usr/local/bin/mcp-amap \
     && node --version \
     && npm --version \
     && npx --version
