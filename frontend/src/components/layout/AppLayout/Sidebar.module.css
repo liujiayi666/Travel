@@ -1,12 +1,12 @@
 .sidebar {
   display: flex;
   height: 100%;
-  padding: 20px 14px;
+  padding: var(--space-5) var(--space-3);
   box-sizing: border-box;
   flex-direction: column;
   justify-content: space-between;
-  background: #f7f8f7;
-  border-right: 1px solid #dde3e0;
+  background: var(--color-surface-muted);
+  border-right: 1px solid var(--color-border);
 }
 
 .body {
@@ -18,9 +18,9 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px 24px;
-  color: #17201d;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) var(--space-6);
+  color: var(--color-text-primary);
   font-size: var(--font-size-brand);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-brand);
@@ -30,17 +30,17 @@
   display: grid;
   width: 34px;
   height: 34px;
-  color: #ffffff;
+  color: var(--color-text-inverse);
   font-size: 20px;
-  background: #26324a;
-  border-radius: 10px;
+  background: var(--color-structure);
+  border-radius: var(--radius-surface);
   place-items: center;
 }
 
 .sectionLabel {
-  padding: 14px 10px 8px;
+  padding: var(--space-3) var(--space-2) var(--space-2);
   margin: 0;
-  color: #8b9591;
+  color: var(--color-text-tertiary);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-caption);
@@ -50,7 +50,7 @@
 
 .navList {
   display: grid;
-  gap: 3px;
+  gap: var(--space-1);
 }
 
 .navItem,
@@ -59,10 +59,10 @@
 .activeChat {
   display: flex;
   width: 100%;
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: var(--touch-target);
+  padding: 0 var(--space-3);
   align-items: center;
-  color: #65718a;
+  color: var(--color-text-secondary);
   font-size: var(--font-size-ui);
   font-weight: var(--font-weight-regular);
   line-height: var(--line-height-ui);
@@ -71,55 +71,55 @@
   cursor: pointer;
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
 }
 
 .navItem span,
 .activeNav span {
   width: 22px;
-  color: #8b9591;
+  color: var(--color-text-tertiary);
   font-size: 18px;
 }
 
 .navItem:hover,
 .chatItem:hover,
 .activeChat:hover {
-  background: #f1f3f2;
+  background: var(--color-surface);
 }
 
 .activeNav,
 .activeChat {
-  color: #26324a;
-  background: #edf1f7;
+  color: var(--color-structure);
+  background: var(--color-surface-selected);
 }
 
 .activeNav i {
   width: 6px;
   height: 6px;
   margin-left: auto;
-  background: #1aa58e;
-  border-radius: 999px;
+  background: var(--color-brand);
+  border-radius: var(--radius-pill);
 }
 
 .navItem:focus-visible,
 .activeNav:focus-visible,
 .chatItem:focus-visible,
 .activeChat:focus-visible {
-  outline: 2px solid #138d7b;
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
 
 .recent {
-  margin-top: 20px;
+  margin-top: var(--space-5);
 }
 
 .chatItem,
 .activeChat {
-  color: #69736f;
+  color: var(--color-text-secondary);
 }
 
 .accountArea {
   flex: 0 0 auto;
-  padding-top: 12px;
-  border-top: 1px solid #e5e9e6;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
 }
