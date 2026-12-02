@@ -5,7 +5,7 @@ servers:
     command: npx
     args:
       - "-y"
-      - "@amap/amap-maps-mcp-server@0.0.8"
+      - "mcp-amap"
     env_from:
       - AMAP_MAPS_API_KEY
     allowed_tools:

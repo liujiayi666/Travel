@@ -28,6 +28,17 @@ maps_weather
 
 高德工具默认串行，不信任 Server 自报的 read-only annotation。
 
+后端容器镜像会安装 Node.js/npm，并预装固定版本的
+`@amap/amap-maps-mcp-server@0.0.8`。镜像同时复制
+`config/mcp/builtin.yaml`，因此 Compose 启动时不需要临时安装 MCP 包。
+
+本地运行后端前也固定安装一次，避免每次启动 `npx` 都访问 npm：
+
+```bash
+fnm exec --using=v24.22.0 npm install --global \
+  @amap/amap-maps-mcp-server@0.0.8
+```
+
 高德 MCP 当前不返回 `structuredContent`，而是把 JSON 字符串放在 text content。结果格式按具体 Tool 显式声明：
 
 ```yaml

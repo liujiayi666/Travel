@@ -100,7 +100,7 @@ def test_create_mcp_server_configs_describes_amap_stdio_server() -> None:
     assert config.command == "npx"
     assert config.args == (
         "-y",
-        "@amap/amap-maps-mcp-server@0.0.8",
+        "mcp-amap",
     )
     assert config.text_json_tools == config.allowed_tools
     assert config.env == (("AMAP_MAPS_API_KEY", config.env[0][1]),)

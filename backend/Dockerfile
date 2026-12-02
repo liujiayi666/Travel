@@ -1,4 +1,16 @@
 ARG PYTHON_BASE_IMAGE=python:3.12-slim
+ARG NODE_BASE_IMAGE=node:24-bookworm-slim
+
+FROM ${NODE_BASE_IMAGE} AS node-runtime
+
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
+RUN npm install \
+        --global \
+        --registry="${NPM_REGISTRY}" \
+        @amap/amap-maps-mcp-server@0.0.8 \
+    && npm cache clean --force
+
 
 FROM ${PYTHON_BASE_IMAGE}
 
@@ -12,6 +24,26 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+
+RUN ln --symbolic \
+        ../lib/node_modules/npm/bin/npm-cli.js \
+        /usr/local/bin/npm \
+    && ln --symbolic \
+        ../lib/node_modules/npm/bin/npx-cli.js \
+        /usr/local/bin/npx \
+    && ln --symbolic \
+        ../lib/node_modules/@amap/amap-maps-mcp-server/build/index.js \
+        /usr/local/bin/mcp-amap \
+    && node --version \
+    && npm --version \
+    && npx --version
 
 RUN pip install uv==0.13.4
 
@@ -31,9 +63,9 @@ RUN groupadd --gid 10001 app \
 
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
+COPY --chown=app:app config ./config
 COPY --chown=app:app docker ./docker
 COPY --chown=app:app app ./app
-COPY --chown=app:app mcp_servers ./mcp_servers
 
 USER app
 

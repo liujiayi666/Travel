@@ -196,7 +196,9 @@ jobs:
           package_mirror=https://mirrors.cloud.tencent.com
           docker build \
             --build-arg "PYTHON_BASE_IMAGE=${base_image_mirror}/python:3.12-slim" \
+            --build-arg "NODE_BASE_IMAGE=${base_image_mirror}/node:24-bookworm-slim" \
             --build-arg "PYPI_INDEX_URL=${package_mirror}/pypi/simple" \
+            --build-arg "NPM_REGISTRY=${package_mirror}/npm/" \
             --label "org.opencontainers.image.revision=${IMAGE_SHA}" \
             --tag "$api_image" \
             --file backend/Dockerfile \

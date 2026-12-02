@@ -97,3 +97,6 @@ jobs:
 
       - name: Run tests
         run: uv run --frozen pytest
+
+      - name: Build container image
+        run: docker build --tag travel-api:test .
