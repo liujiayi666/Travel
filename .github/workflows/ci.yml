@@ -124,3 +124,10 @@ jobs:
 
       - name: Build container image
         run: docker build --tag travel-api:test .
+
+      - name: Verify production runtime configuration
+        run: >-
+          docker run --rm --entrypoint python
+          -e LLM_PROVIDER=deepseek
+          -e AMAP_MAPS_API_KEY=ci-smoke-test
+          travel-api:test docker/preflight.py

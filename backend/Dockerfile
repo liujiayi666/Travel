@@ -30,10 +30,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends libstdc++6 \
-    && rm -rf /var/lib/apt/lists/*
-
+# The Python slim image already includes libstdc++6, which the copied Node binary needs.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 
 RUN node --version
