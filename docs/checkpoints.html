@@ -7,7 +7,7 @@
 <style>
   :root {
     --bg: #f7f7f5; --card: #ffffff; --ink: #1a1d21; --muted: #6b7280;
-    --line: #e5e7eb; --accent: #176b4d; --accent-soft: #e8f3ed;
+    --line: #e5e7eb; --accent: #3b4552; --accent-soft: #e6e9ec;
     --code: #f1f3f2;
   }
   * { box-sizing: border-box; }
@@ -38,7 +38,7 @@
   .cp blockquote {
     margin: 0; padding: 8px 12px; border-left: 3px solid var(--accent);
     background: var(--accent-soft); border-radius: 0 6px 6px 0;
-    color: #134934; font-size: 13.5px;
+    color: #303945; font-size: 13.5px;
   }
   .empty { color: var(--muted); font-size: 13.5px; text-align: center; padding: 48px 0; }
 </style>
@@ -481,6 +481,17 @@
         <li>证据：完整 backend 324 passed、frontend 86 passed，PR #40/#41 CI SUCCESS；DeepEval/Inspect AI 保留为后续真实语义评测层</li>
       </ul>
       <blockquote>先固定状态、工具轨迹、失败码、资源生命周期和成本边界，再讨论真实模型语义质量；确定性 Eval 是安全回归的地基，LLM Judge 只能作为后续真实模型层的补充，不能成为权限与终止逻辑的裁判。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">6398acb</span><time>2026-12-02</time><h2>UI-1 Design Tokens 与可访问性基线</h2></header>
+      <ul>
+        <li>把品牌色、文字、表面、边框、间距、圆角、阴影和焦点从组件实现值提升为 <code>frontend/src/index.css</code> 中的语义 Token</li>
+        <li>主题从绿色切换为低饱和石墨灰；组件代码只消费 Token，后续换色不需要修改 Chat、Sidebar、Auth 等业务组件</li>
+        <li>统一 44px 交互触控目标、焦点环和字体层级，并用计算结果确认正文与按钮均达到 4.5:1 对比度</li>
+        <li>明确设计变更不触碰 ChatRun、SSE、请求、认证与缓存状态；新增 <code>docs/design-system.md</code> 记录可复用规范</li>
+        <li>证据：20 个测试文件 / 86 tests passed，Oxlint 0 error，production build 与 bundle budget 通过</li>
+      </ul>
+      <blockquote>主题是应用级约束而不是组件复制品：组件表达语义用途，Token 保存当前视觉实现；这样颜色迭代只改变一个边界，业务状态机与组件结构保持不动。</blockquote>
     </article>
   </div>
 </div>
