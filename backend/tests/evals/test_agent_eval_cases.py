@@ -41,15 +41,16 @@ WEATHER_DEFINITION = ToolDefinition(
     },
 )
 
-PLACES_DEFINITION = ToolDefinition(
-    name="search_places",
-    description="Search places in a destination.",
+AMAP_TEXT_SEARCH_DEFINITION = ToolDefinition(
+    name="mcp_amap_maps_text_search",
+    description="Search Amap places by keyword.",
     parameters={
         "type": "object",
         "properties": {
-            "destination": {"type": "string"},
+            "keywords": {"type": "string"},
+            "city": {"type": "string"},
         },
-        "required": ["destination"],
+        "required": ["keywords"],
         "additionalProperties": False,
     },
 )
@@ -100,6 +101,7 @@ def success_tool(
     definition: ToolDefinition,
     *,
     data: dict[str, object],
+    parallel_safe: bool = True,
 ) -> ScriptedTool:
     async def behavior(
         current_call: ToolCall,
@@ -115,6 +117,7 @@ def success_tool(
     return ScriptedTool(
         definition=definition,
         behavior=behavior,
+        parallel_safe=parallel_safe,
     )
 
 
@@ -182,10 +185,13 @@ WEATHER_CALL = call(
     "Hangzhou",
 )
 
-PLACES_CALL = call(
-    "call_places_1",
-    "search_places",
-    "Hangzhou",
+AMAP_TEXT_SEARCH_CALL = ToolCall(
+    id="call_amap_text_search_1",
+    name="mcp_amap_maps_text_search",
+    arguments={
+        "keywords": "博物馆",
+        "city": "杭州",
+    },
 )
 
 
@@ -258,12 +264,12 @@ AGENT_EVAL_CASES = (
         ),
     ),
     EvalCase(
-        case_id="parallel_tool_success",
+        case_id="mixed_native_and_mcp_tools_serial",
         question="杭州天气如何，有哪些博物馆？",
         provider_steps=(
             tool_response(
                 WEATHER_CALL,
-                PLACES_CALL,
+                AMAP_TEXT_SEARCH_CALL,
                 input_tokens=12,
                 output_tokens=4,
             ),
@@ -279,8 +285,9 @@ AGENT_EVAL_CASES = (
                 data={"temperature_max_c": 19},
             ),
             success_tool(
-                PLACES_DEFINITION,
-                data={"places": ["浙江省博物馆"]},
+                AMAP_TEXT_SEARCH_DEFINITION,
+                data={"pois": [{"name": "浙江省博物馆"}]},
+                parallel_safe=False,
             ),
         ),
         expected=ExpectedObservation(
@@ -296,14 +303,19 @@ AGENT_EVAL_CASES = (
                     error_code=None,
                 ),
                 ToolTraceObservation(
-                    call_id=PLACES_CALL.id,
-                    tool_name=PLACES_CALL.name,
+                    call_id=AMAP_TEXT_SEARCH_CALL.id,
+                    tool_name=AMAP_TEXT_SEARCH_CALL.name,
                     status="success",
                     error_code=None,
                 ),
             ),
             provider_calls=2,
-            event_types=None,
+            event_types=(
+                "ToolStartedEvent",
+                "ToolCompletedEvent",
+                "ToolStartedEvent",
+                "ToolCompletedEvent",
+            ),
             event_counts=(
                 ("ToolCompletedEvent", 2),
                 ("ToolStartedEvent", 2),
