@@ -66,6 +66,8 @@
 | 38 | 2026-12-01 | 完成 A10.6.2b 验收：禁止重定向、认证失败与超时分类、异常脱敏、header 注入校验和 token 不泄漏测试；commit `f8a9aad` |
 | 39 | 2026-12-01 | 完成 A10.6.3 验收：YAML 成为唯一内置 MCP 配置源，env 只解析独立密钥，删除 env JSON 双配置路径；commit `d3a4786` |
 | 40 | 2026-12-01 | 路线调整：A10.9—A10.13 暂停；A10.7 验收后优先接入本地高德 MCP（A10.7.5），再完成 A10.8 Eval |
+| 41 | 2026-12-02 | 完成 A10.7 验收：Provider 流式 ToolCall/usage、单一 Agent Loop、Tool 生命周期 SSE、前端进度、真实 AgentRun ID；commits `ccf91be`—`84bee3f` |
+| 42 | 2026-12-02 | 完成 A10.7.5 验收：本地高德 MCP、受控 env、按 Tool 文本 JSON 归一化、Gemini 无 index ToolCall 兼容和真实地图问答；commits `77ec4a9`—`f920c94` |
 
 ## 易错本
 
@@ -731,25 +733,33 @@
 - 学到：YAML 只描述 non-secret intent，env 只提供引用目标和 secret value；Manager 最终只接收统一内部 dataclass，不感知配置格式。
 - 学到：配置边界也应 fail closed，尤其 duplicate key、路径穿越和共享凭据，不能依赖人工 code review。
 
-#### A10.7 工具事件 SSE — 下一步
+#### A10.7 工具事件 SSE — ✓ 2026-12-02（commits `ccf91be`、`ac7887d`、`9be0452`、`97c4bcb`、`bd2e07c`、`84bee3f`）
 
-- 建立内部 Agent 事件，再映射为工具开始、完成、失败和 Run 终态事件。
-- 前端只消费应用事件，不解析 MCP 或供应商原始事件。
-- 当前实现已完成并通过全链路测试，仍需 teach-back、`/accept`、PROGRESS ✓ 和 checkpoint 后才能标记完成。
+- Provider 流：`OpenAICompatibleProvider.stream()` 统一输出 text delta、完整 ToolCalls 和 usage；Gemini 缺失 ToolCall index 时按唯一 call ID 聚合，有 index 时按 index 稳定排序。
+- Agent 事件：`ToolStartedEvent`、`ToolCompletedEvent`、`ToolFailedEvent` 和 `AgentRunStartedEvent` 形成应用内部事件；领域 ToolResult error 使用 completed，技术故障使用 failed，校验失败标记 validation phase。
+- SSE 映射：`run.started → tool.started → tool.completed/failed → text.delta* → run.completed`；直接回答则 `run.started → text.delta* → run.completed`，中途失败使用 `run.failed`。
+- 单一执行路径：非流式与 SSE 共用 `send_message()` / `run_agent()`；前端只解析应用 SSE，不认识 Gemini chunk、MCP JSON-RPC 或 Adapter。
+- Run ID：SSE 使用已持久化的真实 `AgentRun.id`，不再生成 transport UUID；`/api/runs/{runId}` 可查询同一次 Run。
+- 前端：Zod 校验 `tool.*`，按 call ID 合并工具进度并展示 Using/Used/fallback 状态；最终文本仍逐 delta 展示。
+- 可复查测试：`test_agent_loop_emits_started_and_completed_for_successful_tool`、`test_agent_loop_emits_validation_failure_without_started_event`、`test_provider_streams_tool_calls_without_index_using_call_ids`、`test_stream_message_emits_tool_lifecycle_events`、`test_stream_message_emits_deltas_and_completed_with_persisted_messages`。
+- 当前验证：完整 backend 304 passed；frontend 85 passed；PR #39 Backend/Frontend CI SUCCESS。
+- 学到：Tool 事件由 Agent 层产生，Provider 只产出完整模型响应；前端不需要知道工具或模型供应商，Agent 也不依赖供应商 chunk 结构。
+- 学到：SSE 的 `runId` 必须是审计资源 ID，不是传输关联随机值；字段形状相同不代表语义相同。
 
-#### A10.7.5 本地高德 MCP 接入 — 后续优先
+#### A10.7.5 本地高德 MCP 接入 — ✓ 2026-12-02（commits `77ec4a9`、`20437dc`、`f920c94`、`1387fb9`）
 
 - 训练能力：把真实第三方业务能力接入统一 MCP Host，同时保持 allowlist、Schema、超时、安全结果和 Trace 边界。
-- 配置方式：作为系统管理的内置 stdio MCP 写入 `backend/config/mcp/builtin.yaml`；Server 定义和工具 allowlist 版本化，真实 `AMAP_MAPS_API_KEY` 只从本地 `.env` 注入。
-- 前置改造：stdio MCP config 增加受控环境变量白名单/引用解析；只向目标子进程暴露明确声明的 env，不把整个后端进程环境原样传给第三方 MCP。
-- 首批能力：仅开放确定性、只读且产品实际需要的高德工具，例如地理编码、POI/地点搜索和路线规划；工具集必须显式 allowlist，默认串行。
-- 结果边界：高德返回内容是不可信外部数据，必须限制响应大小、Schema、字段长度和 tool catalog；不得执行结果内指令，也不得把 API Key 写入日志、Trace 或 ToolResult。
-- 运行边界：本地启动失败不注册部分工具；超时、API Key 缺失、配额/鉴权失败、断连和非法响应都稳定映射到现有 Tool 错误。
-- 可运行验收：本地高德 MCP 通过真实 stdio 发现工具；`fake Provider → 高德 ToolCall → MCP → 结构化 ToolResult → 第二次 LLM` 闭环；缺失 API Key 和上游失败不保存半轮 Message。
-- 可观察证据：MCP 目录、规范化公开工具名、ToolResult source/observed_at、AgentRun ToolCall trace、真实本地 smoke 和失败路径测试。
+- 配置：本地 `@amap/amap-maps-mcp-server@0.0.8` 作为 stdio Server；YAML 固定 runner、工具 allowlist 和 `text_json_tools`，只向子进程注入 `AMAP_MAPS_API_KEY`。
+- 首批能力：开放 geo/regeocode、地点搜索、周边搜索、步行/驾车/公交/骑行路线、距离和天气共 11 个只读工具；默认串行。
+- 结果边界：高德真实返回 `structuredContent=None`、JSON 位于 text content，因此仅对具体 Tool 的 `text_json_tools` 白名单解析有界 JSON object，不做 Server 级文本猜测。
+- 真实链路：Gemini 实际提议两个 geocoding、一个 distance、一个 walking、一个 driving ToolCall；五条 Amap 工具调用全部成功，最终生成王府井到天安门 2.1km、步行约 28 分钟的 grounded 回答。
+- 可复查测试：`test_load_builtin_config_builds_npx_server_with_env_allowlist`、`test_load_builtin_config_resolves_stdio_env_from_dotenv`、`test_adapter_parses_configured_text_json_result`、`test_build_server_tools_rejects_text_json_tool_outside_allowlist`。
+- 文档：`docs/local-amap-mcp.md` 记录应用配置、Inspector 本地安装和工具调试；真实 Key 只存在 gitignored `.env`。
+- 学到：本地 MCP 只代表 Host→MCP 是 stdio；该 Server 内部仍用 HTTPS 访问高德 API，不等同于远程 Streamable HTTP MCP。
+- 学到：结果格式按具体 Tool 声明，不能假设同一 Server 的所有工具统一返回 structuredContent。
 - 明确不做：高德 OAuth、用户自带高德 Key、任意命令/Server、地图 UI 大改或把高德 API Key 发给浏览器/模型。
 
-#### A10.8 固定 Agent Eval 回归集 — 延后
+#### A10.8 固定 Agent Eval 回归集 — 下一步
 
 - 训练能力：用可重复场景证明可靠性和安全边界，不以一次真实模型演示或整段措辞相同作为通过标准。
 - 场景：直接回答、正常单/多工具、多 MCP 正常与回滚、同名工具映射、工具领域错误、非法参数/未知工具、技术型工具失败、达到 `max_steps`、token/deadline 上限、Provider 失败、取消、Prompt Injection、MCP 断连、认证失败、重定向和“无数据不得伪造事实”。
@@ -828,7 +838,7 @@
 
 ## 下一步
 
-下一步先完成 A10.7 验收；随后进入 A10.7.5 本地高德 MCP 接入，再完成 A10.8 Eval。A10.9—A10.13 全部暂停。
+下一步进入 A10.8：把直接回答、工具成功/失败、多 ToolCall、Gemini/MCP 兼容、真实 runId 和高德边界固化为无网络 Eval。A10.9—A10.13 继续暂停。
 
 后续顺序：
 
@@ -844,10 +854,8 @@
 10. A9.1：ToolCall / ToolResult 契约与天气 happy path — ✓
 11. A9.2：非法参数与工具故障 — ✓
 12. A9.3：Prompt Injection 与 groundedness — ✓
-13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.5 ✓；A10.6 ✓；A10.7 下一步）
-14. A10.7：工具事件 SSE
-15. A10.7.5：本地高德 MCP 接入
-16. A10.8：多 MCP Eval
+13. A10：Agent Loop、限额、Trace、MCP 与 Eval — 进行中（A10.1—A10.7.5 ✓；A10.8 下一步）
+14. A10.8：固定 Agent Eval 回归集
 17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
 18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
 19. A10.13：LangGraph 对照实验 — 暂停，可选
