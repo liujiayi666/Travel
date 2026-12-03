@@ -23,21 +23,31 @@ type Story = StoryObj<typeof meta>;
 export const SignIn: Story = {};
 
 export const CreateAccount: Story = {
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
+  play: async () => {
+    const dialog = await within(document.body).findByRole("dialog");
+    const modal = within(dialog);
+
     await userEvent.click(
-      canvas.getByRole("button", { name: "Create an account" }),
+      modal.getByRole("button", { name: "Create an account" }),
     );
     await expect(
-      canvas.getByRole("heading", { name: "Create your account" }),
+      await modal.findByRole("heading", {
+        name: "Create your account",
+      }),
     ).toBeVisible();
   },
 };
 
 export const ValidationError: Story = {
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Sign in" }));
-    await expect(canvas.getByText("Invalid email address")).toBeVisible();
+  play: async () => {
+    const dialog = await within(document.body).findByRole("dialog");
+    const modal = within(dialog);
+
+    await userEvent.click(
+      modal.getByRole("button", { name: "Sign in" }),
+    );
+    await expect(
+      await modal.findByText("Invalid email address"),
+    ).toBeVisible();
   },
 };
