@@ -33,11 +33,11 @@ export const getConversationList = async (): Promise<ConversationListResponse> =
 //获取指定对话的messages 记录
 export const getConversationMessageList = async (
   conversationId: string,
-  { limit, offset }: ConversationMessagesRequest = {},
+  { limit, cursor }: ConversationMessagesRequest = {},
 ): Promise<ConversationMessagesResponse> => {
   const params = new URLSearchParams();
   if (limit !== undefined) params.set("limit", String(limit));
-  if (offset !== undefined) params.set("offset", String(offset));
+  if (cursor !== undefined) params.set("cursor", cursor);
   const query = params.size > 0 ? `?${params.toString()}` : "";
 
   return getJson(
