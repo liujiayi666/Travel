@@ -121,11 +121,12 @@
 }
 
 .centeredSection {
-  justify-content: center;
+  justify-content: flex-start;
 }
 
 .centeredSection .conversation {
   flex: 0 0 auto;
+  margin-top: auto;
   padding: 0 var(--chat-inline-padding);
   overflow: visible;
 }
@@ -301,6 +302,7 @@
 }
 
 .centeredSection .composerArea {
+  margin-bottom: auto;
   padding:
     var(--space-7)
     var(--chat-inline-padding)
