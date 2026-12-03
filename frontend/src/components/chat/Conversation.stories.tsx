@@ -13,7 +13,15 @@ const meta = {
   },
   decorators: [
     (Story) => (
-      <div style={{ width: 720, minHeight: 420 }}>
+      <div
+        style={{
+          display: "flex",
+          width: 720,
+          height: 420,
+          minHeight: 0,
+          overflow: "hidden",
+        }}
+      >
         <Story />
       </div>
     ),
