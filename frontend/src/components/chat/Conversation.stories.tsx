@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
 import { expect, waitFor, within } from "storybook/test";
 
 import { Conversation } from "./Conversation";
+import type { ChatMessage } from "./types";
 
 const meta = {
   title: "Chat/Conversation",
@@ -23,6 +25,51 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+const makeLongHistory = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `long-history-${index + 1}`,
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content:
+      index % 2 === 0
+        ? `Plan stop ${Math.floor(index / 2) + 1}.`
+        : `Recommendation for stop ${Math.floor(index / 2) + 1}.`,
+  }));
+
+const ScrollAnchorHarness = () => {
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    Array.from({ length: 60 }, (_, index) => ({
+      id: `current-${index + 1}`,
+      role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      content: `Initial message ${index + 1}`,
+    })),
+  );
+
+  return (
+    <div style={{ display: "flex", height: 420 }}>
+      <Conversation
+        auth={{ status: "anonymous" }}
+        messages={messages}
+        olderMessages={{
+          status: "ready",
+          load: () => {
+            setMessages((current) => [
+              ...Array.from({ length: 20 }, (_, index) => ({
+                id: `older-${index + 1}`,
+                role:
+                  index % 2 === 0
+                    ? ("user" as const)
+                    : ("assistant" as const),
+                content: `Older message ${index + 1}`,
+              })),
+              ...current,
+            ]);
+          },
+        }}
+      />
+    </div>
+  );
+};
 
 export const Empty: Story = {};
 
@@ -101,5 +148,80 @@ export const SendError: Story = {
   args: {
     messages: [{ role: "user", content: "Plan a quiet trip to Kyoto." }],
     sendError: "Language model request timed out",
+  },
+};
+
+export const LongHistory500: Story = {
+  args: {
+    messages: makeLongHistory(500),
+  },
+};
+
+export const StressHistory1000: Story = {
+  args: {
+    messages: makeLongHistory(1000),
+  },
+};
+
+export const ManualScrollAnchoring: Story = {
+  args: {
+    messages: makeLongHistory(40),
+    olderMessages: {
+      status: "ready",
+      load: async () => {},
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const conversation = canvasElement.querySelector("section");
+
+    await waitFor(() => {
+      expect(conversation).not.toBeNull();
+      expect(getComputedStyle(conversation as Element).overflowAnchor).toBe("none");
+    });
+  },
+};
+
+export const PreservesVisibleMessageWhenLoadingOlder: Story = {
+  render: () => <ScrollAnchorHarness />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const conversation = canvasElement.querySelector("section") as HTMLElement;
+
+    await waitFor(() => {
+      expect(conversation.scrollHeight).toBeGreaterThan(conversation.clientHeight);
+    });
+
+    conversation.scrollTop = 50;
+    conversation.dispatchEvent(new Event("scroll"));
+
+    const visibleMessage = Array.from(
+      conversation.querySelectorAll("article"),
+    ).find((message) => {
+      const rect = message.getBoundingClientRect();
+      return (
+        rect.bottom > conversation.getBoundingClientRect().top &&
+        rect.top < conversation.getBoundingClientRect().bottom
+      );
+    });
+
+    expect(visibleMessage).toBeDefined();
+    const initialTop = visibleMessage!.getBoundingClientRect().top;
+    const initialScrollTop = conversation.scrollTop;
+    const initialScrollHeight = conversation.scrollHeight;
+
+    await waitFor(() => {
+      expect(canvas.getByText("Older message 1")).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(
+        Math.abs(visibleMessage!.getBoundingClientRect().top - initialTop),
+      ).toBeLessThan(1);
+      expect(conversation.scrollTop).toBeCloseTo(
+        initialScrollTop +
+          (conversation.scrollHeight - initialScrollHeight),
+        0,
+      );
+    });
   },
 };

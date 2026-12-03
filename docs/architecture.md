@@ -212,7 +212,7 @@ A8 学习级 baseline 的 Stop 语义是“客户端冻结、服务端丢弃”�
 
 后续需要“完整刷新后仍保留 stopped exchange”时，再引入显式取消握手：Message 增加 completed/cancelled 状态，SSE 增加 `run.cancelled`，新增 `POST /api/runs/{runId}/cancel` 和活跃 Run registry，由服务端原子保存 user 与 partial assistant。该优化不属于当前 A8 baseline。
 
-A8 的正常完成路径允许通过现有 query invalidation 重新读取服务端历史。`run.completed` 中的持久化 Message 已定义完整契约，但直接追加 infinite query 缓存、按 message ID 去重以及“发送成功后完全不执行历史 GET”统一由 A7.4.1 实现。
+A7.4.1 的正常完成路径直接消费 `run.completed` 中持久化的 user/assistant Message，并按 ID 合并到 infinite query 缓存；streaming 文本仍只属于 ChatRun，确认 `run.completed` 后才进入服务端状态缓存。正常发送不重新 GET 完整历史；仅缓存应用失败时保留同步失败提示，并通过显式重试重新读取服务端历史。
 
 ### 7.2 WebSocket 的真实用途
 
@@ -509,7 +509,7 @@ DELETE /api/trips/{tripId}
 ```text
 POST /api/conversations                A7 创建 Conversation，只返回 ConversationResource
 GET  /api/conversations                A7 读取当前用户的 Conversation 列表
-GET  /api/conversations/{id}/messages  A7 分页读取历史
+GET  /api/conversations/{id}/messages  A7 Cursor 分页读取历史
 POST /api/conversations/{id}/messages  A7 发送首条或后续 content，返回 assistant 回复
 POST /api/conversations/{id}/messages/stream  A8 同语义 SSE
 GET  /api/runs/{runId}                 A10.3 owner-scoped AgentRun 诊断
@@ -524,13 +524,15 @@ A6 的临时 `POST /api/chat` 已由 Conversation API 取代并从应用中移�
 
 首条与后续消息统一由 `POST /api/conversations/{id}/messages` 处理。后端完成 ownership 检查、读取有界历史、组装 system prompt、调用 Provider，并在同一事务中保存本轮 user/assistant Message；响应只返回本轮 assistant 回复。Message API 不判断是否首轮，也不修改 Conversation.title。AI 标题作为独立能力延后。前端负责自己的展示状态，包括发送中的占位和乐观更新，不能要求 Conversation API 代替 Message API 执行发送。
 
+Message History 使用 Cursor 分页：`GET /api/conversations/{id}/messages?limit=20&cursor=...` 返回 `{items, has_more, next_cursor}`。首次请求读取最新页，`items` 按消息时间升序；后续请求只把不透明 `next_cursor` 原样传回，服务端按 `(created_at, id)` 稳定边界读取更早页，不依赖 offset 或“本页是否已满”。格式化错误、跨 Conversation 复用 cursor 返回 422。Conversation List 当前仍使用 `limit/offset`，后续独立迁移。
+
 消息发送目前不做请求幂等。客户端因超时重试时可能重复调用 Provider 并产生重复消息；该风险在引入 `Idempotency-Key` 前必须显式保留。Conversation 与 Message 写接口都必须经过认证、Origin 检查和严格请求 DTO。
 
 同一 Conversation 的并发发送也暂未串行化：多个请求可能读取相同旧历史并分别调用 Provider。A7.6 使用数据库 processing lease 让每个 Conversation 同一时刻只有一个发送者，冲突请求返回 409；Provider 调用期间不持有数据库连接，租约到期后允许崩溃恢复。
 
 A8 复用同一 Conversation 语义增加 SSE，流式只改变传输和增量展示方式。A12 进一步治理长会话的分页、保留、摘要压缩与成本，不改变“后端拥有模型上下文”的所有权。
 
-A8 SSE baseline 与 A7.6 Conversation 并发串行化已经交付。A7.4.1 幂等、显式分页和直接缓存更新暂缓，核心学习主线继续进入 A9 Tool Contract 与 A10 Agent Loop。当前 baseline 仍不自动重连、不自动重发，浏览器断线只表示结果未知；只有完成幂等键和事件恢复设计后，才能承诺可恢复的流式运行。
+A8 SSE baseline、A7.6 Conversation 并发串行化以及 A7.4.1 的 Message Cursor 分页/直接缓存更新已经交付。A7.4.1 的创建与发送幂等键、响应丢失后的结果恢复和认证 mutation 对齐仍暂缓。当前 baseline 不自动重连、不自动重发，浏览器断线只表示结果未知；只有完成幂等键和事件恢复设计后，才能承诺可恢复的流式运行。
 
 需要流式回答时，第一版可用 POST + `fetch()` 读取 `ReadableStream`。需要自动重连和任务恢复时，再演进为“POST 创建 Run + GET EventSource 订阅事件”。
 

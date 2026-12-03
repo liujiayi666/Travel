@@ -11,7 +11,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from anyio import CancelScope
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.context import AgentRuntimeContext
@@ -43,6 +43,11 @@ from app.conversations.errors import (
     ConversationNotFoundError,
 )
 from app.conversations.models import Conversation, Message
+from app.conversations.pagination import (
+    MessageCursor,
+    decode_message_cursor,
+    encode_message_cursor,
+)
 from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
@@ -115,6 +120,13 @@ class MessageExchangeCompleted:
 
 
 @dataclass(frozen=True)
+class MessagePage:
+    items: list[Message]
+    has_more: bool
+    next_cursor: str | None
+
+
+@dataclass(frozen=True)
 class SendMessageResult:
     message: LlmAssistantMessage
     run_id: uuid.UUID
@@ -152,8 +164,8 @@ async def list_messages(
     conversation_id: uuid.UUID,
     user_id: uuid.UUID,
     limit: int = 10,
-    offset: int = 0,
-) -> list[Message]:
+    cursor: str | None = None,
+) -> MessagePage:
     """List messages for an owned conversation with pagination."""
     owned_conversation_id = await session.scalar(
         select(Conversation.id).where(
@@ -164,11 +176,72 @@ async def list_messages(
     if owned_conversation_id is None:
         raise ConversationNotFoundError()
 
-    return await _list_recent_messages(
+    decoded_cursor = (
+        decode_message_cursor(cursor, conversation_id=conversation_id)
+        if cursor is not None
+        else None
+    )
+
+    return await _list_message_page(
         session,
         conversation_id=conversation_id,
         limit=limit,
-        offset=offset,
+        cursor=decoded_cursor,
+    )
+
+
+async def _list_message_page(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    limit: int,
+    cursor: MessageCursor | None,
+) -> MessagePage:
+    conditions = [Message.conversation_id == conversation_id]
+    if cursor is not None:
+        conditions.append(
+            or_(
+                Message.created_at < cursor.created_at,
+                and_(
+                    Message.created_at == cursor.created_at,
+                    Message.id < cursor.message_id,
+                ),
+            )
+        )
+
+    messages = (
+        await session.scalars(
+            select(Message)
+            .where(*conditions)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(limit + 1)
+        )
+    ).all()
+    has_more = len(messages) > limit
+    visible_messages = list(messages[:limit])
+
+    if not visible_messages:
+        return MessagePage(items=[], has_more=False, next_cursor=None)
+
+    visible_messages.reverse()
+    oldest_message = visible_messages[0]
+    next_cursor = (
+        encode_message_cursor(
+            MessageCursor(
+                version=1,
+                conversation_id=conversation_id,
+                created_at=oldest_message.created_at,
+                message_id=oldest_message.id,
+            )
+        )
+        if has_more
+        else None
+    )
+
+    return MessagePage(
+        items=visible_messages,
+        has_more=has_more,
+        next_cursor=next_cursor,
     )
 
 

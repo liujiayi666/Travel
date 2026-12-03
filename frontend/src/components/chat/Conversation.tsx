@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import type { AuthState } from "@/components/auth";
 import styles from "./Chat.module.css";
@@ -6,12 +6,23 @@ import { MessageContent } from "./MessageContent";
 import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 import type { ChatMessage } from "./types";
 
+const BOTTOM_STICK_THRESHOLD_PX = 120;
+
+type LoadOlderMessages = () => Promise<unknown> | void;
+
+export type OlderMessagesState =
+  | { status: "unavailable" }
+  | {
+      status: "ready" | "loading" | "error";
+      load: LoadOlderMessages;
+    };
+
+const NO_OLDER_MESSAGES: OlderMessagesState = { status: "unavailable" };
+
 interface ConversationProps {
   auth: AuthState;
   messages?: readonly ChatMessage[];
-  hasOlderMessages?: boolean;
-  isLoadingOlderMessages?: boolean;
-  onLoadOlderMessages?: () => void;
+  olderMessages?: OlderMessagesState;
   isSending?: boolean;
   toolStatus?: string | null;
   sendError?: string | null;
@@ -25,9 +36,7 @@ interface ConversationProps {
 export const Conversation = ({
   auth,
   messages = [],
-  hasOlderMessages = false,
-  isLoadingOlderMessages = false,
-  onLoadOlderMessages,
+  olderMessages = NO_OLDER_MESSAGES,
   isSending = false,
   toolStatus = null,
   sendError = null,
@@ -39,7 +48,17 @@ export const Conversation = ({
 }: ConversationProps) => {
   const conversationRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const historySentinelRef = useRef<HTMLDivElement>(null);
   const shouldStickToBottomRef = useRef(true);
+  const pendingScrollAnchorRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+  } | null>(null);
+  const loadingOlderRequestRef = useRef(false);
+  const isLoadingOlderMessages = olderMessages.status === "loading";
+  const olderMessagesError = olderMessages.status === "error";
+  const onLoadOlderMessages =
+    olderMessages.status === "unavailable" ? undefined : olderMessages.load;
   const latestMessage = messages.at(-1);
   const latestMessageKey = latestMessage
     ? latestMessage.id ?? `${latestMessage.role}:${latestMessage.content}`
@@ -49,6 +68,24 @@ export const Conversation = ({
   useLayoutEffect(() => {
     const previousLatestMessageKey = previousLatestMessageKeyRef.current;
     previousLatestMessageKeyRef.current = latestMessageKey;
+    const conversation = conversationRef.current;
+
+    if (!conversation) {
+      return;
+    }
+
+    const pendingScrollAnchor = pendingScrollAnchorRef.current;
+    if (pendingScrollAnchor && !isLoadingOlderMessages) {
+      conversation.scrollTo({
+        top:
+          pendingScrollAnchor.scrollTop +
+          conversation.scrollHeight -
+          pendingScrollAnchor.scrollHeight,
+        behavior: "auto",
+      });
+      pendingScrollAnchorRef.current = null;
+      return;
+    }
 
     if (
       latestMessageKey === null ||
@@ -58,13 +95,95 @@ export const Conversation = ({
       return;
     }
 
-    const conversation = conversationRef.current;
+    if (
+      previousLatestMessageKey !== null &&
+      !shouldStickToBottomRef.current
+    ) {
+      return;
+    }
+
     shouldStickToBottomRef.current = true;
-    conversation?.scrollTo({
+    conversation.scrollTo({
       top: conversation.scrollHeight,
       behavior: "auto",
     });
-  }, [isLoadingOlderMessages, latestMessageKey]);
+  }, [
+    isLoadingOlderMessages,
+    latestMessageKey,
+    messages.length,
+  ]);
+
+  const beginLoadingOlderMessages = () => {
+    const conversation = conversationRef.current;
+
+    if (
+      !conversation ||
+      olderMessages.status === "unavailable" ||
+      isLoadingOlderMessages ||
+      loadingOlderRequestRef.current ||
+      !onLoadOlderMessages
+    ) {
+      return;
+    }
+
+    loadingOlderRequestRef.current = true;
+    shouldStickToBottomRef.current = false;
+    pendingScrollAnchorRef.current = {
+      scrollHeight: conversation.scrollHeight,
+      scrollTop: conversation.scrollTop,
+    };
+
+    try {
+      const result = onLoadOlderMessages();
+      if (result) {
+        void result.finally(() => {
+          loadingOlderRequestRef.current = false;
+        });
+      } else {
+        loadingOlderRequestRef.current = false;
+      }
+    } catch {
+      loadingOlderRequestRef.current = false;
+      pendingScrollAnchorRef.current = null;
+    }
+  };
+
+  const requestOlderMessagesFromEffect = useEffectEvent(
+    () => {
+      if (!olderMessagesError) {
+        beginLoadingOlderMessages();
+      }
+    },
+  );
+
+  useEffect(() => {
+    const conversation = conversationRef.current;
+    const sentinel = historySentinelRef.current;
+
+    if (
+      !conversation ||
+      !sentinel ||
+      olderMessages.status === "unavailable" ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          requestOlderMessagesFromEffect();
+        }
+      },
+      {
+        root: conversation,
+        rootMargin: "160px 0px 0px",
+      },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [olderMessages.status]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -110,7 +229,7 @@ export const Conversation = ({
           conversation.scrollHeight -
             conversation.scrollTop -
             conversation.clientHeight <
-          80;
+          BOTTOM_STICK_THRESHOLD_PX;
       }}
     >
       <div ref={contentRef} className={styles.conversationContent}>
@@ -166,17 +285,31 @@ export const Conversation = ({
           </div>
         )}
 
-        {!historyError && hasOlderMessages && onLoadOlderMessages && (
-          <button
-            type="button"
-            className={styles.loadOlderButton}
-            disabled={isLoadingOlderMessages}
-            onClick={onLoadOlderMessages}
-          >
-            {isLoadingOlderMessages
-              ? "Loading older messages…"
-              : "Load older messages"}
-          </button>
+        {!historyError && olderMessages.status !== "unavailable" && (
+          <>
+            <div
+              ref={historySentinelRef}
+              className={styles.historySentinel}
+              aria-hidden="true"
+            />
+            {olderMessagesError && (
+              <p className={styles.loadOlderError} role="alert">
+                Could not load older messages. Try again.
+              </p>
+            )}
+            <button
+              type="button"
+              className={styles.loadOlderButton}
+              disabled={isLoadingOlderMessages}
+              onClick={beginLoadingOlderMessages}
+            >
+              {isLoadingOlderMessages
+                ? "Loading older messages…"
+                : olderMessagesError
+                  ? "Retry older messages"
+                  : "Load older messages"}
+            </button>
+          </>
         )}
 
         {!historyError &&

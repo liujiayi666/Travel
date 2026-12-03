@@ -9,6 +9,7 @@ import {
 
 import type { MessageStreamEvent } from "./types";
 import {
+  getConversationMessageList,
   parseMessagesStreamEvent,
   streamMessage,
 } from "./requests";
@@ -323,6 +324,43 @@ describe("streamMessage", () => {
         body: JSON.stringify({ content: "杭州玩两天" }),
         signal: controller.signal,
       }),
+    );
+  });
+});
+
+describe("getConversationMessageList", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("passes the opaque cursor without changing it", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [],
+          has_more: false,
+          next_cursor: null,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    await getConversationMessageList(conversationId, {
+      limit: 20,
+      cursor: "opaque_cursor-value",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/conversations/${conversationId}/messages?limit=20&cursor=opaque_cursor-value`,
+      expect.anything(),
     );
   });
 });

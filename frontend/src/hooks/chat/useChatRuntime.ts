@@ -5,6 +5,9 @@ import { useNavigate } from "react-router";
 import {
   useConversationMessages,
   conversationKeys,
+  flattenMessageHistory,
+  mergeCompletedExchange,
+  type MessageHistoryCache,
   useCreateConversationMutation,
   type MessageStreamEvent,
   MessageStreamEventType,
@@ -49,12 +52,88 @@ export const useChatRuntime = (
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const createMutation = useCreateConversationMutation();
-  const messagesQuery = useConversationMessages(userId, conversationId);
   const mountedRef = useRef(false);
 
   const run = useChatRuntimeStore((state) =>
     userId ? findRunForConversation(state.runsById, conversationId) : undefined,
   );
+  const messagesQuery = useConversationMessages(
+    userId,
+    conversationId,
+    {
+      backgroundRefetch:
+        run && isActivePhase(run) ? "paused" : "enabled",
+    },
+  );
+
+  const applyCompletedExchange = async (
+    pendingRun: ChatRun,
+    completedEvent: Extract<
+      MessageStreamEvent,
+      { type: typeof MessageStreamEventType.RunCompleted }
+    >,
+  ) => {
+    if (!pendingRun.conversationId) {
+      return;
+    }
+
+    const completedMessages =
+      completedEvent.userMessage.conversationId === pendingRun.conversationId &&
+      completedEvent.assistantMessage.conversationId === pendingRun.conversationId
+        ? ([completedEvent.userMessage, completedEvent.assistantMessage] as const)
+        : null;
+
+    if (completedMessages === null) {
+      useChatRuntimeStore
+        .getState()
+        .markSyncFailed(
+          pendingRun.id,
+          "The message was sent, but the returned messages did not match this conversation.",
+        );
+      return;
+    }
+
+    try {
+      const queryKey = conversationKeys.messages(
+        userId ?? "anonymous",
+        pendingRun.conversationId,
+      );
+      await queryClient.cancelQueries({ queryKey });
+
+      const currentRun = useChatRuntimeStore.getState().runsById[pendingRun.id];
+      if (!currentRun || currentRun.phase !== "syncing-history") {
+        return;
+      }
+
+      queryClient.setQueryData<MessageHistoryCache>(queryKey, (cache) =>
+        mergeCompletedExchange(cache, completedMessages),
+      );
+      void queryClient.invalidateQueries({
+        queryKey: conversationKeys.lists(userId ?? "anonymous"),
+      });
+      useChatRuntimeStore.getState().removeRun(pendingRun.id);
+    } catch (error) {
+      const runStillExists = Boolean(
+        useChatRuntimeStore.getState().runsById[pendingRun.id],
+      );
+      if (!runStillExists) {
+        return;
+      }
+
+      const message = isUnauthorized(error)
+        ? "Please sign in again."
+        : getRuntimeErrorMessage(
+            error,
+            "The message was sent, but the conversation could not be updated.",
+          );
+
+      useChatRuntimeStore.getState().markSyncFailed(pendingRun.id, message);
+
+      if (isUnauthorized(error)) {
+        onAuthRequired();
+      }
+    }
+  };
 
   const synchronizePendingRun = async (pendingRun: ChatRun) => {
     if (!pendingRun.conversationId) {
@@ -102,6 +181,14 @@ export const useChatRuntime = (
     if (!pendingRun.conversationId) {
       return;
     }
+
+    await queryClient.cancelQueries({
+      queryKey: conversationKeys.messages(
+        userId ?? "anonymous",
+        pendingRun.conversationId,
+      ),
+    });
+
     let serverRunId: string | null = null;
     let terminalEvent: MessageStreamEvent | null = null;
     let streamError: unknown = null;
@@ -215,7 +302,7 @@ export const useChatRuntime = (
       }
 
       store.markSyncing(pendingRun.id);
-      await synchronizePendingRun(pendingRun);
+      await applyCompletedExchange(pendingRun, terminalEvent);
       return;
     }
 
@@ -403,17 +490,18 @@ export const useChatRuntime = (
 
   return {
     run,
-    messages: [...(messagesQuery.data?.pages ?? [])].reverse().flat(),
+    messages: flattenMessageHistory(messagesQuery.data),
     historyState: (!userId || !conversationId
       ? { status: "idle" }
       : messagesQuery.isPending
         ? { status: "loading" }
-        : messagesQuery.isError
+        : messagesQuery.isError && (messagesQuery.data?.pages.length ?? 0) === 0
           ? { status: "error", error: messagesQuery.error }
           : { status: "ready" }) satisfies HistoryState,
     retryHistory: messagesQuery.refetch,
     hasOlderMessages: messagesQuery.hasNextPage,
     isLoadingOlderMessages: messagesQuery.isFetchingNextPage,
+    olderMessagesError: messagesQuery.isFetchNextPageError,
     loadOlderMessages: messagesQuery.fetchNextPage,
     isBusy: Boolean(run && isActivePhase(run)),
     syncFailed: run?.phase === "sync-failed",

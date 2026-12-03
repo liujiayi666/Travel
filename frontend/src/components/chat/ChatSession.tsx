@@ -16,7 +16,10 @@ import {
   type ComposerPhase,
   type ComposerState,
 } from "./Composer";
-import { Conversation } from "./Conversation";
+import {
+  Conversation,
+  type OlderMessagesState,
+} from "./Conversation";
 import { MobileNavigationToggle } from "./MobileNavigationToggle";
 import type { ChatMessage } from "./types";
 
@@ -73,6 +76,13 @@ export const ChatSession = ({
     }
   }
   const visibleMessages = [...runtime.messages, ...pendingMessages];
+  const olderMessages: OlderMessagesState = !runtime.hasOlderMessages
+    ? { status: "unavailable" }
+    : runtime.isLoadingOlderMessages
+      ? { status: "loading", load: runtime.loadOlderMessages }
+      : runtime.olderMessagesError
+        ? { status: "error", load: runtime.loadOlderMessages }
+        : { status: "ready", load: runtime.loadOlderMessages };
   const latestToolActivity = runtime.run?.toolActivities?.at(-1);
   const toolStatus =
     latestToolActivity?.status === "started"
@@ -143,11 +153,7 @@ export const ChatSession = ({
   const conversationState: ComponentProps<typeof Conversation> = {
     auth,
     messages: visibleMessages,
-    hasOlderMessages: runtime.hasOlderMessages,
-    isLoadingOlderMessages: runtime.isLoadingOlderMessages,
-    onLoadOlderMessages: () => {
-      void runtime.loadOlderMessages();
-    },
+    olderMessages,
     isSending: runtime.isSending && runtime.streamingText.length === 0,
     toolStatus,
     sendError,
@@ -183,7 +189,10 @@ export const ChatSession = ({
         />
       }
     >
-      <Conversation {...conversationState} />
+      <Conversation
+        key={conversationId ?? "new-chat"}
+        {...conversationState}
+      />
       <Composer state={composerState} actions={composerActions} />
     </ChatLayout>
   );
