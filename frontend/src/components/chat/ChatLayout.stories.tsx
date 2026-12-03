@@ -112,6 +112,20 @@ export const Anonymous: Story = {
           "::before",
         ).display,
       ).toBe("none");
+
+      const section = canvasElement.querySelector<HTMLElement>(
+        '[data-chat-layout="empty"]',
+      );
+      const header = canvasElement.querySelector("header");
+
+      expect(section).not.toBeNull();
+      expect(header).not.toBeNull();
+      expect(
+        Math.abs(
+          (header?.getBoundingClientRect().top ?? 0) -
+            (section?.getBoundingClientRect().top ?? 0),
+        ),
+      ).toBeLessThan(1);
     });
   },
 };
