@@ -33,12 +33,12 @@ export const Sidebar = (props: SidebarContentProps) => {
     <SidebarExpanded
       {...props}
       collapseAction={
-        layoutMode !== "mobile"
-          ? {
+        layoutMode === "mobile"
+          ? undefined
+          : {
               label: "Collapse sidebar",
               onToggle: toggleSidebar,
             }
-          : undefined
       }
     />
   );

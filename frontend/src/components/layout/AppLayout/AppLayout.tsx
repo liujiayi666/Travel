@@ -10,6 +10,7 @@ import { Content } from "./Content";
 import { navigation } from "./Sidebar/navigation";
 import { Sidebar, type RecentChatsState } from "./Sidebar";
 import { ApiError } from "@/shared/api/client";
+import type { AppOutletContext } from "@/routes/outletContext";
 
 export const AppLayout = () => {
   const auth = useAuth();
@@ -27,6 +28,12 @@ export const AppLayout = () => {
   } = useConversationList(currentUserId);
 
   const activeChatId = routeConversationId ?? null;
+  const activeChatTitle =
+    routeConversationId === undefined
+      ? "New chat"
+      : conversations?.find(
+          (conversation) => conversation.id === routeConversationId,
+        )?.title ?? "Chat";
   const activeNavigationId =
     routeConversationId === undefined
       ? "new chat"
@@ -112,7 +119,13 @@ export const AppLayout = () => {
       }
     >
       <Content>
-        <Outlet />
+        <Outlet
+          context={
+            {
+              chatTitle: activeChatTitle,
+            } satisfies AppOutletContext
+          }
+        />
       </Content>
     </AppShell>
   );

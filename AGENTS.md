@@ -51,6 +51,7 @@ Review the proposed diff against the target branch. Prioritize defects introduce
 - Data integrity: transaction boundaries, rollback behavior, foreign keys, uniqueness, nullability, deletion behavior, and concurrent requests.
 - API contracts: request/response schemas, status codes, error mapping, pagination, and backward compatibility.
 - Reliability: async cancellation, resource/session/client lifecycle, timeouts, retries, and cleanup.
+- Scrolling: every changed container using `overflow: auto`, `scroll`, or `overlay` must use the shared scrollbar style from `frontend/src/shared/styles/scrollbar.module.css`; check textarea, code blocks, tables, Modal, Flyout, Sidebar, and Chat conversation, and verify rounded parents clip the scrollbar correctly.
 - Tests: check whether changed behavior has meaningful tests, especially failure paths and authorization boundaries. Missing tests are a finding only when they leave a concrete high-risk behavior unverified.
 - Operations: configuration defaults, environment-variable validation, startup/shutdown behavior, and logging without secrets or private content.
 

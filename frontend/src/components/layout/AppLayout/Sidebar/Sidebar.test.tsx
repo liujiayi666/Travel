@@ -7,6 +7,7 @@ import composeIconUrl from "../../../../../assets/icons/compose.svg?url";
 import { Sidebar } from "./Sidebar";
 import type { RecentChatsState } from "./Sidebar.types";
 import { useResponsiveNavigationStore } from "@/store/layout";
+import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 
 const renderSidebar = (recentChats: RecentChatsState) =>
   render(
@@ -58,6 +59,19 @@ describe("Sidebar recent chats", () => {
     expect(
       screen.getByText("Start a new chat to see it here."),
     ).toBeInTheDocument();
+    const brand = document.querySelector('[data-sidebar-header="true"]');
+    const workspace = document.querySelector(
+      '[data-sidebar-workspace="true"]',
+    );
+    const recentScroll = document.querySelector(
+      '[data-sidebar-scroll="recent-chats"]',
+    );
+
+    expect(brand?.parentElement).not.toHaveClass(
+      scrollbarStyles.scrollbar,
+    );
+    expect(recentScroll).toHaveClass(scrollbarStyles.scrollbar);
+    expect(recentScroll?.contains(workspace)).toBe(false);
   });
 
   it("announces loading and error states", () => {
@@ -89,8 +103,13 @@ describe("Sidebar recent chats", () => {
     );
   });
 
-  it("collapses to the icon rail and expands again", async () => {
+  it("expands from the icon rail and opens recent chats", async () => {
     const user = userEvent.setup();
+    useResponsiveNavigationStore.setState({
+      layoutMode: "desktop",
+      isSidebarCollapsed: true,
+    });
+
     renderSidebar({
       status: "ready",
       chats: [
@@ -102,10 +121,6 @@ describe("Sidebar recent chats", () => {
       ],
       emptyMessage: "Start a new chat to see it here.",
     });
-
-    await user.click(
-      screen.getByRole("button", { name: "Collapse sidebar" }),
-    );
 
     expect(
       screen.getByRole("button", { name: "Expand sidebar" }),
@@ -125,6 +140,7 @@ describe("Sidebar recent chats", () => {
     expect(
       screen.getByRole("button", { name: "Collapse sidebar" }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Travel Copilot")).toBeInTheDocument();
   });
 
   it("uses the collapsed rail UI in compact mode", async () => {
@@ -156,6 +172,7 @@ describe("Sidebar recent chats", () => {
     expect(
       screen.getByRole("button", { name: "Collapse sidebar" }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Travel Copilot")).toBeInTheDocument();
     expect(useResponsiveNavigationStore.getState().isOpen).toBe(false);
   });
 });

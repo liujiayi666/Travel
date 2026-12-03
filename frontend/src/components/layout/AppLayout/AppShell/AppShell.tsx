@@ -2,7 +2,6 @@ import { useEffect, type ReactNode } from "react";
 import {
   ResponsiveNavigationSidebar,
 } from "./ResponsiveNavigationSidebar";
-import { ResponsiveNavigationTopBar } from "./ResponsiveNavigationTopBar";
 import styles from "./AppShell.module.css";
 import {
   startResponsiveNavigationSync,
@@ -38,7 +37,6 @@ export const AppShell = ({ sidebar, children }: AppShellProps) => {
       <ResponsiveNavigationSidebar>{sidebar}</ResponsiveNavigationSidebar>
 
       <div className={styles.contentColumn}>
-        <ResponsiveNavigationTopBar />
         <main id="main-content" className={styles.content} tabIndex={-1}>
           {children}
         </main>

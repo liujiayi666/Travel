@@ -25,6 +25,7 @@ describe("Conversation scrolling", () => {
 
   afterEach(() => {
     scrollTo.mockReset();
+    vi.unstubAllGlobals();
   });
 
   it("scrolls to the latest message when a conversation opens", () => {
@@ -74,6 +75,39 @@ describe("Conversation scrolling", () => {
         isSending
       />,
     );
+
+    expect(scrollTo).toHaveBeenCalledWith({
+      top: expect.any(Number),
+      behavior: "auto",
+    });
+  });
+
+  it("keeps the bottom visible when rendered content grows after loading", () => {
+    let triggerResize = () => {};
+
+    class ResizeObserverMock {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+
+      constructor(callback: ResizeObserverCallback) {
+        triggerResize = () => callback([], this);
+      }
+    }
+
+    vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+
+    render(
+      <Conversation
+        auth={auth}
+        messages={[
+          { role: "assistant", content: "A long rendered itinerary." },
+        ]}
+      />,
+    );
+
+    scrollTo.mockClear();
+    triggerResize();
 
     expect(scrollTo).toHaveBeenCalledWith({
       top: expect.any(Number),

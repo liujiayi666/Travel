@@ -131,7 +131,7 @@ describe("ChatSession", () => {
       screen.getByText("Hi, gaga. Where are you thinking of going?"),
     ).toBeInTheDocument();
     expect(
-      document.querySelector('[data-chat-layout="centered"]'),
+      document.querySelector('[data-chat-layout="empty"]'),
     ).toBeInTheDocument();
   });
 
@@ -142,7 +142,7 @@ describe("ChatSession", () => {
       screen.queryByText("Hi, gaga. Where are you thinking of going?"),
     ).not.toBeInTheDocument();
     expect(
-      document.querySelector('[data-chat-layout="centered"]'),
+      document.querySelector('[data-chat-layout="conversation"]'),
     ).toBeInTheDocument();
   });
 
@@ -169,7 +169,7 @@ describe("ChatSession", () => {
       screen.getByRole("button", { name: "Stop generating" }),
     ).toBeEnabled();
     expect(
-      document.querySelector('[data-chat-layout="centered"]'),
+      document.querySelector('[data-chat-layout="empty"]'),
     ).not.toBeInTheDocument();
   });
 
@@ -280,6 +280,11 @@ describe("ChatSession", () => {
 
     expect(
       await screen.findByText("Language model request timed out"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Message not sent. Your draft is restored so you can edit and try again.",
+      ),
     ).toBeInTheDocument();
     expect(view.input).toHaveValue("杭州玩两天");
   });

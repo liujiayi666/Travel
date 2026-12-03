@@ -67,6 +67,11 @@ const renderShell = () =>
     </AppShell>,
   );
 
+const openMobileNavigation = () =>
+  act(() => {
+    useResponsiveNavigationStore.getState().toggle();
+  });
+
 describe("AppShell navigation", () => {
   beforeEach(() => {
     useResponsiveNavigationStore.setState({
@@ -109,14 +114,13 @@ describe("AppShell navigation", () => {
 
   it("opens mobile navigation as a modal dialog", async () => {
     installMatchMedia("mobile");
-    const user = userEvent.setup();
     renderShell();
 
     expect(
       screen.queryByRole("dialog", { name: "Workspace navigation" }),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    openMobileNavigation();
 
     const drawer = screen.getByRole("dialog", {
       name: "Workspace navigation",
@@ -132,7 +136,7 @@ describe("AppShell navigation", () => {
     const user = userEvent.setup();
     renderShell();
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    openMobileNavigation();
     const drawer = screen.getByRole("dialog", {
       name: "Workspace navigation",
     });
@@ -149,10 +153,9 @@ describe("AppShell navigation", () => {
 
   it("closes when the backdrop is clicked", async () => {
     installMatchMedia("mobile");
-    const user = userEvent.setup();
     renderShell();
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    openMobileNavigation();
     const drawer = screen.getByRole("dialog", {
       name: "Workspace navigation",
     });
@@ -167,10 +170,9 @@ describe("AppShell navigation", () => {
 
   it("closes on Escape and when resized to desktop", async () => {
     const media = installMatchMedia("mobile");
-    const user = userEvent.setup();
     renderShell();
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    openMobileNavigation();
     const drawer = screen.getByRole("dialog", {
       name: "Workspace navigation",
     });
@@ -186,7 +188,7 @@ describe("AppShell navigation", () => {
       ).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    openMobileNavigation();
     media.setMode("desktop");
 
     expect(

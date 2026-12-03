@@ -1,15 +1,29 @@
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  type ComponentProps,
+} from "react";
+
 import type { AuthState } from "@/components/auth";
 import { useChatDraft } from "@/components/chat/draft";
-import type { ChatMessage } from "./types";
-import { useEffect, useEffectEvent, useRef } from "react";
-
-import type { ComposerPhase } from "./Composer";
 import { useChatRuntime } from "@/hooks/chat";
-import { Section } from "./Section";
+import { ChatHeader } from "./ChatHeader";
+import { ChatLayout } from "./ChatLayout";
+import {
+  Composer,
+  type ComposerActions,
+  type ComposerPhase,
+  type ComposerState,
+} from "./Composer";
+import { Conversation } from "./Conversation";
+import { MobileNavigationToggle } from "./MobileNavigationToggle";
+import type { ChatMessage } from "./types";
 
 interface ChatSessionProps {
   conversationId: string | null;
   invalidConversationId?: boolean;
+  title?: string;
   auth: AuthState;
   onAuthRequired: () => void;
 }
@@ -17,6 +31,7 @@ interface ChatSessionProps {
 export const ChatSession = ({
   conversationId,
   invalidConversationId = false,
+  title = "Travel Copilot",
   auth,
   onAuthRequired,
 }: ChatSessionProps) => {
@@ -74,7 +89,7 @@ export const ChatSession = ({
   const errorTitle = runtime.syncFailed
     ? "Your message was sent, but the conversation did not refresh."
     : runtime.error
-      ? "We could not send your message."
+      ? "Message not sent. Your draft is restored so you can edit and try again."
       : "We could not load this conversation.";
   const showWelcome =
     conversationId === null &&
@@ -125,41 +140,51 @@ export const ChatSession = ({
     }
   };
 
+  const conversationState: ComponentProps<typeof Conversation> = {
+    auth,
+    messages: visibleMessages,
+    hasOlderMessages: runtime.hasOlderMessages,
+    isLoadingOlderMessages: runtime.isLoadingOlderMessages,
+    onLoadOlderMessages: () => {
+      void runtime.loadOlderMessages();
+    },
+    isSending: runtime.isSending && runtime.streamingText.length === 0,
+    toolStatus,
+    sendError,
+    errorTitle,
+    onRetry: runtime.syncFailed ? runtime.retrySync : undefined,
+    historyError,
+    onRetryHistory:
+      invalidConversationId
+        ? undefined
+        : () => {
+            void runtime.retryHistory();
+          },
+    showWelcome,
+  };
+  const composerState: ComposerState = {
+    draft,
+    phase: composerPhase,
+    canStop: runtime.run?.phase === "sending",
+  };
+  const composerActions: ComposerActions = {
+    changeDraft,
+    submit,
+    stop: runtime.stop,
+  };
+
   return (
-    <Section
-      auth={auth}
-      messages={visibleMessages}
-      hasOlderMessages={runtime.hasOlderMessages}
-      isLoadingOlderMessages={runtime.isLoadingOlderMessages}
-      onLoadOlderMessages={() => {
-        void runtime.loadOlderMessages();
-      }}
-      isSending={runtime.isSending && runtime.streamingText.length === 0}
-      toolStatus={toolStatus}
-      sendError={sendError}
-      errorTitle={errorTitle}
-      onRetry={runtime.syncFailed ? runtime.retrySync : undefined}
-      historyError={historyError}
-      onRetryHistory={
-        invalidConversationId
-          ? undefined
-          : () => {
-              void runtime.retryHistory();
-            }
+    <ChatLayout
+      variant={showWelcome ? "empty" : "conversation"}
+      header={
+        <ChatHeader
+          title={title}
+          leadingAction={<MobileNavigationToggle />}
+        />
       }
-      showWelcome={showWelcome}
-      composer={{
-        state: {
-          draft,
-          phase: composerPhase,
-          canStop: runtime.run?.phase === "sending",
-        },
-        actions: {
-          changeDraft,
-          submit,
-          stop: runtime.stop,
-        },
-      }}
-    />
+    >
+      <Conversation {...conversationState} />
+      <Composer state={composerState} actions={composerActions} />
+    </ChatLayout>
   );
 };

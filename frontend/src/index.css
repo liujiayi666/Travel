@@ -35,6 +35,7 @@
   --color-canvas: #f5f6f7;
   --color-surface: #ffffff;
   --color-surface-muted: #eef0f2;
+  --color-message-user: var(--color-surface-muted);
   --color-surface-selected: #e2e6ea;
   --color-border: #d9dee3;
   --color-border-strong: #b6bec6;
@@ -81,6 +82,7 @@
   --radius-control: 8px;
   --radius-surface: 12px;
   --radius-overlay: 16px;
+  --radius-composer: 28px;
   --radius-pill: 999px;
 
   --shadow-surface: 0 8px 24px -18px rgb(24 27 30 / 32%);
@@ -90,7 +92,7 @@
 
   --sidebar-width: 240px;
   --sidebar-rail-width: 64px;
-  --topbar-height: 56px;
+  --app-header-height: 70px;
   --content-max: 720px;
   --message-max: 680px;
   --touch-target: 44px;
