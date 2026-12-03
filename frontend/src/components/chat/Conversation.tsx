@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 
 import type { AuthState } from "@/components/auth";
 import styles from "./Chat.module.css";
+import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 import type { ChatMessage } from "./types";
 
 interface ConversationProps {
@@ -64,7 +65,7 @@ export const Conversation = ({
   return (
     <section
       ref={conversationRef}
-      className={styles.conversation}
+      className={`${styles.conversation} ${scrollbarStyles.scrollbar}`}
       aria-live="polite"
     >
       {historyError ? (

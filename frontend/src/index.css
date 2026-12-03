@@ -7,7 +7,7 @@
   --font-size-heading: 24px;
   --font-size-title: 20px;
   --font-size-brand: 16px;
-  --font-size-ui: 15px;
+  --font-size-ui: 14px;
   --font-size-body: 16px;
   --font-size-body-small: 14px;
   --font-size-label: 14px;
@@ -28,13 +28,84 @@
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
 
-  --color-text-primary: #17201d;
-  --color-text-secondary: #69736f;
-  --color-text-tertiary: #8b9591;
-  --color-canvas: #fcfdfc;
+  --color-text-primary: #1f2328;
+  --color-text-secondary: #525b64;
+  --color-text-tertiary: #626970;
+  --color-text-inverse: #ffffff;
+  --color-canvas: #f5f6f7;
   --color-surface: #ffffff;
-  --color-border: #dde3e0;
-  --color-brand: #138d7b;
+  --color-surface-muted: #eef0f2;
+  --color-surface-selected: #e2e6ea;
+  --color-border: #d9dee3;
+  --color-border-strong: #b6bec6;
+  --color-brand: #3b4552;
+  --color-brand-hover: #252f3a;
+  --color-brand-active: #1d2530;
+  --color-brand-soft: #e6e9ec;
+  --color-brand-bright: #9da7b1;
+  --color-structure: #29323c;
+  --color-success: #496274;
+  --color-success-soft: #e8eef3;
+  --color-warning: #8a5a12;
+  --color-warning-soft: #fff6e6;
+  --color-danger: #a13a32;
+  --color-danger-hover: #892f29;
+  --color-danger-soft: #fff1f1;
+  --color-danger-border: #e9b8b3;
+  --color-focus: #3b4552;
+  --color-scrim: rgb(24 27 30 / 72%);
+  --color-control-idle: transparent;
+  --color-control-hover: rgb(31 35 40 / 6%);
+  --color-control-active: rgb(31 35 40 / 10%);
+  --color-control-selected: #e2e6ea;
+  --color-control-selected-hover: #d9dfe4;
+  --color-icon-default: var(--color-text-secondary);
+  --color-icon-muted: var(--color-text-tertiary);
+  --color-icon-hover: var(--color-text-primary);
+  --color-icon-selected: var(--color-structure);
+
+  --space-half: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --radius-xs: 6px;
+  --radius-control: 8px;
+  --radius-surface: 12px;
+  --radius-overlay: 16px;
+  --radius-pill: 999px;
+
+  --shadow-surface: 0 8px 24px -18px rgb(24 27 30 / 32%);
+  --shadow-popover: 0 12px 32px -18px rgb(24 27 30 / 32%);
+  --shadow-overlay: 0 24px 64px -28px rgb(24 27 30 / 40%);
+  --shadow-focus: 0 0 0 3px rgb(59 69 82 / 20%);
+
+  --sidebar-width: 240px;
+  --sidebar-rail-width: 64px;
+  --topbar-height: 56px;
+  --content-max: 720px;
+  --message-max: 680px;
+  --touch-target: 44px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 20px;
+  --icon-size-lg: 24px;
+  --icon-control-sm-size: 32px;
+  --icon-control-sm-padding: 8px;
+  --icon-control-md-size: 40px;
+  --icon-control-md-padding: 10px;
+  --icon-control-lg-size: 44px;
+  --icon-control-lg-padding: 10px;
+
+  --duration-fast: 140ms;
+  --easing-standard: cubic-bezier(0.2, 0, 0, 1);
 
   color: var(--color-text-primary);
   background: var(--color-canvas);
@@ -98,7 +169,7 @@ textarea {
 }
 
 :where(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--color-brand);
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
 
@@ -135,5 +206,5 @@ p {
 
 ::selection {
   color: var(--color-text-primary);
-  background: #dff5ef;
+  background: var(--color-brand-soft);
 }

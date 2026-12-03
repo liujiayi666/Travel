@@ -15,8 +15,8 @@ const meta = {
         style={{
           width: 260,
           padding: 14,
-          background: "#f7f8f7",
-          borderRadius: 16,
+          background: "var(--color-surface-muted)",
+          borderRadius: "var(--radius-overlay)",
         }}
       >
         <Story />

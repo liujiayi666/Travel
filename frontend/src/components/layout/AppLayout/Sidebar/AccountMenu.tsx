@@ -5,6 +5,8 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { Icon } from "@/components/common/Icon";
+import chevronDownUrl from "../../../../../assets/icons/chevron-down.svg?url";
 import styles from "./AccountMenu.module.css";
 
 export interface AccountSummary {
@@ -22,6 +24,7 @@ export interface AccountMenuItem {
 interface AccountMenuProps {
   account: AccountSummary;
   items: readonly AccountMenuItem[];
+  variant?: "full" | "icon";
 }
 
 function getErrorMessage(error: unknown): string {
@@ -32,7 +35,11 @@ function getErrorMessage(error: unknown): string {
   return "That action could not be completed. Please try again.";
 }
 
-export const AccountMenu = ({ account, items }: AccountMenuProps) => {
+export const AccountMenu = ({
+  account,
+  items,
+  variant = "full",
+}: AccountMenuProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [pendingItemId, setPendingItemId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
@@ -108,7 +115,12 @@ export const AccountMenu = ({ account, items }: AccountMenuProps) => {
   };
 
   return (
-    <div className={styles.account} ref={rootRef}>
+    <div
+      className={`${styles.account} ${
+        variant === "icon" ? styles.iconAccount : ""
+      }`}
+      ref={rootRef}
+    >
       {isOpen && (
         <div
           id={menuId}
@@ -145,7 +157,9 @@ export const AccountMenu = ({ account, items }: AccountMenuProps) => {
       <button
         ref={triggerRef}
         type="button"
-        className={styles.trigger}
+        className={`${styles.trigger} ${
+          variant === "icon" ? styles.iconTrigger : ""
+        }`}
         aria-expanded={isOpen}
         aria-controls={menuId}
         aria-label={`Account menu for ${account.name}`}
@@ -153,22 +167,19 @@ export const AccountMenu = ({ account, items }: AccountMenuProps) => {
         onKeyDown={handleTriggerKeyDown}
       >
         <span className={styles.avatar}>{account.initials}</span>
-        <span className={styles.copy}>
-          <strong>{account.name}</strong>
-          <small>{account.detail}</small>
-        </span>
-        <svg
-          className={styles.chevron}
-          viewBox="0 0 16 16"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          aria-hidden="true"
-        >
-          <path d="m4 6 4 4 4-4" />
-        </svg>
+        {variant === "full" && (
+          <>
+            <span className={styles.copy}>
+              <strong>{account.name}</strong>
+              <small>{account.detail}</small>
+            </span>
+            <Icon
+              className={styles.chevron}
+              src={chevronDownUrl}
+              size="sm"
+            />
+          </>
+        )}
       </button>
     </div>
   );

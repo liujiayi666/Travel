@@ -69,6 +69,7 @@
 | 41 | 2026-12-02 | 完成 A10.7 验收：Provider 流式 ToolCall/usage、单一 Agent Loop、Tool 生命周期 SSE、前端进度、真实 AgentRun ID；commits `ccf91be`—`84bee3f` |
 | 42 | 2026-12-02 | 完成 A10.7.5 验收：本地高德 MCP、受控 env、按 Tool 文本 JSON 归一化、Gemini 无 index ToolCall 兼容和真实地图问答；commits `77ec4a9`—`f920c94` |
 | 43 | 2026-12-02 | 完成 A10.8 验收：统一 typed Eval Catalog、16 个确定性 Case、JSON/HTML 分数报告、MCP/取消/deadline 回归和 mutation 证据；PR #40/#41 合并为 `48ca443`、`eac8a7e` |
+| 44 | 2026-12-02 | 完成 UI-1 验收：建立应用级语义 Design Tokens、石墨灰主题、对比度与触控基线；commit `6398acb` |
 
 ## 易错本
 
@@ -197,6 +198,10 @@
 - Fake 只放在不稳定边界：Provider、MCP transport 和外部业务 API 使用 Fake；Agent Loop、Tool Registry、McpToolManager、McpToolAdapter 和 Trace 仍执行生产代码
 - deadline Eval 不依赖 `sleep(0.005)` 类短窗口；使用零预算触发确定性的超时路径，避免机器调度速度造成 flaky
 - DeepEval、Inspect AI、Promptfoo 适合后续真实模型语义质量与版本比较；当前安全/生命周期回归继续使用无网络确定性 Dataset，不能让 LLM Judge 决定安全是否通过
+- 主题色属于应用级设计约束：组件应消费语义 Token，不能在 Chat、Sidebar、Auth 等文件重复写品牌色值
+- 语义 Token 与原始色值不同：`--color-brand` 表达操作职责，`#3B4552` 只是当前实现；换主题时应改前者而不是逐组件替换十六进制
+- 设计系统改动即使不触碰业务状态机，也要跑 build；对比度需要用计算证据验证，不能只凭肉眼判断灰色是否足够清楚
+- 触控尺寸和视觉尺寸不是同一个概念：头像、品牌标记可以小于 44px，但承载点击的按钮或导航项必须检查实际可点击区域
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -817,6 +822,20 @@
 - 在 A10.11 完成后，用同一 OAuth 暂停恢复场景对照 LangGraph 的 StateGraph、Checkpointer、interrupt 和 resume。
 - 先手写 Runtime 理解状态机、checkpoint、幂等和并发；不能用框架替代 MCP Client、Tool Adapter、Registry 和 SSE 的边界。
 
+### UI-1 Design Tokens 与可访问性基线 — ✓ 2026-12-02（commit `6398acb`）
+
+- 训练能力：把品牌色、文字、表面、边框、间距、圆角和阴影提升为应用级语义约束，让组件只表达用途，不复制视觉值。
+- 范围：建立 CSS Variables、迁移现有组件硬编码样式、统一焦点环和触控目标；不修改组件结构、ChatRun、请求、缓存或认证逻辑。
+- 主题：弃用绿色品牌色，采用低饱和石墨灰；用户消息与结构块使用深石墨色，错误保留低饱和红色，警告保留琥珀色。
+- 对比度：主文字 14.60:1、次级文字 6.39:1、提示文字在次级表面 4.87:1、白字主按钮 9.73:1、错误文字 6.63:1，均达到正文 4.5:1 基线。
+- 关键代码：`frontend/src/index.css` 是 Token 唯一来源；Chat、Auth、Modal、Sidebar 和 AccountMenu 通过语义变量消费。
+- 文档：`docs/design-system.md` 记录颜色、排版、间距、形状、可访问性与组件边界。
+- 可复查证据：20 个前端测试文件 / 86 tests passed；Oxlint 0 error；production build 和 bundle budget 通过；commit hook 再次执行 lint、测试与 build。
+- 明确不做：本轮不实现移动导航、消息轨道、Composer 自动增长、Tool Activity 或 Reasoning 展示。
+- 学到：统一主题的关键不是“把所有颜色变灰”，而是先分清语义角色，再让主题实现成为可替换的 Token 层。
+- 学到：组件测试通过不能证明视觉可访问；对比度、触控面积、焦点可见性和真实视口仍需独立证据。
+- 面试向：我把 UI 主题从分散的实现值收敛为语义 Token，并把颜色、间距、形状和焦点纳入统一约束，使后续视觉迭代不需要触碰 ChatRun 等业务状态。
+
 ### A11 RAG 知识检索工具 — 后续
 
 - 训练能力：检索增强生成与来源约束。建立一个小型旅行知识库，完成解析、分块、metadata、索引、Top-K 检索和带来源结果。
@@ -851,7 +870,7 @@
 
 ## 下一步
 
-下一步进入 A11 RAG 知识检索基线：先做 PostgreSQL 全文检索、来源约束和无结果降级，再根据明确指标决定是否引入 pgvector。A10.9—A10.13 继续暂停。
+下一步进入 UI-2 响应式 App Shell：在 900px 以下把常驻 Sidebar 改为顶部栏 + 原生 Dialog 导航抽屉，保持桌面结构、ChatRun 和路由行为不变。完成后再继续 A11 RAG 知识检索基线；A10.9—A10.13 继续暂停。
 
 后续顺序：
 
@@ -873,11 +892,13 @@
 16. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
 17. A10.13：LangGraph 对照实验 — 暂停，可选
 18. A7.4.1：Runtime 一致性收尾 — 暂缓
-19. A11：RAG 知识检索工具 — 下一步
-20. A12：Conversation 历史治理与高级压缩
-21. A13：长期记忆工具
-22. A14：Trip 权限、私有知识与写入工具
-23. A15：文件、协作与工程化
+19. UI-1：Design Tokens 与可访问性基线 — ✓
+20. UI-2：响应式 App Shell 与移动导航 — 下一步
+21. A11：RAG 知识检索工具
+22. A12：Conversation 历史治理与高级压缩
+23. A13：长期记忆工具
+24. A14：Trip 权限、私有知识与写入工具
+25. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 A6–A15 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
