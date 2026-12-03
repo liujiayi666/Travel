@@ -1,0 +1,166 @@
+.appShell {
+  display: grid;
+  height: 100dvh;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  color-scheme: light;
+  text-align: left;
+  background: var(--color-canvas);
+}
+
+.appShell[data-navigation="rail"] {
+  grid-template-columns: var(--sidebar-rail-width) minmax(0, 1fr);
+}
+
+.skipLink {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 100;
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-label);
+  text-decoration: none;
+  background: var(--color-brand);
+  border-radius: var(--radius-control);
+  transform: translateY(-160%);
+}
+
+.skipLink:focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 2px;
+  transform: translateY(0);
+}
+
+.sidebar {
+  position: relative;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+}
+
+.sidebarRail {
+  min-width: 0;
+}
+
+.sidebarContent {
+  height: 100%;
+  min-height: 0;
+}
+
+.contentColumn {
+  display: flex;
+  grid-column: 2;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.topBar {
+  display: none;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(320px, 100vw);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  background: var(--color-surface-muted);
+  border: 0;
+  border-right: 1px solid var(--color-border);
+  border-radius: 0;
+  box-shadow: var(--shadow-overlay);
+}
+
+.drawer::backdrop {
+  background: var(--color-scrim);
+  backdrop-filter: blur(2px);
+}
+
+.drawerContent {
+  height: 100%;
+  min-height: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+}
+
+@media (max-width: 767px) {
+  .appShell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .contentColumn {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .topBar {
+    display: grid;
+    grid-template-columns: var(--touch-target) minmax(0, 1fr) var(--touch-target);
+    min-height: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+    padding:
+      env(safe-area-inset-top, 0px)
+      max(var(--space-3), env(safe-area-inset-right, 0px))
+      0
+      max(var(--space-3), env(safe-area-inset-left, 0px));
+    align-items: center;
+    background: color-mix(in srgb, var(--color-canvas) 92%, transparent);
+    border-bottom: 1px solid var(--color-border);
+    backdrop-filter: blur(16px);
+  }
+
+  .topBarBrand {
+    display: flex;
+    min-width: 0;
+    justify-self: center;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text-primary);
+    font-size: var(--font-size-ui);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-height-ui);
+    white-space: nowrap;
+  }
+
+  .topBarMark {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    color: var(--color-text-inverse);
+    font-size: 17px;
+    background: var(--color-structure);
+    border-radius: var(--radius-control);
+    place-items: center;
+  }
+
+  .topBarSpacer {
+    width: var(--touch-target);
+  }
+}
+
+@media (max-width: 380px) {
+  .drawer {
+    width: calc(100vw - var(--space-7));
+  }
+}

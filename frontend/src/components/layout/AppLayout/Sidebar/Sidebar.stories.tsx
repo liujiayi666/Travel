@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { MemoryRouter } from "react-router";
 
+import composeIconUrl from "../../../../../assets/icons/compose.svg?url";
+import messageIconUrl from "../../../../../assets/icons/message.svg?url";
 import { Sidebar } from "./Sidebar";
 
 const meta = {
@@ -24,41 +26,45 @@ const meta = {
       {
         id: "trip-planner",
         label: "Trip planner",
-        icon: "＋",
+        iconSrc: composeIconUrl,
         href: "/?section=trip-planner",
       },
       {
         id: "my-trips",
         label: "My trips",
-        icon: "▤",
+        iconSrc: messageIconUrl,
         href: "/?section=my-trips",
       },
       {
         id: "explore",
         label: "Explore places",
-        icon: "◎",
+        iconSrc: messageIconUrl,
         href: "/?section=explore",
       },
       {
         id: "saved-guides",
         label: "Saved guides",
-        icon: "▱",
+        iconSrc: messageIconUrl,
         href: "/?section=saved-guides",
       },
     ],
     activeNavigationId: "trip-planner",
-    recentChats: [
-      {
-        id: "kyoto",
-        label: "Kyoto in five days",
-        href: "/chat/kyoto",
-      },
-      {
-        id: "islands",
-        label: "Bali or Phuket?",
-        href: "/chat/islands",
-      },
-    ],
+    recentChats: {
+      status: "ready",
+      emptyMessage: "Start a new chat to see it here.",
+      chats: [
+        {
+          id: "kyoto",
+          label: "Kyoto in five days",
+          href: "/chat/kyoto",
+        },
+        {
+          id: "islands",
+          label: "Bali or Phuket?",
+          href: "/chat/islands",
+        },
+      ],
+    },
     activeChatId: "kyoto",
     account: {
       name: "Jamie Lee",
@@ -79,6 +85,33 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const SignedIn: Story = {};
+
+export const EmptyRecentChats: Story = {
+  args: {
+    activeChatId: null,
+    recentChats: {
+      status: "ready",
+      chats: [],
+      emptyMessage: "Start a new chat to see it here.",
+    },
+  },
+};
+
+export const LoadingRecentChats: Story = {
+  args: {
+    recentChats: {
+      status: "loading",
+    },
+  },
+};
+
+export const RecentChatsError: Story = {
+  args: {
+    recentChats: {
+      status: "error",
+    },
+  },
+};
 
 export const AccountMenuOpen: Story = {
   play: async ({ canvasElement }) => {

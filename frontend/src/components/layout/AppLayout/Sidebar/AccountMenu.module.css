@@ -3,6 +3,11 @@
   width: 100%;
 }
 
+.iconAccount {
+  display: grid;
+  justify-items: center;
+}
+
 .trigger {
   display: flex;
   width: 100%;
@@ -13,14 +18,29 @@
   color: var(--color-text-primary);
   text-align: left;
   cursor: pointer;
-  background: transparent;
+  background: var(--color-control-idle);
   border: 0;
   border-radius: var(--radius-surface);
 }
 
 .trigger:hover,
 .trigger[aria-expanded="true"] {
-  background: var(--color-surface);
+  background: var(--color-control-hover);
+}
+
+.trigger[aria-expanded="true"] {
+  background: var(--color-control-selected);
+}
+
+.trigger:active {
+  background: var(--color-control-active);
+}
+
+.iconTrigger {
+  width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 0;
+  justify-content: center;
 }
 
 .trigger:focus-visible,
@@ -97,6 +117,13 @@
   animation: menu-in var(--duration-fast) var(--easing-standard);
 }
 
+.iconAccount .popover {
+  right: auto;
+  bottom: 0;
+  left: calc(100% + var(--space-2));
+  width: 220px;
+}
+
 .menu {
   display: grid;
   gap: var(--space-half);
@@ -112,13 +139,17 @@
   color: var(--color-text-primary);
   text-align: left;
   cursor: pointer;
-  background: transparent;
+  background: var(--color-control-idle);
   border: 0;
   border-radius: var(--radius-surface);
 }
 
 .menuAction:hover {
-  background: var(--color-surface-muted);
+  background: var(--color-control-hover);
+}
+
+.menuAction:active {
+  background: var(--color-control-active);
 }
 
 .menuAction:disabled {

@@ -72,7 +72,6 @@
   justify-content: flex-start;
   gap: var(--space-4);
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 .centeredSection {
@@ -276,7 +275,11 @@
   text-align: center;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 1199px) {
+  .header {
+    display: none;
+  }
+
   .conversation {
     padding: var(--space-5);
   }

@@ -40,6 +40,7 @@
   --color-border-strong: #b6bec6;
   --color-brand: #3b4552;
   --color-brand-hover: #252f3a;
+  --color-brand-active: #1d2530;
   --color-brand-soft: #e6e9ec;
   --color-brand-bright: #9da7b1;
   --color-structure: #29323c;
@@ -48,10 +49,20 @@
   --color-warning: #8a5a12;
   --color-warning-soft: #fff6e6;
   --color-danger: #a13a32;
+  --color-danger-hover: #892f29;
   --color-danger-soft: #fff1f1;
   --color-danger-border: #e9b8b3;
   --color-focus: #3b4552;
   --color-scrim: rgb(24 27 30 / 72%);
+  --color-control-idle: transparent;
+  --color-control-hover: rgb(31 35 40 / 6%);
+  --color-control-active: rgb(31 35 40 / 10%);
+  --color-control-selected: #e2e6ea;
+  --color-control-selected-hover: #d9dfe4;
+  --color-icon-default: var(--color-text-secondary);
+  --color-icon-muted: var(--color-text-tertiary);
+  --color-icon-hover: var(--color-text-primary);
+  --color-icon-selected: var(--color-structure);
 
   --space-half: 2px;
   --space-1: 4px;
@@ -78,10 +89,20 @@
   --shadow-focus: 0 0 0 3px rgb(59 69 82 / 20%);
 
   --sidebar-width: 240px;
+  --sidebar-rail-width: 64px;
   --topbar-height: 56px;
   --content-max: 720px;
   --message-max: 680px;
   --touch-target: 44px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 20px;
+  --icon-size-lg: 24px;
+  --icon-control-sm-size: 32px;
+  --icon-control-sm-padding: 8px;
+  --icon-control-md-size: 40px;
+  --icon-control-md-padding: 10px;
+  --icon-control-lg-size: 44px;
+  --icon-control-lg-padding: 10px;
 
   --duration-fast: 140ms;
   --easing-standard: cubic-bezier(0.2, 0, 0, 1);

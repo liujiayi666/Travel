@@ -2,14 +2,13 @@ import { Outlet, useParams, useSearchParams } from "react-router";
 import { useEffect } from "react";
 
 import { useAuth, useAuthActions } from "@/components/auth/AuthContext";
-import type { ChatSummary } from "@/components/chat/chats";
 import { useConversationList } from "@/data-provider/Conversations";
 import { useModal } from "@/components/common/Modal/ModalContext";
-import type { AccountMenuItem } from "./AccountMenu";
+import type { AccountMenuItem } from "./Sidebar/AccountMenu";
 import { AppShell } from "./AppShell";
 import { Content } from "./Content";
-import { navigation } from "./navigation";
-import { Sidebar } from "./Sidebar";
+import { navigation } from "./Sidebar/navigation";
+import { Sidebar, type RecentChatsState } from "./Sidebar";
 import { ApiError } from "@/shared/api/client";
 
 export const AppLayout = () => {
@@ -26,13 +25,6 @@ export const AppLayout = () => {
     data: conversations,
     error: conversationListError,
   } = useConversationList(currentUserId);
-  const recentChats: readonly ChatSummary[] = (conversations ?? []).map(
-    (conversation) => ({
-      id: conversation.id,
-      label: conversation.title,
-      href: `/chat/${encodeURIComponent(conversation.id)}`,
-    }),
-  );
 
   const activeChatId = routeConversationId ?? null;
   const activeNavigationId =
@@ -44,6 +36,33 @@ export const AppLayout = () => {
   const displayName = auth.status === "authenticated" ? auth.user.displayName : "Guest";
   const detail = auth.status === "authenticated" ? auth.user.email : "Sign in to sync trips";
   const initials = displayName.slice(0, 1).toUpperCase();
+  let recentChats: RecentChatsState;
+
+  if (auth.status === "checking") {
+    recentChats = { status: "loading" };
+  } else if (auth.status === "error") {
+    recentChats = { status: "error" };
+  } else if (!isAuthenticated) {
+    recentChats = {
+      status: "ready",
+      chats: [],
+      emptyMessage: "Sign in to keep and revisit conversations.",
+    };
+  } else if (conversationListError) {
+    recentChats = { status: "error" };
+  } else if (conversations === undefined) {
+    recentChats = { status: "loading" };
+  } else {
+    recentChats = {
+      status: "ready",
+      emptyMessage: "Start a new chat to see it here.",
+      chats: conversations.map((conversation) => ({
+        id: conversation.id,
+        label: conversation.title,
+        href: `/chat/${encodeURIComponent(conversation.id)}`,
+      })),
+    };
+  }
 
   const openAuthModal = () => {
     openModal({ type: "auth" });
