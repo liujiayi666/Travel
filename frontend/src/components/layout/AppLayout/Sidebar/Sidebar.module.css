@@ -181,6 +181,7 @@
 .rail {
   padding-right: var(--space-half);
   padding-left: calc(var(--space-half) + var(--space-1));
+  overflow: visible;
 }
 
 .railBody {

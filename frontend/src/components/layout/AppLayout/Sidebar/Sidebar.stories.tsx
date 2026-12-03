@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import composeIconUrl from "../../../../../assets/icons/compose.svg?url";
 import messageIconUrl from "../../../../../assets/icons/message.svg?url";
 import { Sidebar } from "./Sidebar";
+import { useResponsiveNavigationStore } from "@/store/layout";
 
 const meta = {
   title: "Layout/Sidebar",
@@ -160,6 +161,40 @@ export const AccountMenuOpen: Story = {
     await waitFor(() =>
       expect(canvas.getByRole("button", { name: "Sign out" })).toBeVisible(),
     );
+  },
+};
+
+export const RailAccountMenuOpen: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    useResponsiveNavigationStore.setState({
+      layoutMode: "desktop",
+      isOpen: false,
+      isSidebarCollapsed: true,
+    });
+
+    await waitFor(() => {
+      const rail = canvasElement.querySelector<HTMLElement>(
+        '[data-sidebar="rail"]',
+      );
+
+      expect(rail).not.toBeNull();
+      expect(getComputedStyle(rail as HTMLElement).overflow).toBe("visible");
+    });
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: /account menu/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        canvas.getByRole("group", { name: "Account actions" }),
+      ).toBeVisible();
+      expect(
+        canvas.getByRole("button", { name: "Sign out" }),
+      ).toBeVisible();
+    });
   },
 };
 
