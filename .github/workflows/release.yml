@@ -148,6 +148,11 @@ jobs:
       group: deploy-dev
       cancel-in-progress: false
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Prepare SSH credentials
         shell: bash
         env:
@@ -159,6 +164,51 @@ jobs:
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
           chmod 600 "$RUNNER_TEMP/ssh/deploy_key"
           chmod 600 "$RUNNER_TEMP/ssh/known_hosts"
+
+      - name: Transfer source revision
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/travel/dev/app' }}
+          IMAGE_SHA: ${{ github.sha }}
+        run: |
+          bundle="$RUNNER_TEMP/travel-${IMAGE_SHA}.bundle"
+          remote_bundle="$DEPLOY_PATH/.travel-${IMAGE_SHA}.bundle"
+
+          # The server may not be able to reach GitHub reliably. The runner already
+          # has the checkout, so transfer the exact revision over the deploy SSH path.
+          git bundle create "$bundle" HEAD
+          scp \
+            -i "$RUNNER_TEMP/ssh/deploy_key" \
+            -P "$DEPLOY_PORT" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+            -o ConnectTimeout=15 \
+            "$bundle" \
+            "$DEPLOY_USER@$DEPLOY_HOST:$remote_bundle"
+
+          ssh \
+            -i "$RUNNER_TEMP/ssh/deploy_key" \
+            -p "$DEPLOY_PORT" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+            -o ConnectTimeout=15 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            env \
+              DEPLOY_PATH="$DEPLOY_PATH" \
+              REMOTE_BUNDLE="$remote_bundle" \
+              IMAGE_SHA="$IMAGE_SHA" \
+              bash -s <<'REMOTE'
+          set -eu
+          trap 'rm -f "$REMOTE_BUNDLE"' EXIT
+
+          git -C "$DEPLOY_PATH" fetch --no-tags "$REMOTE_BUNDLE" HEAD
+          git -C "$DEPLOY_PATH" checkout --detach "$IMAGE_SHA"
+          REMOTE
 
       - name: Build images on server
         shell: bash
@@ -176,6 +226,7 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+            -o ConnectTimeout=15 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
             env \
               DEPLOY_PATH="$DEPLOY_PATH" \
@@ -185,8 +236,10 @@ jobs:
           set -eu
           cd "$DEPLOY_PATH"
 
-          git fetch --prune origin main
-          git checkout --detach "$IMAGE_SHA"
+          if [[ "$(git rev-parse HEAD)" != "$IMAGE_SHA" ]]; then
+            echo "Server checkout does not match transferred revision." >&2
+            exit 1
+          fi
 
           api_image="${GHCR_IMAGE_PREFIX}/travel-api:sha-${IMAGE_SHA}"
           edge_image="${GHCR_IMAGE_PREFIX}/travel-edge:sha-${IMAGE_SHA}"
@@ -235,6 +288,7 @@ jobs:
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+            -o ConnectTimeout=15 \
             "$DEPLOY_USER@$DEPLOY_HOST" \
             env \
               DEPLOY_PATH="$DEPLOY_PATH" \

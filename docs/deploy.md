@@ -221,8 +221,9 @@ FastAPI 和 PostgreSQL 只在 Docker 内部网络可达，不直接暴露公网�
    - GitHub Variables：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_KNOWN_HOSTS`、
      `DEPLOY_PUBLIC_URL`，可选 `DEPLOY_PORT`、`DEPLOY_PATH`；
    - GitHub Secrets：`DEPLOY_SSH_KEY`；
-   - GitHub Runner 从 GHCR 拉取固定 SHA 镜像，再通过 SSH 压缩传输并由
-     服务器 `docker load`，避免服务器直接访问 GHCR；
+   - GitHub Runner 把当前固定 SHA 提交打包成 Git bundle，通过部署 SSH
+     传到服务器；服务器不依赖 GitHub 外网连接即可更新代码；
+   - 服务器依次构建 API 与 edge 镜像，基础镜像和包管理请求使用国内镜像；
    - dev deploy job 随后更新 `.env`、备份数据库、迁移和健康检查。
 
 10. **D9 部署线上 prod**
