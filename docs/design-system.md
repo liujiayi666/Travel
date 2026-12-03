@@ -115,6 +115,7 @@ Travel Copilot 是任务型 Agent 产品。视觉系统应保持安静、可信�
 - `--radius-control: 8px`
 - `--radius-surface: 12px`
 - `--radius-overlay: 16px`
+- `--radius-composer: 28px`
 - `--radius-pill: 999px`
 
 层级优先使用边框表达。阴影只用于消息表面、浮层和模态框。
@@ -233,7 +234,7 @@ Flyout 使用 `@floating-ui/react`：
 Flyout 滚动条使用透明 track、圆角 thumb，不能出现浏览器默认白色滚动槽。
 
 滚动容器统一使用
-`frontend/src/shared/styles/scrollbar.module.css`。Sidebar、Flyout 和 Chat Conversation 只负责自己的 overflow 与尺寸，不重复定义 scrollbar 外观。
+`frontend/src/shared/styles/scrollbar.module.css`。Sidebar、Flyout、Modal、Composer textarea、Markdown 代码块/表格和 Chat Conversation 只负责自己的 overflow 与尺寸，不重复定义 scrollbar 外观。圆角容器必须由外层裁切、内层滚动，不能让原生滚动条破坏圆角。
 
 ## 8. 可访问性基线
 

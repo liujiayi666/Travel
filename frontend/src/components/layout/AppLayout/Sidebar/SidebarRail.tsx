@@ -10,7 +10,6 @@ import type {
 } from "./Sidebar.types";
 import sidebarToggleUrl from "../../../../../assets/icons/sidebar-toggle.svg?url";
 import styles from "./Sidebar.module.css";
-import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 
 interface SidebarRailProps extends SidebarContentProps {
   expandAction: SidebarToggleAction;
@@ -25,10 +24,8 @@ export const SidebarRail = ({
   accountMenuItems,
   expandAction,
 }: SidebarRailProps) => (
-  <div className={`${styles.sidebar} ${styles.rail}`}>
-    <div
-      className={`${styles.body} ${styles.railBody} ${scrollbarStyles.scrollbar}`}
-    >
+  <div className={`${styles.sidebar} ${styles.rail}`} data-sidebar="rail">
+    <div className={`${styles.body} ${styles.railBody}`}>
       <Button
         variant="ghost"
         size="icon-lg"

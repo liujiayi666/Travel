@@ -6,6 +6,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import styles from "./Modal.module.css";
+import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 
 type ModalSize = "small" | "medium" | "large";
 
@@ -75,7 +76,14 @@ export const Modal = ({
       onClick={handleBackdropClick}
       onCancel={handleCancel}
     >
-      <div className={styles.panel}>{children}</div>
+      <div className={styles.panel}>
+        <div
+          className={`${styles.scrollArea} ${scrollbarStyles.scrollbar}`}
+          data-scroll-container="modal"
+        >
+          {children}
+        </div>
+      </div>
     </dialog>
   );
 };

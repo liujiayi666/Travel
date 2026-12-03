@@ -84,7 +84,45 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const SignedIn: Story = {};
+export const SignedIn: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    await waitFor(() => {
+      const sidebar = canvasElement.querySelector('[data-sidebar="expanded"]');
+      const brand = canvasElement.querySelector(
+        '[data-sidebar-header="true"]',
+      );
+      const recentScroll = canvasElement.querySelector(
+        '[data-sidebar-scroll="recent-chats"]',
+      );
+
+      expect(sidebar).not.toBeNull();
+      expect(brand).not.toBeNull();
+      expect(recentScroll).not.toBeNull();
+      expect(canvas.getByText("Workspace")).toBeVisible();
+
+      const sidebarRect = sidebar?.getBoundingClientRect();
+      const brandRect = brand?.getBoundingClientRect();
+
+      expect(
+        (brandRect?.bottom ?? 0) - (sidebarRect?.top ?? 0),
+      ).toBeCloseTo(70, 0);
+      expect(
+        getComputedStyle(recentScroll as Element).overflowY,
+      ).toBe("auto");
+      expect(
+        getComputedStyle(recentScroll as Element).paddingRight,
+      ).toBe("12px");
+      expect(
+        getComputedStyle(recentScroll as Element).marginRight,
+      ).toBe("0px");
+      expect(
+        getComputedStyle(brand?.parentElement as Element).overflowY,
+      ).toBe("hidden");
+    });
+  },
+};
 
 export const EmptyRecentChats: Story = {
   args: {

@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Composer } from "./Composer";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("Composer", () => {
   it("edits and submits the draft", async () => {
@@ -87,6 +91,33 @@ describe("Composer", () => {
     ).toBeDisabled();
   });
 
+  it("grows with content up to the maximum height and removes the fake add action", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(
+      600,
+    );
+
+    render(
+      <Composer
+        state={{
+          draft: Array.from({ length: 8 }, (_, index) => `Day ${index + 1}`).join(
+            "\n",
+          ),
+          phase: "ready",
+          canStop: false,
+        }}
+        actions={{ changeDraft: vi.fn(), submit: vi.fn(), stop: vi.fn() }}
+      />,
+    );
+
+    const input = screen.getByLabelText("Describe your trip");
+    expect(input.style.height).toBe("500px");
+    expect(input.style.overflowY).toBe("auto");
+    expect(input.dataset.multiline).toBe("true");
+    expect(
+      screen.queryByRole("button", { name: "Add context" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("stops an active generation without submitting the draft", async () => {
     const user = userEvent.setup();
     const stop = vi.fn();
@@ -104,5 +135,34 @@ describe("Composer", () => {
 
     expect(stop).toHaveBeenCalledOnce();
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("supports future start and end action slots", () => {
+    render(
+      <Composer
+        state={{ draft: "A trip to Kyoto", phase: "ready", canStop: false }}
+        actions={{ changeDraft: vi.fn(), submit: vi.fn(), stop: vi.fn() }}
+        startActions={
+          <button type="button" aria-label="Attach a file">
+            +
+          </button>
+        }
+        endActions={
+          <button type="button" aria-label="Record audio">
+            ●
+          </button>
+        }
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Attach a file" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Record audio" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start planning" }),
+    ).toBeInTheDocument();
   });
 });

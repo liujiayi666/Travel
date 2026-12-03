@@ -60,10 +60,6 @@
   flex-direction: column;
 }
 
-.topBar {
-  display: none;
-}
-
 .content {
   display: flex;
   flex: 1;
@@ -107,55 +103,12 @@
 @media (max-width: 767px) {
   .appShell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .contentColumn {
     grid-column: 1;
-    grid-row: 2;
-  }
-
-  .topBar {
-    display: grid;
-    grid-template-columns: var(--touch-target) minmax(0, 1fr) var(--touch-target);
-    min-height: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
-    padding:
-      env(safe-area-inset-top, 0px)
-      max(var(--space-3), env(safe-area-inset-right, 0px))
-      0
-      max(var(--space-3), env(safe-area-inset-left, 0px));
-    align-items: center;
-    background: color-mix(in srgb, var(--color-canvas) 92%, transparent);
-    border-bottom: 1px solid var(--color-border);
-    backdrop-filter: blur(16px);
-  }
-
-  .topBarBrand {
-    display: flex;
-    min-width: 0;
-    justify-self: center;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--color-text-primary);
-    font-size: var(--font-size-ui);
-    font-weight: var(--font-weight-semibold);
-    line-height: var(--line-height-ui);
-    white-space: nowrap;
-  }
-
-  .topBarMark {
-    display: grid;
-    width: 30px;
-    height: 30px;
-    color: var(--color-text-inverse);
-    font-size: 17px;
-    background: var(--color-structure);
-    border-radius: var(--radius-control);
-    place-items: center;
-  }
-
-  .topBarSpacer {
-    width: var(--touch-target);
+    grid-row: 1;
   }
 }
 

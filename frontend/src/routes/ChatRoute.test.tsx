@@ -33,9 +33,11 @@ vi.mock("@/components/chat", () => ({
   ChatSession: ({
     conversationId,
     invalidConversationId,
+    title,
   }: {
     conversationId: string | null;
     invalidConversationId?: boolean;
+    title?: string;
   }) => (
     <>
       <p data-testid="conversation-id">
@@ -44,6 +46,7 @@ vi.mock("@/components/chat", () => ({
       <p data-testid="invalid-conversation-id">
         {String(invalidConversationId)}
       </p>
+      <p data-testid="chat-title">{title}</p>
     </>
   ),
 }));
@@ -100,6 +103,7 @@ describe("ChatRoute", () => {
     expect(screen.getByTestId("conversation-id")).toHaveTextContent(
       conversationId,
     );
+    expect(screen.getByTestId("chat-title")).toHaveTextContent("Chat");
   });
 
   it("keeps an invalid chat value and renders a load error", () => {

@@ -1,4 +1,8 @@
 .section {
+  --chat-inline-padding: clamp(80px, 10vw, 400px);
+  --chat-content-max: 1240px;
+  --chat-composer-max: 900px;
+
   display: flex;
   flex: 1;
   min-width: 0;
@@ -14,22 +18,51 @@
 }
 
 .header {
+  position: relative;
   display: flex;
-  min-height: 70px;
-  padding: 0 var(--space-7);
+  min-height: var(--app-header-height);
+  padding: 0 var(--space-12);
   box-sizing: border-box;
   align-items: center;
+  background: transparent;
+  box-shadow: none;
+}
+
+.headerContent {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--color-border);
+  gap: var(--space-4);
+}
+
+.headerTitleGroup {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .header h1 {
+  min-width: 0;
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--font-size-title);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-title);
   letter-spacing: -0.2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headerActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .header p {
@@ -64,48 +97,83 @@
 
 .conversation {
   display: flex;
+  width: 100%;
   flex: 1;
   min-height: 0;
-  padding: var(--space-8);
-  align-items: center;
+  padding:
+    var(--space-8)
+    var(--chat-inline-padding)
+    var(--space-12);
+  align-items: stretch;
   flex-direction: column;
   justify-content: flex-start;
-  gap: var(--space-4);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.conversationContent {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
 .centeredSection {
   justify-content: center;
 }
 
-.centeredSection .header {
-  display: none;
-}
-
 .centeredSection .conversation {
   flex: 0 0 auto;
-  padding: 0 var(--space-8);
+  padding: 0 var(--chat-inline-padding);
   overflow: visible;
 }
 
-.assistantMessage {
+.messageRow {
   display: flex;
-  width: min(580px, 100%);
+  width: 100%;
+  max-width: var(--chat-content-max);
+  min-width: 0;
+  margin-inline: auto;
+}
+
+.messageRow[data-role="assistant"] {
+  justify-content: flex-start;
+}
+
+.messageRow[data-role="user"] {
+  justify-content: flex-end;
+}
+
+.messageRow.welcomeRow {
+  justify-content: center;
+}
+
+.messageBubble {
+  width: fit-content;
+  min-width: 0;
+  max-width: 75%;
   padding: var(--space-3) var(--space-4);
-  gap: var(--space-3);
+  border-radius: var(--radius-surface);
+}
+
+.assistantMessage {
+  color: var(--color-text-primary);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-surface);
   box-shadow: var(--shadow-surface);
 }
 
 .userMessage {
-  width: min(580px, 100%);
-  padding: var(--space-3) var(--space-4);
-  margin-left: auto;
-  color: var(--color-text-inverse);
-  background: var(--color-structure);
-  border-radius: var(--radius-surface);
+  color: var(--color-text-primary);
+  background: var(--color-message-user);
+  border: 1px solid var(--color-border);
+}
+
+.welcomeMessage {
+  display: flex;
+  gap: var(--space-3);
 }
 
 .userMessage p {
@@ -127,6 +195,7 @@
 }
 
 .assistantMessage p {
+  margin: 0;
   color: var(--color-text-primary);
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
@@ -141,6 +210,9 @@
 }
 
 .status {
+  width: 100%;
+  max-width: var(--chat-content-max);
+  margin-inline: auto;
   margin-top: var(--space-half);
   color: var(--color-text-secondary);
   font-size: var(--font-size-body-small);
@@ -149,9 +221,11 @@
 
 .errorNotice {
   display: grid;
-  width: min(580px, 100%);
+  width: 100%;
+  max-width: var(--chat-content-max);
   padding: var(--space-3) var(--space-4);
   margin-top: var(--space-4);
+  margin-inline: auto;
   box-sizing: border-box;
   gap: var(--space-1);
   color: var(--color-danger);
@@ -163,6 +237,7 @@
 }
 
 .loadOlderButton {
+  align-self: center;
   min-height: var(--touch-target);
   padding: var(--space-2) var(--space-3);
   color: var(--color-text-secondary);
@@ -198,41 +273,86 @@
 }
 
 .composerArea {
-  padding: 0 var(--space-8) var(--space-6);
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  background: var(--color-canvas);
+  padding:
+    var(--space-2)
+    var(--chat-inline-padding)
+    max(var(--space-6), env(safe-area-inset-bottom));
+}
+
+.composerArea::before {
+  position: absolute;
+  inset: calc(var(--space-8) * -1) 0 auto;
+  height: var(--space-8);
+  pointer-events: none;
+  content: "";
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--color-canvas)
+  );
+}
+
+.centeredSection .composerArea::before {
+  display: none;
 }
 
 .centeredSection .composerArea {
-  padding: var(--space-7) var(--space-8) 0;
+  padding:
+    var(--space-7)
+    var(--chat-inline-padding)
+    max(var(--space-6), env(safe-area-inset-bottom));
 }
 
 .composer {
-  display: flex;
-  width: min(620px, 100%);
+  display: grid;
+  width: 100%;
+  max-width: var(--chat-composer-max);
   min-height: 56px;
-  padding: 0 var(--space-2) 0 var(--space-3);
+  padding:
+    var(--space-2)
+    var(--space-2)
+    var(--space-2)
+    var(--space-2);
   margin: 0 auto;
   box-sizing: border-box;
+  grid-template-areas: "start input end";
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
   align-items: center;
-  gap: var(--space-2);
   color: var(--color-text-tertiary);
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-overlay);
-  box-shadow: var(--shadow-surface);
+  border-radius: var(--radius-composer);
+  transition: border-color var(--duration-fast) var(--easing-standard);
+}
+
+.composer[data-multiline="true"] {
+  grid-template-areas:
+    "input input input"
+    "start . end";
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
 }
 
 .composer:focus-within {
   border-color: var(--color-focus);
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .composer textarea {
-  flex: 1;
+  grid-area: input;
+  width: 100%;
   min-width: 0;
-  padding: var(--space-4) 0;
+  min-height: 24px;
+  max-height: 500px;
+  padding: var(--space-2) 0;
+  overflow-y: hidden;
   resize: none;
   color: var(--color-text-primary);
   font-size: var(--font-size-body);
@@ -249,8 +369,23 @@
   outline: none;
 }
 
+.composerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.composerActions[data-position="start"] {
+  grid-area: start;
+}
+
+.composerActions[data-position="end"] {
+  grid-area: end;
+}
+
 .composer button {
   display: grid;
+  flex: 0 0 var(--touch-target);
   width: var(--touch-target);
   height: var(--touch-target);
   padding: 0;
@@ -258,7 +393,7 @@
   cursor: pointer;
   background: var(--color-surface-muted);
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   place-items: center;
 }
 
@@ -276,23 +411,56 @@
 }
 
 @media (max-width: 1199px) {
-  .header {
-    display: none;
-  }
-
   .conversation {
-    padding: var(--space-5);
+    padding:
+      var(--space-5)
+      var(--chat-inline-padding)
+      var(--space-8);
   }
 
   .centeredSection .conversation {
-    padding: 0 var(--space-5);
+    padding: 0 var(--chat-inline-padding);
   }
 
   .composerArea {
-    padding: 0 var(--space-4) var(--space-5);
+    padding:
+      var(--space-2)
+      var(--chat-inline-padding)
+      max(var(--space-5), env(safe-area-inset-bottom));
   }
 
   .centeredSection .composerArea {
-    padding: var(--space-6) var(--space-4) 0;
+    padding:
+      var(--space-6)
+      var(--chat-inline-padding)
+      max(var(--space-5), env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 767px) {
+  .section {
+    --chat-inline-padding: var(--space-4);
+  }
+
+  .conversation {
+    padding-block: var(--space-4) var(--space-8);
+  }
+
+  .header {
+    min-height: calc(
+      var(--app-header-height) + env(safe-area-inset-top, 0px)
+    );
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-inline: var(--space-4);
+  }
+
+  .conversationContent {
+    gap: var(--space-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer {
+    transition: none;
   }
 }

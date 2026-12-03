@@ -22,6 +22,16 @@ export default defineConfig({
   build: {
     cssCodeSplit: true,
     sourcemap: false,
+    modulePreload: {
+      resolveDependencies: (_filename, dependencies, context) =>
+        context.hostType === "html"
+          ? dependencies.filter(
+              (dependency) =>
+                !dependency.includes("vendor-markdown-") &&
+                !dependency.includes("AssistantMarkdown-"),
+            )
+          : dependencies,
+    },
     rolldownOptions: {
       output: {
         entryFileNames: "assets/js/[name]-[hash].js",
@@ -51,6 +61,12 @@ export default defineConfig({
               name: "vendor-data",
               test: /node_modules[\\/](?:@tanstack[\\/]|zod[\\/]|zustand[\\/])/,
               priority: 20,
+              minSize: 0,
+            },
+            {
+              name: "vendor-markdown",
+              test: /node_modules[\\/](?:react-markdown|remark-|mdast-|micromark|hast-|unist-|unified|vfile|devlop|html-url-attributes|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities|stringify-entities|longest-streak|markdown-table|ccount|escape-string-regexp|is-plain-obj|trim-lines|zwitch|bail|trough)[\\/]/,
+              priority: 15,
               minSize: 0,
             },
             {

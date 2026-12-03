@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { Modal } from "./Modal";
+import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 
 describe("Modal", () => {
   it("exposes its accessible name", () => {
@@ -14,5 +15,8 @@ describe("Modal", () => {
     expect(
       screen.getByRole("dialog", { name: "Account dialog" }),
     ).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-scroll-container="modal"]'),
+    ).toHaveClass(scrollbarStyles.scrollbar);
   });
 });

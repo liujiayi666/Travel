@@ -1,0 +1,117 @@
+.content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plainText {
+  white-space: pre-wrap;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p {
+  margin: 0;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+.markdown p + p {
+  margin-top: var(--space-3);
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  line-height: 1.35;
+}
+
+.markdown h1,
+.markdown h2 {
+  font-size: var(--font-size-title);
+}
+
+.markdown h3 {
+  font-size: var(--font-size-body);
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 1.4em;
+  margin: var(--space-2) 0;
+}
+
+.markdown li {
+  padding-left: var(--space-1);
+}
+
+.markdown li + li,
+.markdown li > p + p {
+  margin-top: var(--space-2);
+}
+
+.markdown blockquote {
+  padding-left: var(--space-4);
+  margin: var(--space-4) 0;
+  color: var(--color-text-secondary);
+  border-left: 3px solid var(--color-border-strong);
+}
+
+.markdown a {
+  color: var(--color-text-primary);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.markdown code {
+  padding: 2px 5px;
+  font-family:
+    "SFMono-Regular", "Cascadia Code", "Liberation Mono", Consolas,
+    monospace;
+  font-size: 0.9em;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-xs);
+}
+
+.markdown pre {
+  max-width: 100%;
+  padding: var(--space-3);
+  margin: var(--space-3) 0;
+  overflow-x: auto;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+  border: 1px solid var(--color-border);
+}
+
+.markdown img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-control);
+}
