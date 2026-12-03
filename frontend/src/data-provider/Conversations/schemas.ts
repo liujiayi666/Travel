@@ -9,8 +9,6 @@ export const conversationsRequestSchema = z.object({
   offset: z.int().optional(),
 });
 
-export const conversationMessagesRequestSchema = conversationsRequestSchema;
-
 export const conversationResponseSchema = z
   .object({
     id: z.string(),
@@ -45,21 +43,46 @@ export const sendMessageResponse = z
     runId: run_id,
   }));
 
-export const conversationMessageResponseSchema = z
-  .object({
-    id: z.string(),
-    conversation_id: z.string(),
-    role: z.union([z.literal("assistant"), z.literal("user")]),
-    content: z.string(),
-    created_at: z.string(),
-  })
+const conversationMessageWireSchema = z.object({
+  id: z.string(),
+  conversation_id: z.string(),
+  role: z.union([z.literal("assistant"), z.literal("user")]),
+  content: z.string(),
+  created_at: z.string(),
+});
+
+export const conversationMessageResponseSchema = conversationMessageWireSchema
   .transform(({ conversation_id, created_at, ...reset }) => ({
     ...reset,
     conversationId: conversation_id,
     createdAt: created_at,
   }));
 
-export const conversationMessagesResponse = z.array(conversationMessageResponseSchema);
+export const conversationMessagesResponse = z
+  .object({
+    items: z.array(conversationMessageResponseSchema),
+    has_more: z.boolean(),
+    next_cursor: z.string().nullable(),
+  })
+  .superRefine(({ has_more, next_cursor }, context) => {
+    if (has_more !== (next_cursor !== null)) {
+      context.addIssue({
+        code: "custom",
+        path: ["next_cursor"],
+        message: "next_cursor must be present exactly when has_more is true",
+      });
+    }
+  })
+  .transform(({ has_more, next_cursor, ...rest }) => ({
+    ...rest,
+    hasMore: has_more,
+    nextCursor: next_cursor,
+  }));
+
+export const conversationMessagesRequestSchema = z.object({
+  limit: z.int().optional(),
+  cursor: z.string().min(1).optional(),
+});
 
 export const streamRunStartedSchema = z.object({
   runId: z.string(),
@@ -73,8 +96,20 @@ export const streamTextDeltaSchema = z.object({
 
 export const streamRunCompletedSchema = z.object({
   runId: z.string(),
-  userMessage: conversationMessageResponseSchema,
-  assistantMessage: conversationMessageResponseSchema,
+  userMessage: conversationMessageWireSchema
+    .extend({ role: z.literal("user") })
+    .transform(({ conversation_id, created_at, ...rest }) => ({
+      ...rest,
+      conversationId: conversation_id,
+      createdAt: created_at,
+    })),
+  assistantMessage: conversationMessageWireSchema
+    .extend({ role: z.literal("assistant") })
+    .transform(({ conversation_id, created_at, ...rest }) => ({
+      ...rest,
+      conversationId: conversation_id,
+      createdAt: created_at,
+    })),
 });
 
 export const streamRunFailedSchema = z.object({

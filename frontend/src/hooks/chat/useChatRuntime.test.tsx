@@ -8,7 +8,11 @@ import {
 import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { MessageStreamEvent } from "@/data-provider/Conversations";
+import {
+  conversationKeys,
+  type MessageHistoryCache,
+  type MessageStreamEvent,
+} from "@/data-provider/Conversations";
 import { ApiError } from "@/shared/api/client";
 import { useChatRuntimeStore } from "@/store/chat";
 import { useChatRuntime } from "./useChatRuntime";
@@ -188,14 +192,18 @@ describe("useChatRuntime", () => {
     createConversationMock.mockReset();
     getConversationMessageListMock.mockReset();
     streamMessageMock.mockReset();
-    getConversationMessageListMock.mockResolvedValue([]);
+    getConversationMessageListMock.mockResolvedValue({
+      items: [],
+      hasMore: false,
+      nextCursor: null,
+    });
   });
 
   it("navigates after creating and sends once for the bound conversation", async () => {
     createConversationMock.mockResolvedValue(createdConversation);
     streamMessageMock.mockImplementation(successfulStream);
 
-    const { getPath, Wrapper } = createWrapper();
+    const { getPath, queryClient, Wrapper } = createWrapper();
     const onAuthRequired = vi.fn();
     const { result, rerender } = renderHook(
       ({ conversationId: currentConversationId }) =>
@@ -233,6 +241,65 @@ describe("useChatRuntime", () => {
       expect(streamMessageMock).toHaveBeenCalledTimes(1);
       expect(useChatRuntimeStore.getState().runsById).toEqual({});
     });
+    expect(getConversationMessageListMock).toHaveBeenCalledTimes(1);
+
+    const history = queryClient.getQueryData<MessageHistoryCache>(
+      conversationKeys.messages("user-1", conversationId),
+    );
+    expect(history?.pages.flatMap((page) => page.items)).toEqual([
+      userMessage,
+      assistantMessage,
+    ]);
+  });
+
+  it("keeps completed messages when an in-flight history request resolves late", async () => {
+    let resolveHistory!: (page: MessageHistoryCache["pages"][number]) => void;
+    const historyGate = new Promise<MessageHistoryCache["pages"][number]>(
+      (resolve) => {
+        resolveHistory = resolve;
+      },
+    );
+    getConversationMessageListMock.mockReturnValueOnce(historyGate);
+    streamMessageMock.mockImplementation(successfulStream);
+    useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "杭州玩两天");
+    const { queryClient, Wrapper } = createWrapper();
+
+    renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(useChatRuntimeStore.getState().runsById).toEqual({});
+    });
+
+    resolveHistory({
+      items: [
+        {
+          id: "stale-message",
+          conversationId,
+          role: "assistant",
+          content: "Stale history",
+          createdAt: "2026-11-08T00:00:00Z",
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const history = queryClient.getQueryData<MessageHistoryCache>(
+      conversationKeys.messages("user-1", conversationId),
+    );
+    expect(history?.pages.flatMap((page) => page.items)).toEqual([
+      userMessage,
+      assistantMessage,
+    ]);
+    expect(getConversationMessageListMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the conversation and retries the same run after a send failure", async () => {
@@ -384,10 +451,10 @@ describe("useChatRuntime", () => {
       .getState()
       .enqueueConversationMessage(conversationId, "杭州玩两天");
     const { queryClient, Wrapper } = createWrapper();
-    const invalidateSpy = vi
-      .spyOn(queryClient, "invalidateQueries")
-      .mockRejectedValueOnce(new Error("history unavailable"))
-      .mockResolvedValue();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    vi.spyOn(queryClient, "setQueryData").mockImplementationOnce(() => {
+      throw new Error("cache unavailable");
+    });
 
     const { result } = renderHook(
       () =>
@@ -398,7 +465,7 @@ describe("useChatRuntime", () => {
     await waitFor(() => {
       expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
         phase: "sync-failed",
-        error: "history unavailable",
+        error: "cache unavailable",
       });
     });
     expect(streamMessageMock).toHaveBeenCalledTimes(1);
@@ -411,7 +478,12 @@ describe("useChatRuntime", () => {
       expect(useChatRuntimeStore.getState().runsById).toEqual({});
       expect(streamMessageMock).toHaveBeenCalledTimes(1);
     });
-    expect(invalidateSpy).toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      {
+        queryKey: conversationKeys.messages("user-1", conversationId),
+      },
+      { throwOnError: true },
+    );
   });
 
   it("keeps partial text and skips history sync on run.failed", async () => {
@@ -558,7 +630,7 @@ describe("useChatRuntime", () => {
     useChatRuntimeStore
       .getState()
       .enqueueConversationMessage(conversationId, "杭州玩两天");
-    const { Wrapper } = createWrapper();
+    const { queryClient, Wrapper } = createWrapper();
     const { rerender } = renderHook(
       ({ currentConversationId }) =>
         useChatRuntime("user-1", currentConversationId, vi.fn()),
@@ -577,12 +649,20 @@ describe("useChatRuntime", () => {
     });
 
     expect(capturedSignal?.aborted).toBe(false);
+    rerender({ currentConversationId: conversationId });
 
     releaseStream();
     await waitFor(() => {
       expect(useChatRuntimeStore.getState().runsById).toEqual({});
     });
     expect(capturedSignal?.aborted).toBe(false);
+    const history = queryClient.getQueryData<MessageHistoryCache>(
+      conversationKeys.messages("user-1", conversationId),
+    );
+    expect(history?.pages.flatMap((page) => page.items)).toEqual([
+      userMessage,
+      assistantMessage,
+    ]);
   });
 
   it("ignores an in-flight send that returns after session reset", async () => {
@@ -707,32 +787,40 @@ describe("useChatRuntime", () => {
   });
 
   it("loads older history pages in chronological order", async () => {
-    const newestPage = Array.from({ length: 20 }, (_, index) => ({
-      id: `new-${index}`,
-      conversationId,
-      role: "user" as const,
-      content: `Message ${index + 1}`,
-      createdAt: "2026-11-09T00:00:00Z",
-    }));
-    const olderPage = [
-      {
-        id: "old-1",
+    const newestPage = {
+      items: Array.from({ length: 20 }, (_, index) => ({
+        id: `new-${index}`,
         conversationId,
         role: "user" as const,
-        content: "Oldest",
-        createdAt: "2026-11-08T00:00:00Z",
-      },
-      {
-        id: "old-2",
-        conversationId,
-        role: "assistant" as const,
-        content: "Older reply",
-        createdAt: "2026-11-08T00:01:00Z",
-      },
-    ];
+        content: `Message ${index + 1}`,
+        createdAt: "2026-11-09T00:00:00Z",
+      })),
+      hasMore: true,
+      nextCursor: "older-cursor",
+    };
+    const olderPage = {
+      items: [
+        {
+          id: "old-1",
+          conversationId,
+          role: "user" as const,
+          content: "Oldest",
+          createdAt: "2026-11-08T00:00:00Z",
+        },
+        {
+          id: "old-2",
+          conversationId,
+          role: "assistant" as const,
+          content: "Older reply",
+          createdAt: "2026-11-08T00:01:00Z",
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    };
     getConversationMessageListMock.mockImplementation(
-      async (_id: string, { offset = 0 }: { offset?: number }) =>
-        offset === 0 ? newestPage : olderPage,
+      async (_id: string, { cursor }: { cursor?: string }) =>
+        cursor === "older-cursor" ? olderPage : newestPage,
     );
     const { Wrapper } = createWrapper();
 
@@ -763,8 +851,55 @@ describe("useChatRuntime", () => {
     ).toEqual(["Oldest", "Older reply"]);
     expect(getConversationMessageListMock).toHaveBeenLastCalledWith(
       conversationId,
-      { limit: 20, offset: 20 },
+      { limit: 5, cursor: "older-cursor" },
     );
+  });
+
+  it("keeps loaded messages when the next history page fails", async () => {
+    getConversationMessageListMock.mockImplementation(
+      async (
+        _id: string,
+        { cursor }: { cursor?: string },
+      ) => {
+        if (cursor) {
+          throw new ApiError(503, "Older history unavailable");
+        }
+
+        return {
+          items: [
+            {
+              id: "message-1",
+              conversationId,
+              role: "assistant" as const,
+              content: "Loaded message",
+              createdAt: "2026-12-03T00:00:00Z",
+            },
+          ],
+          hasMore: true,
+          nextCursor: "older-cursor",
+        };
+      },
+    );
+    const { Wrapper } = createWrapper();
+    const { result } = renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.messages).toHaveLength(1);
+      expect(result.current.hasOlderMessages).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+
+    await waitFor(() => {
+      expect(result.current.olderMessagesError).toBe(true);
+      expect(result.current.messages).toHaveLength(1);
+      expect(result.current.historyState.status).toBe("ready");
+    });
   });
 
   it("expires authentication when history returns 401", async () => {

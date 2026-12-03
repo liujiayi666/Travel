@@ -32,6 +32,7 @@ const makeRuntime = (overrides: Record<string, unknown> = {}) => ({
   retryHistory: vi.fn().mockResolvedValue(undefined),
   hasOlderMessages: false,
   isLoadingOlderMessages: false,
+  olderMessagesError: false,
   loadOlderMessages: vi.fn().mockResolvedValue(undefined),
   isBusy: false,
   isSending: false,

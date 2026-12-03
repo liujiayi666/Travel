@@ -4,7 +4,7 @@ import uuid
 from contextlib import aclosing
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,10 +22,12 @@ from app.agent.tools.registry import ToolRegistry
 from app.auth.dependencies import get_current_user, require_trusted_origin
 from app.auth.models import User
 from app.conversations.errors import ConversationBusyError
+from app.conversations.pagination import InvalidMessageCursorError
 from app.conversations.presenter import to_send_message_response
 from app.conversations.schemas import (
     ConversationCreateRequest,
     ConversationResponse,
+    MessagePageResponse,
     MessageResponse,
     SendMessageRequest,
     SendMessageResponse,
@@ -69,7 +71,7 @@ async def get_conversations(
     return conversationList
 
 
-@router.get("/{conversation_id}/messages", response_model=list[MessageResponse])
+@router.get("/{conversation_id}/messages", response_model=MessagePageResponse)
 async def get_messages_of_conversation(
     session: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[User, Depends(get_current_user)],
@@ -79,13 +81,27 @@ async def get_messages_of_conversation(
         ge=1,
         le=50,
     ),
-    offset: int = Query(default=0, ge=0),
+    cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
 ):
-    messages = await list_messages(
-        session, conversation_id=conversation_id, user_id=user.id, limit=limit, offset=offset
-    )
+    try:
+        page = await list_messages(
+            session,
+            conversation_id=conversation_id,
+            user_id=user.id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except InvalidMessageCursorError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid message cursor.",
+        ) from None
 
-    return messages
+    return MessagePageResponse(
+        items=[MessageResponse.model_validate(message) for message in page.items],
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    )
 
 
 @router.post(

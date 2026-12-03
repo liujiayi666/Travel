@@ -63,3 +63,11 @@ class MessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: datetime
+
+
+class MessagePageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[MessageResponse]
+    has_more: bool
+    next_cursor: str | None

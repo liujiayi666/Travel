@@ -766,14 +766,16 @@ async def test_list_messages_returns_empty_list_for_empty_conversation(
         session.add(conversation)
         await session.commit()
 
-        messages = await list_messages(
+        page = await list_messages(
             session,
             conversation_id=conversation.id,
             user_id=user.id,
             limit=10,
         )
 
-        assert messages == []
+        assert page.items == []
+        assert page.has_more is False
+        assert page.next_cursor is None
 
 
 @pytest.mark.anyio
@@ -813,11 +815,13 @@ async def test_list_messages_limits_to_recent_and_returns_chronological_order(
         )
         await session.commit()
 
-        messages = await list_messages(
+        page = await list_messages(
             session,
             conversation_id=conversation.id,
             user_id=user.id,
             limit=2,
         )
 
-        assert [message.content for message in messages] == ["Second", "Third"]
+        assert [message.content for message in page.items] == ["Second", "Third"]
+        assert page.has_more is True
+        assert page.next_cursor is not None

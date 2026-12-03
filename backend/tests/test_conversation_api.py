@@ -71,6 +71,18 @@ MCP_SEARCH_SCHEMA: dict[str, Any] = {
 }
 
 
+def message_items(response) -> list[dict[str, Any]]:
+    return response.json()["items"]
+
+
+def assert_empty_message_page(response) -> None:
+    assert response.json() == {
+        "items": [],
+        "has_more": False,
+        "next_cursor": None,
+    }
+
+
 @pytest.fixture
 async def session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -765,7 +777,11 @@ async def test_messages_return_empty_list_for_owned_empty_conversation(
         response = await client.get(f"/api/conversations/{conversation.id}/messages")
 
     assert response.status_code == 200
-    assert response.json() == []
+    assert response.json() == {
+        "items": [],
+        "has_more": False,
+        "next_cursor": None,
+    }
 
 
 @pytest.mark.anyio
@@ -811,14 +827,173 @@ async def test_messages_return_latest_page_in_chronological_order(
         )
 
     assert response.status_code == 200
-    assert [message["content"] for message in response.json()] == ["Second", "Third"]
-    assert set(response.json()[0]) == {
+    page = response.json()
+    assert [message["content"] for message in page["items"]] == ["Second", "Third"]
+    assert page["has_more"] is True
+    assert isinstance(page["next_cursor"], str)
+    assert set(page["items"][0]) == {
         "id",
         "conversation_id",
         "role",
         "content",
         "created_at",
     }
+
+    async with make_client(session_factory, user_id=user_id) as client:
+        older_response = await client.get(
+            f"/api/conversations/{conversation.id}/messages",
+            params={"limit": 2, "cursor": page["next_cursor"]},
+        )
+        exact_page_response = await client.get(
+            f"/api/conversations/{conversation.id}/messages",
+            params={"limit": 3},
+        )
+
+    assert older_response.status_code == 200
+    older_page = older_response.json()
+    assert [message["content"] for message in older_page["items"]] == ["First"]
+    assert older_page["items"][0]["conversation_id"] == str(conversation.id)
+    assert older_page["items"][0]["created_at"] == "2026-11-05T09:00:00Z"
+    assert older_page["has_more"] is False
+    assert older_page["next_cursor"] is None
+    assert exact_page_response.status_code == 200
+    assert exact_page_response.json()["has_more"] is False
+    assert exact_page_response.json()["next_cursor"] is None
+
+
+@pytest.mark.anyio
+async def test_messages_cursor_handles_equal_timestamps_and_concurrent_inserts(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "Cursor owner")
+    conversation_id = uuid.uuid4()
+    same_time = datetime(2026, 11, 5, 9, 0, tzinfo=UTC)
+
+    async with session_factory() as session:
+        conversation = Conversation(
+            id=conversation_id,
+            user_id=user_id,
+            title="Cursor ordering",
+        )
+        session.add(conversation)
+        await session.flush()
+        session.add_all(
+            [
+                Message(
+                    id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+                    conversation_id=conversation_id,
+                    role="user",
+                    content="First",
+                    created_at=same_time,
+                ),
+                Message(
+                    id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content="Second",
+                    created_at=same_time,
+                ),
+                Message(
+                    id=uuid.UUID("00000000-0000-0000-0000-000000000003"),
+                    conversation_id=conversation_id,
+                    role="user",
+                    content="Third",
+                    created_at=same_time,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with make_client(session_factory, user_id=user_id) as client:
+        first_response = await client.get(
+            f"/api/conversations/{conversation_id}/messages",
+            params={"limit": 2},
+        )
+        async with session_factory() as session:
+            session.add(
+                Message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content="Inserted later",
+                    created_at=same_time + timedelta(seconds=1),
+                )
+            )
+            await session.commit()
+
+        next_cursor = first_response.json()["next_cursor"]
+        second_response = await client.get(
+            f"/api/conversations/{conversation_id}/messages",
+            params={"limit": 2, "cursor": next_cursor},
+        )
+
+    assert first_response.status_code == 200
+    assert [item["content"] for item in first_response.json()["items"]] == [
+        "Second",
+        "Third",
+    ]
+    assert first_response.json()["has_more"] is True
+    assert second_response.status_code == 200
+    assert [item["content"] for item in second_response.json()["items"]] == ["First"]
+    assert second_response.json()["has_more"] is False
+
+
+@pytest.mark.anyio
+async def test_messages_reject_invalid_and_cross_conversation_cursors(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id = await persist_user(session_factory, "Cursor validation")
+
+    async with session_factory() as session:
+        first = Conversation(user_id=user_id, title="First")
+        second = Conversation(user_id=user_id, title="Second")
+        session.add_all([first, second])
+        await session.flush()
+        session.add_all(
+            [
+                Message(
+                    conversation_id=first.id,
+                    role="user",
+                    content="First message",
+                ),
+                Message(
+                    conversation_id=first.id,
+                    role="assistant",
+                    content="First reply",
+                ),
+                Message(
+                    conversation_id=second.id,
+                    role="user",
+                    content="Second message",
+                ),
+                Message(
+                    conversation_id=second.id,
+                    role="assistant",
+                    content="Second reply",
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with make_client(session_factory, user_id=user_id) as client:
+        first_page = await client.get(
+            f"/api/conversations/{first.id}/messages",
+            params={"limit": 1},
+        )
+        malformed = await client.get(
+            f"/api/conversations/{first.id}/messages",
+            params={"cursor": "not-a-cursor"},
+        )
+        cross_conversation = await client.get(
+            f"/api/conversations/{second.id}/messages",
+            params={"cursor": first_page.json()["next_cursor"]},
+        )
+
+    assert first_page.status_code == 200
+    assert first_page.json()["next_cursor"] is not None
+    assert malformed.status_code == 422
+    assert malformed.json() == {"detail": "Invalid message cursor."}
+    assert cross_conversation.status_code == 422
+    assert cross_conversation.json() == {"detail": "Invalid message cursor."}
 
 
 @pytest.mark.anyio
@@ -896,7 +1071,7 @@ async def test_stream_message_emits_deltas_and_completed_with_persisted_messages
     assert assistant_message["role"] == "assistant"
     assert assistant_message["content"] == "先去西湖。"
 
-    history = history_response.json()
+    history = message_items(history_response)
     assert [(message["role"], message["content"]) for message in history] == [
         ("user", FIRST_MESSAGE),
         ("assistant", "先去西湖。"),
@@ -1003,7 +1178,7 @@ async def test_stream_message_emits_failed_and_persists_no_partial_exchange(
     ]
     assert events[1][1]["delta"] == "先去"
     assert events[-1][1]["code"] == "provider_error"
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
 
 
 @pytest.mark.anyio
@@ -1169,7 +1344,7 @@ async def test_stream_reports_fencing_loss_without_persisting_late_response(
     assert any(name == "text.delta" for name, _ in events)
     assert events[-1][0] == "run.failed"
     assert events[-1][1]["code"] == "conversation_busy"
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 1
 
 
@@ -1283,7 +1458,9 @@ async def test_send_message_returns_only_new_assistant_reply(
             "content": follow_up_reply,
         }
     }
-    assert [(message["role"], message["content"]) for message in history_response.json()] == [
+    assert [
+        (message["role"], message["content"]) for message in message_items(history_response)
+    ] == [
         ("user", FIRST_MESSAGE),
         ("assistant", FIRST_REPLY),
         ("user", FOLLOW_UP_CONTENT),
@@ -1335,7 +1512,9 @@ async def test_send_message_executes_weather_tool_and_persists_final_exchange(
     assert isinstance(provider.requests[1].messages[-2], LlmToolCallsMessage)
     assert isinstance(provider.requests[1].messages[-1], LlmToolResultMessage)
     assert weather_tool.calls[0].id == "call_weather_1"
-    assert [(message["role"], message["content"]) for message in history_response.json()] == [
+    assert [
+        (message["role"], message["content"]) for message in message_items(history_response)
+    ] == [
         ("user", "杭州 11 月 20 日天气怎么样？"),
         ("assistant", WEATHER_FINAL_REPLY),
     ]
@@ -1415,7 +1594,9 @@ async def test_send_message_executes_mcp_tool_and_persists_final_exchange(
     assert [
         (tool_call["tool_name"], tool_call["status"]) for tool_call in run_body["tool_calls"]
     ] == [("mcp_travel_places_search_places", "success")]
-    assert [(message["role"], message["content"]) for message in history_response.json()] == [
+    assert [
+        (message["role"], message["content"]) for message in message_items(history_response)
+    ] == [
         ("user", "杭州下雨天去哪里？"),
         ("assistant", MCP_PLACES_FINAL_REPLY),
     ]
@@ -1494,7 +1675,7 @@ async def test_mcp_invalid_arguments_fail_before_client_call(
             "detail": "The language model returned invalid tool arguments.",
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert mcp_client.calls == []
     assert len(provider.requests) == 1
 
@@ -1537,7 +1718,7 @@ async def test_mcp_technical_failure_does_not_persist_partial_exchange(
             "detail": "The tool request failed.",
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 1
     assert mcp_client.calls == [
         (
@@ -1692,7 +1873,7 @@ async def test_agent_max_steps_returns_stable_error_without_partial_persistence(
             "detail": "The agent could not finish within its allowed steps.",
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 2
     assert len(weather_tool.calls) == 1
 
@@ -1745,7 +1926,7 @@ async def test_agent_token_budget_returns_stable_error_without_partial_persisten
             "detail": "The agent exceeded its token budget.",
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 2
     assert len(weather_tool.calls) == 1
 
@@ -1797,7 +1978,9 @@ async def test_recoverable_tool_error_returns_degraded_answer_and_persists_excha
     assert isinstance(tool_result_message, LlmToolResultMessage)
     assert tool_result_message.tool_result.status == "error"
     assert tool_result_message.tool_result.error_code == "weather_location_not_found"
-    assert [(message["role"], message["content"]) for message in history_response.json()] == [
+    assert [
+        (message["role"], message["content"]) for message in message_items(history_response)
+    ] == [
         ("user", "Unknown City 11 月 20 日天气怎么样？"),
         ("assistant", DEGRADED_WEATHER_REPLY),
     ]
@@ -1849,7 +2032,7 @@ async def test_tool_result_injection_cannot_execute_second_tool_or_persist_messa
             "detail": "The requested tool is not available.",
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 2
     assert provider.requests[1].tools == (WEATHER_DEFINITION,)
     assert len(weather_tool.calls) == 1
@@ -1952,7 +2135,7 @@ async def test_tool_failures_return_stable_errors_without_partial_persistence(
             "detail": expected_detail,
         },
     )
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert len(provider.requests) == 1
     assert failing_tool is None or len(failing_tool.calls) == 1
     assert error.args[0] not in response.text
@@ -2123,7 +2306,7 @@ async def test_first_message_provider_failure_leaves_no_partial_exchange(
     assert run_response.status_code == 200
     assert run_response.json()["status"] == "failed"
     assert run_response.json()["failure_code"] == "llm_provider_error"
-    assert history_response.json() == []
+    assert_empty_message_page(history_response)
     assert conversations_response.json()[0]["title"] == FIRST_MESSAGE
 
 
@@ -2164,7 +2347,7 @@ async def test_send_message_provider_failure_leaves_history_unchanged(
         )
 
     assert response.status_code == 502
-    assert [message["role"] for message in history_response.json()] == ["user", "assistant"]
+    assert [message["role"] for message in message_items(history_response)] == ["user", "assistant"]
 
 
 @pytest.mark.anyio
