@@ -19,10 +19,12 @@ dependencies = [
     "jsonschema>=4.26",
     "httpx2>=2.16",
     "pyyaml>=6.0.3",
+    "langgraph>=1.2.25",
 ]
 
 [dependency-groups]
 dev = [
+    "langgraph-cli[inmem]>=0.4.45",
     "mcp[cli]>=2.3.0",
     "pytest>=8",
     "ruff>=0.8",
