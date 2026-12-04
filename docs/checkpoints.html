@@ -505,6 +505,18 @@
       </ul>
       <blockquote>第一个 Graph 不靠固定数据证明框架可运行，而是建立真实 Provider 到领域对象的信任边界：模型只提交候选结构化参数，Host 校验唯一调用和 Schema，再把可信 draft 写入 State；运行依赖与业务 State 从第一天起就分离。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">2ab8dcc</span><time>2026-12-04</time><h2>G2 确定性需求门禁</h2></header>
+      <ul>
+        <li>模型先产出 <code>TravelRequestDraft</code>，Python 门禁再通过显式字段映射构造可信 <code>TravelRequest</code>；结构化 Schema 只能证明字段形状，不能证明目的地、预算、日期和人数足以进入规划</li>
+        <li>缺目的地、目的地歧义和非法语义字段都转成稳定 issue codes；缺天数、人数、风格时从不可变 <code>PlannerSettings</code> 补默认值并记录 assumptions，用户输入与 Agent 假设保持分离</li>
+        <li>Graph State 只增加一个 <code>requirements: RequirementGateResult</code>，统一承载 request、assumptions、warnings、issues、clarification 和 status，避免 function Result、Node update 与 State 三处重复维护字段</li>
+        <li>缺目的地是正常 <code>needs_clarification</code> 分支；普通文本、错误 Tool 或非法参数抛 <code>StructuredOutputError</code>；门禁已 ready 却缺必要字段则抛 <code>RuntimeError</code>，三类失败分别定位</li>
+        <li>Planner 默认配置位于 <code>app/planner/config.py</code>，通过 <code>PlannerContext</code> 注入而不进入 State；G2 保持 <code>START → analyze → validate → END</code>，条件路由留到 G3</li>
+        <li>证据：<code>tests/planner</code> 31 passed，Ruff、122 文件 format、<code>langgraph validate</code> 与提交 hook 的 frontend 130 tests/build 通过</li>
+      </ul>
+      <blockquote>Agent 的可靠性来自把模型“理解”与 Python“准入”分开：LLM 只提交候选需求，Host 用确定性规则生成可信请求或可解释澄清，并把运行配置留在不可变 Context 中；这样成功、信息不足和契约故障都有稳定且可测试的终止语义。</blockquote>
+    </article>
   </div>
 </div>
 </body>

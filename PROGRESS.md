@@ -76,6 +76,7 @@
 | 46 | 2026-12-04 | 路线收敛：不再建设长期双 Runtime；直接实现 Agent V1，旧 Agent 只作短期回退，V1-6 切换后删除 |
 | 47 | 2026-12-04 | 路线细化：V1 按 G1—G8 增量扩图，每个 State 字段对应真实数据流；API 使用 `/api/v1/conversations` |
 | 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和可执行 LangGraph Studio 入口；commit `69c0c1e` |
+| 49 | 2026-12-04 | 完成 G2 验收：Planner 本地默认配置、可信 TravelRequest、assumptions/issues 门禁、统一 RequirementGateResult 与完整成功/澄清/失败测试；commit `2ab8dcc` |
 
 ## 易错本
 
@@ -83,6 +84,10 @@
 
 - LangGraph 的特殊入口必须使用 `START` / `END` 常量；写成字符串会创建未知节点并在 `compile()` 失败
 - 结构化输出 Tool 是契约，不是可执行 Tool；ToolCall 只表示模型提交参数，不代表服务器必须执行同名函数
+- 模型提取 DTO 与可信领域对象不能靠同名字段自动透传；`model_dump()` 后动态转换会让新增字段意外破坏 `extra="forbid"` 的最终模型，应使用显式 mapper
+- 缺目的地是正常领域结果，应返回 `issues + needs_clarification`；普通文本、错误 Tool 或非法参数才是 `StructuredOutputError`，不能用用户澄清掩盖 Provider 契约失败
+- Graph State 只保存业务结果，Planner 默认配置属于 `PlannerContext` 的运行依赖；配置进入 State 会污染可持久化状态，Node 直接读全局配置会破坏测试注入与模块复用
+- 同一个门禁字段组不要在 function Result、Node update 和 State 中重复展开；用一个 `RequirementGateResult` 契约组合 Graph State
 - `__init__.py` 的 eager re-export 会在导入任意子模块时执行；内部应用包默认保持空文件，避免无意加载和编译整张 Graph
 - Pydantic `mode="before"` validator 接收未校验的原值；参数标成 `object` 时，必须先做运行时 `isinstance` 收窄，非字符串应原样交回 Pydantic 处理
 - `context_schema` 会让 Pydantic 序列化 Context 类型；不可序列化的 Provider 依赖改用 `StateGraph[TravelState, PlannerContext]` 显式泛型声明 Context，运行时仍通过 `ainvoke(context=...)` 注入
@@ -860,7 +865,7 @@
 | 阶段 | 数据流位置 | 训练能力 | 可运行验收 | 可观察证据 |
 |---|---|---|---|---|
 | G1 需求提取 Graph | 原始消息 → 结构化 draft | Provider、结构化 ToolCall、Context、最小 StateGraph | `START → analyze_requirements → END` 真实调用 Provider；任意城市不依赖白名单 | ToolCall、draft、usage、Studio 图 |
-| G2 需求门禁 | draft → 可信 TravelRequest | Pydantic、默认值、assumptions、条件边 | 合法需求继续；缺失目的地返回澄清；非法输入不进入规划 | issues、澄清分支、最终 State |
+| G2 需求门禁 | draft → 可信 TravelRequest | Pydantic、默认值、assumptions、确定性门禁 | 合法需求产出 `TravelRequest`；缺目的地或非法输入不进入规划 | issues、澄清、`RequirementGateResult` |
 | G3 基础规划 | 可信请求 → 候选行程 | 第二次结构化 LLM 调用、费用分项 | 真实生成逐日计划和模型估算费用 | generated plan、usage、节点调用 |
 | G4 校验与修复 | 候选行程 → 合格输出 | Python 硬规则、conditional loop、最多两次修复 | 天数/必去景点/预算失败会重生成；超限后 warnings 终止 | 校验 code、attempts、预算总和 |
 | G5 V1 JSON API | Graph 结果 → 业务持久化与 HTTP | Conversation lifecycle、事务、AgentRun | 完整 `/api/v1/conversations` 列表、创建、历史和消息发送可用 | HTTP 契约、Message/Run、lease |
@@ -889,6 +894,29 @@ START → analyze_requirements → END
 - 学到：Graph State 只放业务转换结果，Provider 等短生命周期依赖通过 Context 注入；空 `__init__.py` 可避免导入模型时意外加载和编译整张 Graph。
 - 面试向：我用一个真实、单节点的 LangGraph 纵向切片建立 Provider 到领域对象的信任边界，以 Pydantic Tool Schema 约束模型输出，在 Context 中隔离运行依赖，并用失败矩阵证明普通文本、错误工具和非法参数不会进入 State。
 - 明确不做：默认值、澄清条件边、行程生成、修复循环、Tool/MCP、`/api/v1` 和持久化。
+
+### G2 确定性需求门禁 — ✓ 2026-12-04（commit `2ab8dcc`）
+
+- 训练能力：建立模型输出 DTO 到可信领域对象的边界，用纯 Python、Pydantic 和 LangGraph State 组合默认值、assumptions、问题列表与终止状态。
+- 目标 graph：
+
+```text
+START → analyze_requirements → validate_requirements → END
+```
+
+- 关键代码：`app/planner/config.py`、`models.py`、`validation.py`、`state.py`、`nodes.py`、`graph.py`、`context.py`、`studio.py`、`tests/planner/`
+- State 数据流：`analyze_requirements` 只写 `request_draft`；`validate_requirements` 写一个 `requirements: RequirementGateResult`，其中统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`。
+- 可信请求：合法 draft 经显式字段映射构造 `TravelRequest`；缺少天数、人数、风格时使用 Planner 本地默认值，并分别记录 assumptions，未知预算、日期和偏好不会被虚构。
+- 澄清策略：缺目的地、目的地歧义、非法天数/人数/预算或日期范围都进入稳定 issue codes；多个问题去重后以换行聚合，`request=None + needs_clarification`，Graph 正常结束，不进入后续规划。
+- 失败边界：普通文本、错误 Tool、多个 ToolCall 和非法参数抛 `StructuredOutputError`；门禁声称 ready 却缺目的地或最终领域模型非法时抛 `RuntimeError`，表示代码不变量损坏。
+- 配置边界：`PlannerSettings` 位于 `app/planner/`，是直接本地定义、不可变的默认配置；通过 `PlannerContext` 注入，不读取全局 env，不进入 State，Node 不直接读取全局 Settings。
+- 可复查测试：`tests/planner` 31 passed，覆盖合法请求、任意城市、缺目的地、目的地歧义、默认 assumptions、非法语义字段、多问题澄清、本地配置边界、Studio 注入和 G2 拓扑。
+- 工程证据：Ruff check 通过、122 个 backend 文件 format 检查通过、`langgraph validate` 识别 2 个 Graph；提交 hook 额外通过 frontend 130 tests、production build 与 bundle budget。
+- 验收回答：能解释 `draft → RequirementGateResult → request_ready/needs_clarification` 状态流；能区分领域缺信息、Provider 契约失败和代码不变量错误；能说明配置为何属于 Context 而不是 State。
+- 学到：Pydantic 结构化输出只证明“字段形状符合模型”，不证明业务信息足够；默认值必须与用户明确输入分开记录，确定性规则应在 Python 中执行并可独立测试。
+- 学到：Graph State、函数 Result 和 Node update 不应重复维护同一字段表；中立模型契约比在 State 中展开六个字段更容易扩展和复用。
+- 面试向：我把模型输出与可信领域对象隔开，用确定性门禁统一默认值、业务问题和终止状态，并把运行配置放在不可变 Context 中，使同一 LangGraph 能通过 fake Provider 和不同配置稳定回归成功与澄清路径。
+- 明确不做：条件边、行程生成、计划校验/修复、Tool/MCP Research、`/api/v1`、持久化与 SSE；这些从 G3/G7 开始。
 
 ### A11 RAG 知识检索工具 — 后续
 
@@ -924,7 +952,7 @@ START → analyze_requirements → END
 
 ## 下一步
 
-下一步进入 G2：在现有 `request_draft` 后增加确定性需求门禁、配置默认值、assumptions、澄清结果和条件边。G1 只负责提取；G2 才决定需求是否足够进入规划。
+下一步进入 G3：基于 `RequirementGateResult.status` 增加澄清条件边，并在 `request_ready` 后使用真实 Provider 生成结构合法的逐日候选行程与费用分项。G2 只决定需求是否可信；G3 才开始生成内容。
 
 后续顺序：
 
@@ -943,17 +971,18 @@ START → analyze_requirements → END
 13. A10：Agent Loop、限额、Trace、MCP 与 Eval — ✓（A10.1—A10.8）
 14. A10.8：固定 Agent Eval 回归集 — ✓
 15. G1：真实需求提取 Graph — ✓
-16. G2：确定性需求门禁与澄清 — 下一步
-17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-19. A7.4.1：Runtime 一致性收尾 — 暂缓
-20. UI-1：Design Tokens 与可访问性基线 — ✓
-21. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
-22. A11：RAG 知识检索工具
-23. A12：Conversation 历史治理与高级压缩
-24. A13：长期记忆工具
-25. A14：Trip 权限、私有知识与写入工具
-26. A15：文件、协作与工程化
+16. G2：确定性需求门禁与澄清 — ✓
+17. G3：可信需求后的基础行程生成与条件路由 — 下一步
+18. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+19. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+20. A7.4.1：Runtime 一致性收尾 — 暂缓
+21. UI-1：Design Tokens 与可访问性基线 — ✓
+22. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
+23. A11：RAG 知识检索工具
+24. A12：Conversation 历史治理与高级压缩
+25. A13：长期记忆工具
+26. A14：Trip 权限、私有知识与写入工具
+27. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 G/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
