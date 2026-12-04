@@ -1,8 +1,8 @@
 # Travel Copilot MVP 架构与学习计划
 
-> 版本：0.3
+> 版本：0.5
 >
-> 目标：通过一个可实际运行的 AI 旅行助手转向 AI Agent 工程。下一步以 LangGraph 作为 Travel Planner Agent V1 的主开发线，同时保留手写 Runtime 作为 Legacy 对照；优先建立可验证的 Agent 核心能力，再扩展 RAG、文件上传和协作功能。
+> 目标：通过一个可实际运行的 AI 旅行助手转向 AI Agent 工程。下一步直接建设 LangGraph Travel Planner Agent V1；现有手写 Agent 只作为短期回退路径，V1 完成主链路切换后删除。
 
 ## 1. 项目定位
 
@@ -68,7 +68,7 @@
 - Alembic：数据库迁移
 - PostgreSQL：业务数据
 - OpenAI-compatible Python SDK：LLM 调用；DeepSeek 默认，GLM / Gemini 可切换（base_url + model 从环境变量读取）
-- LangGraph：Travel Planner V1 的工作流编排与执行状态，L0 已安装，自 L1 开始使用；不替代 Provider、Tool/MCP、业务数据库或 SSE 协议
+- LangGraph：Travel Planner V1 的工作流编排与执行状态，已安装，自 G1 开始使用；不替代 Provider、Tool/MCP、业务数据库或 SSE 协议
 - pytest：后端测试
 
 ### 3.3 本地基础设施
@@ -87,7 +87,7 @@ flowchart LR
     API[FastAPI Modular Monolith]
     DB[(PostgreSQL)]
     Storage[MinIO / S3]
-    Agent[Agent Runtime<br/>Legacy / LangGraph]
+    Agent[Agent V1<br/>LangGraph]
     LLM[DeepSeek / GLM / Gemini API]
     Tools[Weather / Places / Itinerary Tools]
 
@@ -148,12 +148,11 @@ app/
   attachments/          文件元数据和对象存储
   collaboration/        WebSocket 房间
   agent/
-    orchestrator.py     Legacy 手写 Agent Loop
-    langgraph_runtime/  LangGraph 编排、State、Node 与 Runtime 入口
-    planner/            旅行需求、研究结果、行程与校验领域模型
+    orchestrator.py     现有 Agent Loop，仅短期回退，切换后删除
     context.py          可信请求级运行上下文
     events.py           应用内部 Agent 事件
     tools/              Weather、Places、Save Itinerary
+  planner/              Travel Planner V1：State、Node、Graph 与领域规则
   llm/
     contracts.py        应用自己的 LLM 请求/响应协议
     openai_compatible_provider.py
@@ -161,6 +160,8 @@ app/
 ```
 
 API 层负责 HTTP；Service 层负责业务规则、所有权、并发租约和最终消息持久化；Repository 或数据访问层负责数据库；Provider 层负责外部模型服务；LangGraph 只负责一次规划任务内的编排和执行状态。不要把所有逻辑放进 FastAPI route function，也不要把 LangGraph State 当作业务数据库。
+
+`backend/langgraph.json` 是 LangGraph CLI 的本地图形调试入口，不属于 Python 应用包。
 
 ## 7. 通信协议选择
 
@@ -446,7 +447,7 @@ A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 
 - A10.10：接入 MCP OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换与刷新。Token 必须使用成熟加密方案存储，密钥不进入 DB；刷新需要并发保护，授权撤销和过期要有明确行为。建议先用本地 fake OAuth Server，避免第三方网络把协议和安全边界混在一起。
 - A10.11：实现 `WAITING_FOR_AUTHORIZATION`、可恢复 checkpoint、授权事件、`POST /api/runs/{runId}/resume` 和 owner/state 校验。暂停时必须释放 Conversation lease；恢复时重新获取 lease 与 fencing token。checkpoint 只保存恢复所需的最小 pending ToolCall 和上下文，不能保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
 - A10.12：用户自定义 MCP 必须限制为远程 Streamable HTTP，禁止任意 stdio command、loopback/私网/云元数据地址、DNS rebinding 和跨安全边界重定向，并施加请求大小、超时、工具数量与每用户配额。删除 Server 时同步撤销凭证。
-- A10.13：不再等待 A10.11，也不再只是可选对照实验。2026-12-04 起由 Phase 4L 的 LangGraph Travel Planner V1 主线取代；手写 Runtime 保留为 Legacy，用于行为对照和回退，不继续扩展新的 Planner 能力。
+- A10.13：不再等待 A10.11，也不再只是可选对照实验。2026-12-04 起由 Phase 4L 的 LangGraph Travel Planner V1 主线取代；旧 Agent 仅作短期回退，不继续扩展新的 Planner 能力，V1 切换后删除。
 
 跨阶段不变量：
 
@@ -457,7 +458,37 @@ A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 
 
 ### 8.8 LangGraph Travel Planner V1 主线
 
-从 2026-12-04 起，LangGraph 成为 Travel Planner Agent V1 的主开发线。这里的“开始使用 LangGraph”不等于把所有现有基础设施重写成 LangChain：LangGraph 只增加工作流编排、执行状态和后续 checkpoint 能力，现有认证、Conversation ownership、Provider、Tool Registry、MCP、AgentRun Trace 和 SSE 继续作为稳定边界。
+从 2026-12-04 起，项目直接建设 LangGraph Travel Planner Agent V1，不再把长期维护两套 Agent Runtime 作为目标。这里的“直接建设 V1”不等于一次性删除现有 Agent：旧 Loop 在 V1 可运行前暂时承载现有 Chat，但停止新增能力，并在 V1 接入、验收和切换后删除。
+
+心智模型：
+
+```text
+HTTP 消息
+  → Conversation 历史与可信运行上下文
+  → Graph State 初始化
+  → Node 转换 State
+  → 条件边决定下一步
+  → 最终业务结果
+  → Message / AgentRun 持久化
+  → JSON 或 SSE 返回
+```
+
+三个边界始终不变：
+
+- Graph State 只保存一次执行中的业务数据，例如需求草稿、可信需求、计划、校验问题和尝试次数。
+- Runtime Context 保存执行依赖，例如 Provider、Conversation 历史、可信当前时间、默认配置和 Trace；它不进入可持久化 State。
+- Conversation Service 负责认证、ownership、lease、事务和最终持久化；Node 不直接操作数据库。
+
+Graph 要逐步长大，而不是先写一个依赖固定城市或固定返回结果的演示。每一个增量都必须对应真实业务数据流的一步，并且可以独立测试。
+
+过渡规则：
+
+- V1 的开发入口是顶层 `app/planner/`，与旧 `app/agent/` 物理隔离，不再建设通用双 Runtime 抽象。
+- V1 在 `G1` 到 `G4` 使用真实 Graph 测试入口，不接管现有 Chat。
+- `G5` 建立完整 `/api/v1` Conversation JSON API，`G6` 增加 SSE。
+- 切换完成后删除旧 `orchestrator.py`、旧专用测试和临时开关，不保留永久 Legacy 分支。
+- Provider、Tool Registry、MCP、AgentRun Trace、Conversation Service 和 SSE 是共享基础设施，不随旧 Agent 删除。
+- `app/planner/` 不得导入 `app.agent.orchestrator` 或复制旧 Agent Loop；需要复用基础设施时，只依赖 Registry、Context、Trace 和事件等明确接口。
 
 目标能力：
 
@@ -467,21 +498,17 @@ A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 
 - 生成结构化多日行程，并记录资料来源、估算和待确认事项。
 - 预算、必去景点覆盖、天数、规划次数等确定性规则由 Python 校验，不由模型口算。
 - 校验失败时通过条件边有限次重规划；达到上限后返回可解释的降级结果。
-- 每个阶段都记录 Legacy 与 LangGraph 的行为差异、测试证据和是否允许切换默认 Runtime。
+- 每个阶段都记录 V1 的可运行证据；不要求为了对照而维护已退出主线的旧实现。
 
-V1 默认业务配置只作为可修改的假设，不伪装成用户明确输入：
+V1 的通用默认值来自后端配置，不伪装成用户明确输入，也不在业务代码中固定目的地、景点或价格：
 
 ```text
-目的地：北京
-出发城市：上海
-出行天数：3 天
-住宿：2 晚
-人数：2 人
-总预算：5000 元，包含往返交通
-日期：暂不指定
-旅行风格：均衡型
-必去景点：故宫、长城
-兴趣：当地美食
+目的地：必须由用户提供或从对话中提取；缺失时澄清
+出行天数：配置默认值，缺失时记录 assumption
+出行人数：配置默认值，缺失时记录 assumption
+旅行风格：配置默认值，缺失时记录 assumption
+出发城市、预算、日期：缺失时保持未知，不虚构确定信息
+必去景点、兴趣：只来自用户表达，不注入固定景点
 ```
 
 没有真实查询依据时，不得把价格、天气、开放时间或可用性描述成实时信息；必须标明估算、来源和待确认项。
@@ -495,21 +522,21 @@ FastAPI Route
 Conversation Service
   ownership、Conversation lease/fencing、上下文读取、最终 Message 持久化
           ↓
-Planner Runtime 统一接口
-  ├─ LegacyRuntime → 当前手写 Agent Loop（冻结，仅必要修复）
-  └─ LangGraphRuntime
-       StateGraph + Node + Edge + conditional routing
-       └─ Planner Nodes
-            ├─ analyze / clarify
-            ├─ research
-            ├─ generate itinerary
-            ├─ deterministic validation
-            └─ finalize
+Agent V1（LangGraph）
+  StateGraph + Node + Edge + conditional routing
+  └─ Planner Nodes
+       ├─ analyze / clarify
+       ├─ research
+       ├─ generate itinerary
+       ├─ deterministic validation
+       └─ finalize
           ↓
 现有基础设施
   LlmProvider、ToolRegistry、MCP Client/Adapter、AgentRuntimeContext、
   AgentRunTrace、PostgreSQL、应用 Agent 事件与 SSE 编码
 ```
+
+过渡期间，Conversation Service 可以先继续调用旧 Agent；G5/G6 完成 `/api/v1` 验收后切换为 Agent V1。过渡状态不是长期目标。
 
 边界规则：
 
@@ -525,23 +552,29 @@ Planner Runtime 统一接口
 
 ```text
 backend/app/agent/
-  orchestrator.py             Legacy 手写 Runtime，冻结新增能力
+  orchestrator.py             旧 Agent，仅过渡期回退，切换后删除
   context.py                  可信的请求级运行上下文
   events.py                   应用内部 Agent 事件
   trace.py                    Run 观测收集器
   tools/                      现有 Tool、Registry 和 MCP Adapter
-  planner/
-    models.py                 TravelRequest、ResearchResult、TravelPlan 等领域模型
-    budget.py                 预算计算
-    validation.py             必去景点、天数、预算等确定性规则
-  langgraph_runtime/
-    state.py                  TravelState 与字段职责
-    graph.py                  StateGraph 组装与条件边
-    runtime.py                Runtime 统一入口、LangGraph 适配和事件映射
-    nodes/                    仅在节点数量增长后拆分
+
+backend/app/planner/
+  state.py                    TravelState 与字段职责
+  context.py                  Graph 运行依赖与可信上下文
+  models.py                   TravelRequest、TravelPlan、预算与校验模型
+  structured.py               结构化 ToolCall Schema 与解析
+  graph.py                    StateGraph 组装与条件边
+  nodes.py                    V1 节点；数量增长后再拆目录
+  validation.py               必去景点、天数、预算等确定性规则
+  events.py                   V1 阶段业务事件
+  presenter.py                结构化计划 → 持久化 Markdown / API DTO
+  service.py                  Conversation 生命周期与 Graph 编排
+  router.py                   /api/v1/conversations 路由
+
+backend/langgraph.json        LangGraph CLI 与 Studio 配置
 ```
 
-`planner/` 不依赖 LangGraph，便于单元测试并保留未来替换编排框架的能力；`langgraph_runtime/` 只依赖 LangGraph 和稳定的领域/基础设施接口。
+`planner/models.py`、`structured.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制旧 Agent Loop，也不要为了未来换框架提前创建抽象层。
 
 #### 8.8.2 基础设施复用清单
 
@@ -554,11 +587,62 @@ backend/app/agent/
 | Run Trace | AgentRun / ToolCall 与 `AgentRunTrace` | 贯穿 Graph 执行；增加 node/step 语义但保持白名单元数据 |
 | SSE | 应用 Agent 事件 → conversation route 编码 | 增加阶段进度事件；不把 LangGraph stream 原样发给前端 |
 | 消息持久化 | Conversation Service 原子保存完整 exchange | Graph 成功返回最终回答后仍由 Service 提交 |
-| 前端 | 只消费应用 SSE/REST | L6 前保持不变；后续只消费统一业务事件 |
+| 前端 | 只消费应用 SSE/REST | G6 前保持不变；后续只消费统一业务事件 |
 
-#### 8.8.3 Graph 流程与 State
+#### 8.8.3 Graph 增量演进与 State
 
-V1 第一版采用 Workflow + Agent 混合结构，不先引入 Multi-Agent：
+V1 采用 Workflow + Agent 混合结构，不先引入 Multi-Agent（多 Agent 协作）。Graph 按下面顺序长出来，每一步都是真实能力，不使用固定城市、固定行程或预填 destination 冒充功能。
+
+G1：需求提取
+
+```text
+START → analyze_requirements → END
+```
+
+`analyze_requirements` 真实调用 Provider，通过结构化 ToolCall 得到 `TravelRequestDraft`。本步只增加 `user_message` 和 `request_draft`，不接工具、不接 API。
+
+G2：确定性需求门禁
+
+```text
+START → analyze_requirements → validate_requirements → END
+```
+
+`validate_requirements` 应用配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和 `status`。
+
+G3：基础行程生成
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ 需要澄清 → finalize → END
+  └─ 需求可信 → generate_itinerary → END
+```
+
+`generate_itinerary` 真实调用 Provider，通过结构化 ToolCall 得到逐日活动和费用估算分项。State 增加 `generated_plan`。
+
+G4：确定性计划校验与有限修复
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ 需要澄清 → finalize → END
+  └─ 需求可信 → generate_itinerary
+                        ↓
+                  validate_plan
+                    ├─ 通过 → finalize → END
+                    ├─ 可修复且次数未用完 → generate_itinerary
+                    └─ 次数用完 → finalize_with_warnings → END
+```
+
+Python 校验天数、每日活动密度、必去景点、预算分项求和和预算上限。首次生成后最多修复两次，总计划调用最多三次。State 增加 `plan`、`plan_issues`、`planning_attempts` 和 `final_message`。
+
+G7 的目标行程流程（在已有基础行程上插入 Research）：
 
 ```text
 START
@@ -577,62 +661,60 @@ validate_requirements
                   └─ 达到上限 → finalize_with_warnings → END
 ```
 
-首版澄清采用“返回问题并结束本次执行”，不提前引入 Interrupt/Resume。`recursion_limit` 是框架安全阀，不是业务重规划上限；业务上限由 Python 显式计算并在 State 中记录。
+State 按数据流增量增长，不提前塞入未来字段：
 
-`TravelState` 分组：
-
-- 输入：`user_message`。
-- 需求：`travel_request`、`missing_fields`、`assumptions`。
-- 研究：`research`。
-- 规划：`plan`。
-- 校验：`budget_breakdown`、`total_cost`、`budget_exceeded`、`validation_errors`、`is_valid`。
-- 控制：`planning_attempts`、`max_planning_attempts`。
-- 输出：`final_answer`。
+| 阶段 | State 新增字段 | 数据流位置 |
+| --- | --- | --- |
+| G1 | `user_message`, `request_draft` | 原始输入 → 结构化理解 |
+| G2 | `request`, `assumptions`, `warnings`, `issues`, `clarification_question` | 理解 → 可信需求 |
+| G3 | `generated_plan` | 可信需求 → 候选行程 |
+| G4 | `plan`, `plan_issues`, `planning_attempts`, `final_message` | 候选行程 → 合格输出 |
+| G5—G6 | 不增加 Graph State | Graph 输出 → 业务持久化与传输 |
+| G7 | `research` | 需求 → 外部事实 → 规划 |
 
 状态设计原则：
 
 - 复杂业务对象使用 Pydantic 模型校验，State 使用 `TypedDict` 表达字段结构。
-- 明确用户输入、代码默认值和 Agent 假设三者的区别；默认值必须写入 `assumptions`。
-- 第一版节点顺序执行，字段由单一节点负责时使用覆盖更新，不滥用 `Annotated` / Reducer。
+- 用户明确输入、代码默认值和 Agent 假设必须分开；默认值写入 `assumptions`，未知信息不得伪装成事实。
+- 字段由单一节点负责时直接覆盖，不滥用 `Annotated` / Reducer。
 - 只有确实存在并行节点合并同一字段时再引入 Reducer；不为了使用 `MessagesState` 把对话历史复制进 Planner State。
-- 每个字段必须标明由哪个节点写入、哪些节点只读；无意义重复数据不得进入 State。
+- `recursion_limit` 只是框架安全阀；修复次数由 `planning_attempts` 和配置显式限制。
 
-#### 8.8.4 Runtime 选择与迁移规则
+#### 8.8.4 V1 接入与旧 Agent 删除规则
 
-- L0 增加后端配置 `agent_runtime=legacy|langgraph`，默认暂时保持 `legacy`；选择值只来自部署配置，不接受客户端请求指定。
-- Legacy 与 LangGraph 通过同一个应用级 Planner Runtime 接口暴露，但允许 LangGraph 在早期阶段使用独立测试入口。
-- 在 L6 API/SSE 对照通过前，不得宣称功能对等，也不得把 LangGraph 改成默认 Runtime。
-- 切换默认 Runtime 必须同时具备：同一 Conversation 语义、成功/失败/取消/隔离测试、SSE 契约、Trace 可观测性和明确回退开关。
-- Legacy `orchestrator.py` 停止新增 Planner 能力，只做维持现有行为的必要修复；Provider、Tool/MCP 和应用事件属于共享基础设施，不标记为 Legacy。
-- 每个 L 阶段在 `PROGRESS.md` 记录迁移台账：能力、Legacy 位置、LangGraph 位置、复用的基础设施、行为差异、测试结果、是否达到功能对等、是否允许切换默认 Runtime。
+- `G1` 到 `G4` 使用 `graph.ainvoke()`、`astream()` 和 fake 依赖验证 Graph，不接管现有 Chat。
+- `G5` 建立完整 `/api/v1/conversations` JSON API，接入 Conversation ownership、lease、Message 持久化和 AgentRun Trace。
+- `G6` 增加 `/api/v1/conversations/{id}/messages/stream`；前端只消费应用阶段事件，不解析 LangGraph 内部事件。
+- 集成期间只保留一个最小、临时的代码切换点；不建设 `PlannerRuntime` 协议、工厂、Legacy adapter 或永久双 Runtime 测试矩阵。
+- V1 至少完成一次真实旅行规划，并覆盖成功、澄清、工具失败、预算超限、取消和 Conversation 隔离后，才允许切换默认 Agent。
+- 切换后删除旧 `orchestrator.py`、旧专用测试和临时切换点；共享 Provider、Tool/MCP、Trace、数据库和 SSE 不动。
+- 旧 Agent 在切换前只做维持现有行为的必要修复，不新增 Planner 能力。
+- 每个 V1 阶段在 `PROGRESS.md` 记录训练能力、运行命令和可观察证据，不以“代码已写”代替验收。
 
 #### 8.8.5 阶段、验收与证据
 
 | 阶段 | 目标 | 可运行验收 | 可观察证据 |
 | --- | --- | --- | --- |
-| L0 边界 | 冻结 Legacy，新建 LangGraph 包与 Runtime 选择入口 | 默认 Legacy 全量回归不变；选择未实现的 LangGraph 时得到受控错误；非法配置启动失败 | Runtime 选择测试、模块依赖边界、复用清单 |
-| L1 最小 Graph | 不接 LLM，用固定数据跑通 StateGraph | `START → analyze → validate → END` 可 `ainvoke`；顺序和部分 State 更新确定 | 节点调用顺序、最终 State、与手写 Loop 的对照 |
-| L2 数据模型 | 建立 TravelRequest、ResearchResult、TravelPlan 与 TravelState | 必填、可选、默认假设和非法字段均有测试 | Pydantic 校验用例、字段所有权表 |
-| L3 需求分析 | 接入现有 Provider，完成结构化需求提取与澄清 | 固定输入产稳定结构；非法模型输出不进入 Research；缺字段结束并提问 | fake Provider 成功/失败、默认假设、schema 失败 |
-| L4 Research | 在 Graph 中复用 Tool/MCP 查询并聚合 | 地点、天气、餐饮、交通结果可进入统一 ResearchResult；单个工具失败可解释 | 工具调用轨迹、来源/时间/实时性标记、部分失败和超时 |
-| L5 规划校验 | 生成行程、代码算预算、有限次重规划 | 预算、必去景点、天数和行程密度被真实检查；最多重规划 2 次后必终止 | 纯 Python 规则测试、conditional edge、超限终止证据 |
-| L6 API/SSE | 接入现有 Conversation API 和 SSE | 前端无需知道 Runtime 类型；取消、断连、异常和 Conversation 隔离正确 | 新旧 Runtime 对照协议、SSE 事件序列、无半轮持久化 |
-| L7 Checkpoint | 理解并引入可恢复执行 | InMemorySaver 可读取/恢复；thread 与 conversation 关系清楚；恢复重新获取短生命周期依赖 | checkpoint/state snapshot、owner 校验、并发恢复拒绝 |
-| L8 生产化 | 补齐 Trace、限额、eval 与失败诊断 | 每个 Node 有单测，完整 Graph 有集成测试；超时、失败、空结果和达到上限都不挂起 | 结构化报告、run/tool/node 轨迹、成本/延迟、固定 eval 集 |
+| G1 需求提取 Graph | 真实 LLM 结构化需求分析、Context 与最小 State | `START → analyze_requirements → END` 可运行；任意城市不依赖白名单 | ToolCall、draft、Provider usage、Studio 图 |
+| G2 需求门禁 | 默认值、假设、澄清、确定性请求校验 | 合法需求产出 `TravelRequest`；缺失目的地不进入后续 | assumptions、issues、clarification、节点分支 |
+| G3 基础规划 | 真实 LLM 生成结构合法的候选行程 | 需求可信后得到逐日计划与费用分项 | 第二次结构化 ToolCall、候选计划和 usage |
+| G4 计划校验与修复 | Python 校验、条件边和最多两次修复 | 不合法计划被反馈并重生成；超限后 warnings 终止 | 校验 code、attempts、预算总和、终止证据 |
+| G5 V1 JSON API | 完整 `/api/v1/conversations` 路由与持久化 | 列表、创建、历史、发送消息均可用；成功/澄清/失败事务正确 | HTTP 契约、Message/AgentRun、lease 测试 |
+| G6 V1 SSE | 阶段事件、取消和断连清理 | `/messages/stream` 可观察分析、规划、修复进度 | 事件序列、取消终态、无半轮 Message |
+| G7 Research | Graph 内复用 Tool Registry / MCP | 独立查询并行聚合，部分失败不伪装成事实 | ToolCall 轨迹、source、observed_at、实时性标记 |
+| G8 生产化与清退 | Trace、限额、eval、Checkpoint 基础、旧 Agent 删除 | 全量失败矩阵通过；旧路径删除后共享设施回归通过 | run/tool/node 轨迹、成本/延迟、eval 报告、删除 diff |
 
-阶段顺序固定为 L0 → L8。L9 的 RAG、Subgraph、Human-in-the-loop、Multi-Agent、A2A、长期记忆等能力在 V1 稳定后按真实业务需求引入，不能提前扩大当前范围。
+阶段顺序固定为 G1 → G8。G9 及之后的 RAG、Subgraph、Human-in-the-loop、Multi-Agent、A2A、长期记忆等能力在 V1 稳定后按真实业务需求引入，不能提前扩大当前范围。
 
 LangSmith 是评估候选，不是 V1 前置依赖；只有现有 `runId`、结构化日志和 eval 无法回答具体诊断问题时再接入，避免为了平台展示重复建设 Trace。
 
 每个阶段结束都要回答：
 
-1. Legacy 是如何实现这个能力的？
-2. LangGraph 使用了什么机制？
-3. 它具体解决了旧实现的什么问题？
-4. 新增了哪些抽象和维护成本？
-5. 如果不用 LangGraph，自己实现需要承担什么？
-6. Provider、Tool Registry、MCP、DB、Trace 和 SSE 哪些被复用？
-7. 是否达到功能对等，是否允许切换默认 Runtime？
+1. 这个能力在 V1 中由哪个 State、Node 或确定性规则负责？
+2. 哪些错误必须在 Node 内处理，哪些必须终止整个 Run？
+3. 新增了哪些状态、调用和测试成本？
+4. Provider、Tool Registry、MCP、DB、Trace 和 SSE 哪些被复用？
+5. 当前是否仍需要旧 Agent？是否已经满足删除条件？
 
 #### 8.8.6 V1 完成定义
 
@@ -641,17 +723,17 @@ LangSmith 是评估候选，不是 V1 前置依赖；只有现有 `runId`、结�
 - 能解析自然语言旅行需求，识别缺失信息并提出澄清问题。
 - 能记录并展示默认假设、数据来源和风险提示。
 - 能查询景点、天气、餐饮和交通参考信息。
-- 能生成三天结构化行程并覆盖故宫、长城等必去景点。
+- 能按请求中的天数和必去景点生成结构化行程；没有硬编码目的地或景点。
 - 能计算包含往返交通的总预算，识别预算超限并有限次调整。
 
 工程交付：
 
-- Legacy 与 LangGraph Runtime 并存，开发环境可显式切换。
-- LangGraph 有独立入口，复用现有 Provider、Tool/MCP、Trace 和业务持久化。
+- Agent V1 成为唯一默认 Agent，复用现有 Provider、Tool/MCP、Trace 和业务持久化。
+- 旧 Agent 在主链路切换并稳定后删除，不保留永久双 Runtime。
 - State、Checkpoint 和业务数据库职责清晰。
 - 节点、业务规则、完整 Graph 和失败路径都有测试。
 - SSE 不暴露 LangGraph 内部细节，取消、异常和 Conversation 隔离正确。
-- 每个阶段都有新旧实现对照记录，最终能解释为什么保留、迁移或回退。
+- 每个阶段都有可运行证据，并能解释 V1 如何逐步替换旧路径。
 
 ## 9. 核心数据模型
 
@@ -722,6 +804,18 @@ GET  /api/trips/{tripId}/messages
 POST /api/trips/{tripId}/runs/stream    SSE 流式生成
 POST /api/runs/{runId}/cancel
 ```
+
+Agent V1 使用完整版本化 Conversation API，旧 `/api` 在切换前保持兼容：
+
+```text
+GET  /api/v1/conversations
+POST /api/v1/conversations
+GET  /api/v1/conversations/{id}/messages
+POST /api/v1/conversations/{id}/messages
+POST /api/v1/conversations/{id}/messages/stream
+```
+
+`/api/v1` 的 Conversation 列表、创建和历史接口复用现有业务 Service；消息发送及 SSE 使用 Agent V1 Graph。V1 响应兼容旧的 `run_id` 与 `message`，并扩展返回结构化 `plan`、`assumptions`、`warnings` 和 `usage`。现有 `/api/conversations` 在切换验收前保持原有行为。
 
 A6 的临时 `POST /api/chat` 已由 Conversation API 取代并从应用中移除。当前唯一聊天写入入口是 `POST /api/conversations/{id}/messages` 及其 SSE 版本。A7 建立服务端权威的 Conversation / Message：前端只拉取历史用于展示，并在发送时提交当前 `content`；后端完成所有权检查、读取有限历史、上下文预算、system prompt 拼装和消息持久化。发送接口只返回本轮新增的 assistant 回复；客户端不能提交完整 history 或 system 消息，避免伪造 assistant 内容、绕过预算或跨用户读取。
 
@@ -937,24 +1031,24 @@ outputTokens
 
 ### Phase 4L：LangGraph Travel Planner V1
 
-从 L0 到 L8 逐步交付，不在一个 PR 中同时完成 State、LLM、工具、重规划、SSE 和 checkpoint。详细架构、职责边界、复用清单和每阶段验收见 8.8。
+从 G1 到 G8 逐步交付，不在一个 PR 中同时完成 State、LLM、工具、重规划、SSE 和 checkpoint。详细架构、职责边界、复用清单和每阶段验收见 8.8。
 
 实施顺序：
 
-1. L0：建立 Legacy / LangGraph 边界与显式 Runtime 选择。
-2. L1：固定数据跑通最小 StateGraph。
-3. L2：建立需求、研究、行程和 State 模型。
-4. L3：接入现有 Provider 完成需求提取与澄清。
-5. L4：复用 Tool Registry / MCP 完成 Research。
-6. L5：生成行程，用 Python 校验预算和硬约束，完成有限重规划。
-7. L6：接入现有 Conversation API 与 SSE，并完成新旧 Runtime 对照。
-8. L7：引入 Checkpoint、恢复与人工介入基础。
-9. L8：补齐生产级测试、Trace、成本和延迟可观测性。
+1. G1：真实 LLM 需求提取，建立 Context、最小 State 和第一个可扩展 Graph。
+2. G2：Python 应用默认值并校验需求，增加澄清条件边。
+3. G3：真实 LLM 生成基础多日行程。
+4. G4：Python 校验计划，增加最多两次修复和 warnings 终止。
+5. G5：建立完整 `/api/v1/conversations` JSON API、lease 和原子持久化。
+6. G6：增加 SSE 阶段事件、取消和断连处理。
+7. G7：接入现有 Tool Registry / MCP 完成 Research。
+8. G8：补齐生产级测试、Trace、成本、Checkpoint 基础并删除旧 Agent。
 
 跨阶段要求：
 
 - 每个阶段都可单独运行、测试、review 和回退。
-- 默认 Runtime 在功能对等前保持 Legacy；切换必须显式记录证据。
+- 旧 Agent 只在 V1 可运行前提供临时回退；G5/G6 完成真实规划和 API 验收后切换。
+- 不建设永久双 Runtime 抽象；旧 Agent 切换完成后删除。
 - Workflow 控制主流程，LLM 只负责特定节点的理解与生成。
 - 预算、字段校验、必去景点覆盖和规划次数由确定性 Python 代码负责。
 - 查询工具默认只读、幂等并受 allowlist、Schema、timeout 与 Run 总 deadline 约束。
@@ -1016,7 +1110,7 @@ outputTokens
 | 安全 | Cookie Session、CSRF、权限和上传校验 |
 | 后端基础 | FastAPI、Schema、数据库事务和迁移 |
 | AI Agent 工程 | Provider 隔离、tool contract、受控 loop、trace、eval、成本和安全边界 |
-| Graph orchestration | StateGraph 编排、条件边、有限重规划、Checkpoint 与新旧 Runtime 对照 |
+| Graph orchestration | StateGraph 编排、条件边、有限重规划、Checkpoint 与旧 Agent 安全清退 |
 | 可靠性与评估 | 最大步骤/超时、终止状态、失败回归场景和可复查指标 |
 | 文件系统 | Presigned URL、MinIO/S3、异步解析 |
 | 测试 | MSW、Playwright、pytest、契约测试 |
@@ -1024,7 +1118,7 @@ outputTokens
 
 ## 18. 面试叙述模板
 
-> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 Provider 接口隔离 DeepSeek/GLM/Gemini 和供应商原始事件。Agent 部分保留手写受控循环作为 Legacy，并用 LangGraph 为旅行规划建立 Workflow + Agent 混合流程：LLM 负责需求理解和内容生成，Python 负责预算、约束校验和有限重规划。两套 Runtime 共享服务端权限、Tool/MCP、Trace、终止状态和固定 eval 场景，并通过行为对照决定是否切换默认实现。
+> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 Provider 接口隔离 DeepSeek/GLM/Gemini 和供应商原始事件。Agent 使用 LangGraph 建立 Workflow + Agent 混合流程：LLM 负责需求理解和内容生成，Python 负责预算、约束校验和有限重规划。迁移过程中旧 Agent 只承担短期回退，V1 接入 Conversation 权限、lease、Trace 和 SSE 并完成验收后删除，避免永久维护双 Runtime。
 
 ## 19. 开始实现前的决策清单
 
@@ -1033,7 +1127,7 @@ outputTokens
 - [x] 确认第一版 LLM 调用先非流式，再升级 SSE；DeepSeek 默认、GLM / Gemini 可切换。
 - [ ] 确认本地使用 PostgreSQL 和 MinIO。
 - [x] 确认认证使用 Cookie Session。
-- [x] 确认 LangGraph 作为 Travel Planner V1 主开发线，Legacy Runtime 保留作对照与回退。
+- [x] 确认直接建设 LangGraph Travel Planner V1；旧 Agent 只作短期回退，切换后删除。
 - [ ] 定义首批 API Schema 和错误格式。
 - [ ] 定义 SSE 事件联合类型。
 - [ ] 定义 User、Trip、Message、Run、Attachment 表。
