@@ -2,17 +2,18 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 
 from app.agent.trace import AgentRunTrace
 from app.core.config import settings
 from app.llm.dependencies import create_llm_runtime
 from app.llm.errors import LlmNotConfiguredError
 from app.planner.context import PlannerContext
-from app.planner.graph import travel_planner_graph
+from app.planner.nodes import analyze_requirements
 from app.planner.state import TravelState
 
 
-async def execute_travel_planner(state: TravelState) -> dict[str, object]:
+async def studio_analyze_requirements(state: TravelState) -> dict[str, object]:
     llm_runtime = create_llm_runtime()
     if llm_runtime is None:
         raise LlmNotConfiguredError(
@@ -28,9 +29,9 @@ async def execute_travel_planner(state: TravelState) -> dict[str, object]:
     )
 
     try:
-        return await travel_planner_graph.ainvoke(
+        return await analyze_requirements(
             state,
-            context=context,
+            Runtime(context=context),
         )
     finally:
         await llm_runtime.client.close()
@@ -38,9 +39,9 @@ async def execute_travel_planner(state: TravelState) -> dict[str, object]:
 
 def build_studio_graph():
     builder = StateGraph(TravelState)
-    builder.add_node("execute_travel_planner", execute_travel_planner)
-    builder.add_edge(START, "execute_travel_planner")
-    builder.add_edge("execute_travel_planner", END)
+    builder.add_node("analyze_requirements", studio_analyze_requirements)
+    builder.add_edge(START, "analyze_requirements")
+    builder.add_edge("analyze_requirements", END)
     return builder.compile()
 
 

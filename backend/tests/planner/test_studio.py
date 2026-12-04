@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from langgraph.runtime import Runtime
 
 from app.llm.errors import LlmNotConfiguredError
 from app.planner import studio
@@ -13,25 +14,25 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
 ) -> None:
     client = SimpleNamespace(close=AsyncMock())
     provider = SimpleNamespace(model="test-model")
-    inner_graph = SimpleNamespace(
-        ainvoke=AsyncMock(
-            return_value={
-                "user_message": "里斯本五天",
-                "request_draft": "draft",
-            }
-        )
+    analyze = AsyncMock(
+        return_value={
+            "user_message": "里斯本五天",
+            "request_draft": "draft",
+        }
     )
     monkeypatch.setattr(
         studio,
         "create_llm_runtime",
         lambda: SimpleNamespace(provider=provider, client=client),
     )
-    monkeypatch.setattr(studio, "travel_planner_graph", inner_graph)
+    monkeypatch.setattr(studio, "analyze_requirements", analyze)
 
     result = await studio.studio_travel_planner_graph.ainvoke({"user_message": "里斯本五天"})
 
     assert result["request_draft"] == "draft"
-    context = inner_graph.ainvoke.await_args.kwargs["context"]
+    runtime = analyze.await_args.args[1]
+    assert isinstance(runtime, Runtime)
+    context = runtime.context
     assert context.provider is provider
     assert context.timezone == "Asia/Shanghai"
     assert context.current_time.tzinfo is not None
