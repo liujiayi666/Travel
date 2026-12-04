@@ -544,7 +544,7 @@ Agent V1（LangGraph）
 - PostgreSQL 继续保存 Conversation、Message、AgentRun 和 ToolCall；LangGraph Checkpointer 只保存恢复执行所需的 Graph 状态，不能替代业务消息持久化。
 - `thread_id` 只关联 Graph 执行，不是鉴权凭证；每次调用和恢复仍由 Conversation Service 校验当前用户与资源所有权。
 - Provider 客户端、数据库 `AsyncSession`、httpx 客户端和 MCP Session 不进入可持久化 State；通过 Runtime Context 或依赖注入提供，恢复时重新获取。
-- Provider 等不可序列化依赖使用 `Annotated[Protocol, GetPydanticSchema(...)]` 定制 Context JSON Schema；字段的 Python 静态类型仍是 `LlmProvider`。Context dataclass 构造时继续校验 Provider 接口、时间、时区和历史边界。
+- Provider 等不可序列化依赖不进入可序列化 Context Schema；Graph 使用 `StateGraph[TravelState, PlannerContext]` 显式声明 Context 泛型，运行时通过 `ainvoke(context=...)` 注入。Context dataclass 构造时校验 Provider 接口、时间、时区和历史边界。
 - LangGraph Node 复用应用自己的 `Tool` / `ToolRegistry`，不能让业务节点直接依赖高德、MCP SDK 或任一模型 SDK。
 - 模型负责理解、生成和判断；预算求和、字段校验、必去景点覆盖和重规划次数必须保留为纯 Python 规则。
 - 前端只消费应用自己的 API 与 SSE 事件，不感知 LangGraph、LangChain、MCP 或模型供应商内部类型。

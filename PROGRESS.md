@@ -85,7 +85,7 @@
 - 结构化输出 Tool 是契约，不是可执行 Tool；ToolCall 只表示模型提交参数，不代表服务器必须执行同名函数
 - `__init__.py` 的 eager re-export 会在导入任意子模块时执行；内部应用包默认保持空文件，避免无意加载和编译整张 Graph
 - Pydantic `mode="before"` validator 接收未校验的原值；参数标成 `object` 时，必须先做运行时 `isinstance` 收窄，非字符串应原样交回 Pydantic 处理
-- LangGraph `context_schema` 会交给 Pydantic 生成 JSON Schema；不可序列化的 Protocol 依赖可用 `Annotated[Protocol, GetPydanticSchema(...)]` 定制 Schema，同时保留 Python 静态类型
+- `context_schema` 会让 Pydantic 序列化 Context 类型；不可序列化的 Provider 依赖改用 `StateGraph[TravelState, PlannerContext]` 显式泛型声明 Context，运行时仍通过 `ainvoke(context=...)` 注入
 - fetch 非 2xx **不会**进 catch（只有网络层失败才 reject）→ 先查 `response.ok` 再 `json()`
 - HTTP 层状态和应用层 body.status 是两回事：后端上报 degraded = 后端在工作，不是请求失败
 - 端口是一对约定：改 uvicorn `--port` 必须同步 vite proxy target；不确定就 `lsof -i :端口` 查
@@ -882,7 +882,7 @@ START → analyze_requirements → END
 - Provider 边界：`submit_travel_request` 是结构化输出契约，不是可执行 Tool，也没有 `execute()`；模型返回后只校验唯一 ToolCall、工具名和 Pydantic 参数。
 - 失败策略：普通文本、未知 Tool、多个 ToolCall 和非法参数均抛出 `StructuredOutputError`；Provider usage 在解析失败前也会累计，便于定位已产生成本。
 - 安全边界：Conversation 历史禁止包含 system message，避免历史内容注入新的系统指令。
-- 可复查测试：需求提取成功与失败矩阵、Context 防护、Graph 拓扑、Protocol Context Schema 回归和 Studio runner；`tests/planner` 12 passed，完整 backend 338 passed，Ruff check/format 通过。
+- 可复查测试：需求提取成功与失败矩阵、Context 防护、Graph 拓扑、显式 Context 泛型和 Studio runner；`tests/planner` 12 passed，完整 backend 338 passed，Ruff check/format 通过。
 - 可视化证据：`langgraph validate` 识别 2 个 Graph；`travel_planner` 是唯一业务拓扑，`travel_planner_studio` 只负责从后端配置创建真实 Provider 与 Context 并执行同一个编译 Graph，不复制 Node/Edge。
 - 验收回答：能解释 ToolDefinition 与可执行 Tool 的区别、`user_message + history → Provider ToolCall → TravelRequestDraft → request_draft` 的数据流，以及失败时通过 `StructuredOutputError` 和 Trace usage 定位。
 - 学到：LangGraph 的图结构错误会在 `compile()` 立即暴露；`START` / `END` 是特殊常量。结构化 ToolCall 解决的是 Schema 与响应边界，不是自动执行能力。

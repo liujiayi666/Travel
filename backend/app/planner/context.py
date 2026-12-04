@@ -1,38 +1,14 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
 from zoneinfo import ZoneInfo
-
-from pydantic import GetPydanticSchema
-from pydantic_core import core_schema
 
 from app.agent.trace import AgentRunTrace
 from app.llm.contracts import LlmMessage, LlmProvider
 
 
-def _provider_core_schema(source_type: object, handler: object) -> core_schema.CoreSchema:
-    return core_schema.any_schema()
-
-
-def _provider_json_schema(
-    schema: core_schema.CoreSchema,
-    handler: object,
-) -> dict[str, str]:
-    return {"title": "LlmProvider", "type": "object"}
-
-
-type LlmProviderDependency = Annotated[
-    LlmProvider,
-    GetPydanticSchema(
-        _provider_core_schema,
-        get_pydantic_json_schema=_provider_json_schema,
-    ),
-]
-
-
 @dataclass(frozen=True, slots=True)
 class PlannerContext:
-    provider: LlmProviderDependency
+    provider: LlmProvider
     current_time: datetime
     timezone: str
     trace: AgentRunTrace

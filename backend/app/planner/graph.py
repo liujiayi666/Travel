@@ -6,10 +6,7 @@ from app.planner.state import TravelState
 
 
 def build_travel_planner_graph():
-    builder = StateGraph(
-        TravelState,
-        context_schema=PlannerContext,
-    )
+    builder = StateGraph[TravelState, PlannerContext](TravelState)
     builder.add_node("analyze_requirements", analyze_requirements)
     builder.add_edge(START, "analyze_requirements")
     builder.add_edge("analyze_requirements", END)
