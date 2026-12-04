@@ -600,7 +600,7 @@ G1：需求提取
 START → analyze_requirements → END
 ```
 
-`analyze_requirements` 真实调用 Provider，通过结构化 ToolCall 得到 `TravelRequestDraft`。本步只增加 `user_message` 和 `request_draft`，不接工具、不接 API。`langgraph.json` 同时暴露生产拓扑 `travel_planner` 和开发执行入口 `travel_planner_studio`；后者在 wrapper 内创建真实 Provider 与 Context，避免把不可序列化的依赖塞进 Studio JSON。
+`analyze_requirements` 真实调用 Provider，通过结构化 ToolCall 得到 `TravelRequestDraft`。本步只增加 `user_message` 和 `request_draft`，不接工具、不接 API。`langgraph.json` 同时暴露生产拓扑 `travel_planner` 和开发执行入口 `travel_planner_studio`；后者只创建真实 Provider 与 Context 并调用同一个编译 Graph，不复制业务 Node/Edge 拓扑。
 
 G2：确定性需求门禁
 
