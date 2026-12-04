@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 
 type LlmTextRole = Literal["system", "user", "assistant"]
+type LlmToolChoice = Literal["auto", "required"]
 
 
 class LlmUsage(BaseModel):
@@ -68,6 +69,14 @@ LlmContextMessage = LlmMessage | LlmToolResultMessage | LlmToolCallsMessage
 class LlmRequest:
     messages: Sequence[LlmContextMessage]
     tools: tuple[ToolDefinition, ...] = ()
+    tool_choice: LlmToolChoice = "auto"
+    temperature: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.tool_choice == "required" and not self.tools:
+            raise ValueError("required tool choice requires at least one tool")
+        if self.temperature is not None and not 0 <= self.temperature <= 2:
+            raise ValueError("temperature must be between 0 and 2")
 
 
 class LlmResponse(BaseModel):

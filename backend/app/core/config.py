@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     chat_context_max_chars: int = Field(default=16_000, gt=0)
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-flash"
-    deepseek_max_token: int = 1000
+    deepseek_model: str = "deepseek-chat"
+    deepseek_max_token: int = 8192
 
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6-astra"

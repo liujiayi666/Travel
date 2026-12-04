@@ -10,6 +10,7 @@ from app.llm.contracts import (
     LlmAssistantMessage,
     LlmMessage,
     LlmModelResponseCompleted,
+    LlmProvider,
     LlmRequest,
     LlmResponse,
     LlmUsage,
@@ -20,12 +21,14 @@ from app.planner.graph import travel_planner_graph
 from app.planner.models import (
     MAX_TRAVELERS,
     MIN_TRAVELERS,
+    TravelPlanDraft,
     TravelRequest,
     TravelRequestDraft,
 )
 from app.planner.structured import StructuredOutputError
 
 TEST_USAGE = LlmUsage(input_tokens=20, output_tokens=10)
+PLAN_USAGE = LlmUsage(input_tokens=80, output_tokens=40)
 
 
 class FixedResponseProvider:
@@ -47,8 +50,29 @@ class FixedResponseProvider:
         yield LlmModelResponseCompleted(response=self.response)
 
 
+class SequenceProvider:
+    model = "test-model"
+
+    def __init__(self, responses: list[LlmResponse]) -> None:
+        self.responses = list(responses)
+        self.requests: list[LlmRequest] = []
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        self.requests.append(request)
+        if not self.responses:
+            raise AssertionError("Unexpected Provider call")
+        return self.responses.pop(0)
+
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmModelResponseCompleted, None]:
+        response = await self.complete(request)
+        yield LlmModelResponseCompleted(response=response)
+
+
 def make_context(
-    provider: FixedResponseProvider,
+    provider: LlmProvider,
     planner_settings: PlannerSettings | None = None,
 ) -> PlannerContext:
     return PlannerContext(
@@ -73,16 +97,75 @@ def make_draft_response(arguments: dict[str, object]) -> LlmResponse:
     )
 
 
-@pytest.mark.anyio
-async def test_graph_extracts_arbitrary_destination_and_records_usage() -> None:
-    provider = FixedResponseProvider(
-        make_draft_response(
+def make_plan_arguments(
+    *,
+    day_count: int,
+    must_visit: str = "贝伦塔",
+) -> dict[str, object]:
+    return {
+        "title": "里斯本历史建筑计划",
+        "summary": "以历史建筑和必去景点为核心的候选计划。",
+        "currency": " cny ",
+        "days": [
             {
-                "destination": "里斯本",
-                "days": 5,
-                "interests": ["历史建筑"],
+                "day_number": day_number,
+                "title": f"第 {day_number} 天",
+                "activities": [
+                    {
+                        "title": (must_visit if day_number == day_count else "老城步行"),
+                        "description": "安排当天的主要游览活动。",
+                        "location": (must_visit if day_number == day_count else "阿尔法玛"),
+                        "time_of_day": "morning",
+                    }
+                ],
             }
-        )
+            for day_number in range(1, day_count + 1)
+        ],
+        "cost_items": [
+            {
+                "category": "transport",
+                "label": "市内交通估算",
+                "amount": 200,
+                "basis": "根据市内移动估算。",
+            },
+            {
+                "category": "activities",
+                "label": "活动费用估算",
+                "amount": 600,
+                "basis": "根据一般活动支出估算。",
+            },
+        ],
+        "planning_notes": ["价格均为估算，未查询实时票价。"],
+    }
+
+
+def make_plan_response(arguments: dict[str, object]) -> LlmResponse:
+    return LlmResponse(
+        tool_calls=(
+            ToolCall(
+                id="call-itinerary",
+                name="submit_itinerary",
+                arguments=arguments,
+            ),
+        ),
+        usage=PLAN_USAGE,
+    )
+
+
+@pytest.mark.anyio
+async def test_graph_generates_plan_after_ready_request_and_records_calls() -> None:
+    provider = SequenceProvider(
+        [
+            make_draft_response(
+                {
+                    "destination": "里斯本",
+                    "days": 5,
+                    "interests": ["历史建筑"],
+                    "must_visit": ["贝伦塔"],
+                }
+            ),
+            make_plan_response(make_plan_arguments(day_count=5)),
+        ]
     )
     context = make_context(provider)
 
@@ -95,6 +178,7 @@ async def test_graph_extracts_arbitrary_destination_and_records_usage() -> None:
         destination="里斯本",
         days=5,
         interests=("历史建筑",),
+        must_visit=("贝伦塔",),
     )
     assert result["requirements"].status == "request_ready"
     assert result["requirements"].request == TravelRequest(
@@ -103,16 +187,50 @@ async def test_graph_extracts_arbitrary_destination_and_records_usage() -> None:
         travelers=2,
         travel_style="balanced",
         interests=("历史建筑",),
+        must_visit=("贝伦塔",),
     )
     assert {item.code for item in result["requirements"].assumptions} == {
         "travelers_defaulted",
         "travel_style_defaulted",
     }
-    assert context.trace.steps == 1
-    assert context.trace.usage == TEST_USAGE
-    assert len(provider.requests) == 1
-    assert len(provider.requests[0].tools) == 1
-    assert provider.requests[0].tools[0].name == "submit_travel_request"
+    generated_plan = result["generated_plan"]
+    assert isinstance(generated_plan, TravelPlanDraft)
+    assert generated_plan.currency == "CNY"
+    assert len(generated_plan.days) == 5
+    assert generated_plan.days[-1].activities[0].title == "贝伦塔"
+    assert {item.category for item in generated_plan.cost_items} == {
+        "transport",
+        "activities",
+    }
+
+    assert context.trace.steps == 2
+    assert context.trace.usage == LlmUsage(input_tokens=100, output_tokens=50)
+    assert [(item.step, item.node) for item in context.trace.model_responses] == [
+        (1, "analyze_requirements"),
+        (2, "generate_itinerary"),
+    ]
+
+    assert len(provider.requests) == 2
+    assert [request.tools[0].name for request in provider.requests] == [
+        "submit_travel_request",
+        "submit_itinerary",
+    ]
+    assert [request.tool_choice for request in provider.requests] == [
+        "required",
+        "required",
+    ]
+    assert [request.temperature for request in provider.requests] == [
+        0.0,
+        0.0,
+    ]
+    generation_request = provider.requests[1]
+    assert [message.role for message in generation_request.messages] == [
+        "system",
+        "user",
+    ]
+    request_data = generation_request.messages[1]
+    assert isinstance(request_data, LlmMessage)
+    assert "里斯本" in request_data.content
 
 
 @pytest.mark.anyio
@@ -217,6 +335,46 @@ async def test_graph_rejects_invalid_tool_arguments() -> None:
 
 
 @pytest.mark.anyio
+async def test_invalid_generated_plan_records_second_usage_before_failing() -> None:
+    invalid_plan = make_plan_arguments(day_count=2)
+    cost_items = invalid_plan["cost_items"]
+    assert isinstance(cost_items, list)
+    first_cost = cost_items[0]
+    assert isinstance(first_cost, dict)
+    first_cost["amount"] = -1
+
+    provider = SequenceProvider(
+        [
+            make_draft_response(
+                {
+                    "destination": "里斯本",
+                    "days": 2,
+                }
+            ),
+            make_plan_response(invalid_plan),
+        ]
+    )
+    context = make_context(provider)
+
+    with pytest.raises(
+        StructuredOutputError,
+        match="Invalid arguments for tool submit_itinerary",
+    ):
+        await travel_planner_graph.ainvoke(
+            {"user_message": "里斯本两天"},
+            context=context,
+        )
+
+    assert len(provider.requests) == 2
+    assert context.trace.steps == 2
+    assert context.trace.usage == LlmUsage(input_tokens=100, output_tokens=50)
+    assert [(item.step, item.node) for item in context.trace.model_responses] == [
+        (1, "analyze_requirements"),
+        (2, "generate_itinerary"),
+    ]
+
+
+@pytest.mark.anyio
 async def test_graph_requests_destination_without_entering_planning() -> None:
     provider = FixedResponseProvider(make_draft_response({}))
     context = make_context(provider)
@@ -227,16 +385,28 @@ async def test_graph_requests_destination_without_entering_planning() -> None:
     )
 
     requirements = result["requirements"]
+    assert "generated_plan" not in result
     assert requirements.status == "needs_clarification"
     assert requirements.request is None
     assert {item.code for item in requirements.issues} == {"destination_missing"}
     assert requirements.clarification_question == "请告诉我这次旅行想去哪里？"
+    assert len(provider.requests) == 1
+    assert provider.requests[0].tool_choice == "required"
+    assert provider.requests[0].temperature == 0.0
     assert context.trace.steps == 1
+    assert [(item.step, item.node) for item in context.trace.model_responses] == [
+        (1, "analyze_requirements")
+    ]
 
 
 @pytest.mark.anyio
 async def test_graph_uses_local_planner_settings_for_missing_values() -> None:
-    provider = FixedResponseProvider(make_draft_response({"destination": "大阪"}))
+    provider = SequenceProvider(
+        [
+            make_draft_response({"destination": "大阪"}),
+            make_plan_response(make_plan_arguments(day_count=6)),
+        ]
+    )
     context = make_context(
         provider,
         PlannerSettings(
@@ -264,6 +434,7 @@ async def test_graph_uses_local_planner_settings_for_missing_values() -> None:
         "travelers_defaulted": "未提供同行人数，使用应用默认值 3 人。",
         "travel_style_defaulted": ("未提供旅行风格，使用应用默认值 relaxed。"),
     }
+    assert len(result["generated_plan"].days) == 6
 
 
 @pytest.mark.anyio
@@ -305,19 +476,24 @@ async def test_graph_reports_all_blocking_issues_with_readable_questions() -> No
     assert "\n" in question
 
 
-def test_graph_has_the_g2_nodes_and_edges() -> None:
+def test_graph_has_g3_nodes_and_conditional_edges() -> None:
     graph_view = travel_planner_graph.get_graph()
 
     assert set(graph_view.nodes) == {
         "__start__",
         "analyze_requirements",
         "validate_requirements",
+        "generate_itinerary",
+        "finalize",
         "__end__",
     }
     assert {(edge.source, edge.target) for edge in graph_view.edges} == {
         ("__start__", "analyze_requirements"),
         ("analyze_requirements", "validate_requirements"),
-        ("validate_requirements", "__end__"),
+        ("validate_requirements", "finalize"),
+        ("validate_requirements", "generate_itinerary"),
+        ("generate_itinerary", "__end__"),
+        ("finalize", "__end__"),
     }
 
 

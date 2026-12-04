@@ -516,6 +516,7 @@ async def test_agent_loop_direct_answer_uses_one_provider_call() -> None:
     assert tool.calls == []
     assert trace.steps == 1
     assert trace.usage == DEFAULT_USAGE
+    assert trace.model_responses[0].node == "agent_loop"
     assert trace.tool_calls == []
 
 

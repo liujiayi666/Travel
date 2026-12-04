@@ -20,6 +20,13 @@ class ToolExecutionTrace:
     duration_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class ModelResponseTrace:
+    step: int
+    node: str
+    usage: LlmUsage
+
+
 @dataclass
 class AgentRunTrace:
     steps: int = 0
@@ -29,19 +36,23 @@ class AgentRunTrace:
             output_tokens=0,
         )
     )
+    model_responses: list[ModelResponseTrace] = field(default_factory=list)
     tool_calls: list[ToolExecutionTrace] = field(default_factory=list)
 
     def record_model_response(
         self,
         *,
-        step: int,
+        node: str,
         usage: LlmUsage,
-    ) -> None:
+    ) -> int:
+        step = self.steps + 1
         self.steps = step
         self.usage = LlmUsage(
             input_tokens=self.usage.input_tokens + usage.input_tokens,
             output_tokens=self.usage.output_tokens + usage.output_tokens,
         )
+        self.model_responses.append(ModelResponseTrace(step, node, usage))
+        return step
 
     def record_tool(
         self,

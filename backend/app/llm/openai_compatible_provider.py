@@ -50,7 +50,9 @@ class OpenAICompatibleProvider:
         }
         if request.tools:
             arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
-            arguments["tool_choice"] = "auto"
+            arguments["tool_choice"] = request.tool_choice
+        if request.temperature is not None:
+            arguments["temperature"] = request.temperature
 
         try:
             completion = await self._client.chat.completions.create(**arguments)
@@ -99,7 +101,9 @@ class OpenAICompatibleProvider:
         }
         if request.tools:
             arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
-            arguments["tool_choice"] = "auto"
+            arguments["tool_choice"] = request.tool_choice
+        if request.temperature is not None:
+            arguments["temperature"] = request.temperature
 
         upstream_stream = None
         text_parts: list[str] = []

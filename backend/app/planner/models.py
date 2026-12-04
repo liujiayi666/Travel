@@ -10,8 +10,19 @@ MIN_TRIP_DAYS = 1
 MAX_TRIP_DAYS = 30
 MIN_TRAVELERS = 2
 MAX_TRAVELERS = 5
+MAX_ACTIVITIES_PER_DAY = 8
+MAX_COST_ITEMS = 30
 
 PlannerStatus = Literal["needs_clarification", "request_ready"]
+
+ItineraryTime = Literal["morning", "afternoon", "evening", "flexible"]
+CostCategory = Literal[
+    "transport",  # 交通
+    "accommodation",  # 住宿
+    "meals",  # 进餐
+    "activities",  # 活动
+    "other",  # 其他
+]
 
 
 class DomainModel(BaseModel):
@@ -119,3 +130,67 @@ class RequirementGateResult(DomainModel):
     issues: tuple[ValidationIssue, ...]
     clarification_question: str | None
     status: PlannerStatus
+
+
+class ItineraryActivity(DomainModel):
+    title: str = Field(min_length=1, max_length=160)
+    description: str = Field(min_length=1, max_length=1000)
+    location: str | None = Field(default=None, max_length=200)
+    time_of_day: ItineraryTime
+
+
+# 一天的活动
+class ItineraryDay(DomainModel):
+    day_number: int = Field(ge=1, le=MAX_TRIP_DAYS)
+    itinerary_date: date | None = None
+    title: str = Field(min_length=1, max_length=160)
+    activities: tuple[ItineraryActivity, ...] = Field(
+        min_length=1,
+        max_length=MAX_ACTIVITIES_PER_DAY,
+    )
+    notes: tuple[str, ...] = Field(default=(), max_length=5)
+
+
+class CostItem(DomainModel):
+    category: CostCategory
+    label: str = Field(min_length=1, max_length=160)
+    amount: Decimal = Field(
+        ge=0,
+        max_digits=14,
+        decimal_places=2,
+    )
+    basis: str = Field(min_length=1, max_length=500)
+
+
+class TravelPlanDraft(DomainModel):
+    title: str = Field(min_length=1, max_length=160)
+    summary: str = Field(min_length=1, max_length=2000)
+    currency: str = Field(
+        min_length=3,
+        max_length=3,
+        pattern=r"^[A-Z]{3}$",
+    )
+    days: tuple[ItineraryDay, ...] = Field(
+        min_length=1,
+        max_length=MAX_TRIP_DAYS,
+    )
+    cost_items: tuple[CostItem, ...] = Field(
+        min_length=1,
+        max_length=MAX_COST_ITEMS,
+    )
+    planning_notes: tuple[str, ...] = Field(default=(), max_length=8)
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def normalize_plan_currency(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        return value.strip().upper()
+
+    @model_validator(mode="after")
+    def require_consecutive_day_numbers(self) -> Self:
+        actual = tuple(day.day_number for day in self.days)
+        expected = tuple(range(1, len(self.days) + 1))
+        if actual != expected:
+            raise ValueError("itinerary day numbers must be consecutive and start at 1")
+        return self
