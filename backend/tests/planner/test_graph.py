@@ -208,6 +208,14 @@ def test_graph_has_only_the_g1_nodes_and_edges() -> None:
     }
 
 
+def test_graph_exposes_context_schema_with_runtime_provider() -> None:
+    schema = travel_planner_graph.get_context_jsonschema()
+
+    assert schema is not None
+    assert "provider" in schema["properties"]
+    assert "current_time" in schema["properties"]
+
+
 def test_context_rejects_untrusted_system_history() -> None:
     with pytest.raises(ValueError, match="must not contain system messages"):
         PlannerContext(

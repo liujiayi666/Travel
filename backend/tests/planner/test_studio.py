@@ -12,7 +12,11 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = SimpleNamespace(close=AsyncMock())
-    provider = SimpleNamespace(model="test-model")
+    provider = SimpleNamespace(
+        model="test-model",
+        complete=AsyncMock(),
+        stream=AsyncMock(),
+    )
     production_graph = SimpleNamespace(
         ainvoke=AsyncMock(
             return_value={
