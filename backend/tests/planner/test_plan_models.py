@@ -1,34 +1,23 @@
 from decimal import Decimal
 
-import pytest
-from pydantic import ValidationError
-
-from app.planner.models import TravelPlanDraft
+from app.planner.models import DayPlanDraft
 
 
-def make_plan_payload(
+def make_day_plan_payload(
     *,
-    day_numbers: tuple[int, ...] = (1, 2),
     amount: int = 800,
+    activity_count: int = 1,
 ) -> dict[str, object]:
     return {
-        "title": "里斯本历史建筑两日计划",
-        "summary": "以历史建筑和贝伦塔为核心的候选计划。",
-        "currency": " cny ",
-        "days": [
+        "title": "里斯本历史建筑一日计划",
+        "activities": [
             {
-                "day_number": day_number,
-                "title": f"第 {day_number} 天",
-                "activities": [
-                    {
-                        "title": "老城步行",
-                        "description": "安排老城历史建筑步行。",
-                        "location": "阿尔法玛",
-                        "time_of_day": "morning",
-                    }
-                ],
+                "title": f"活动 {index}",
+                "description": "安排老城历史建筑步行。",
+                "location": "阿尔法玛",
+                "time_of_day": "morning",
             }
-            for day_number in day_numbers
+            for index in range(1, activity_count + 1)
         ],
         "cost_items": [
             {
@@ -42,22 +31,16 @@ def make_plan_payload(
     }
 
 
-def test_plan_draft_normalizes_currency_and_accepts_structured_costs() -> None:
-    plan = TravelPlanDraft.model_validate(make_plan_payload())
+def test_day_plan_accepts_structured_activities_and_costs() -> None:
+    day_plan = DayPlanDraft.model_validate(make_day_plan_payload())
 
-    assert plan.currency == "CNY"
-    assert tuple(day.day_number for day in plan.days) == (1, 2)
-    assert plan.cost_items[0].amount == Decimal(800)
-
-
-def test_plan_draft_rejects_non_consecutive_day_numbers() -> None:
-    with pytest.raises(
-        ValidationError,
-        match="day numbers must be consecutive",
-    ):
-        TravelPlanDraft.model_validate(make_plan_payload(day_numbers=(1, 3)))
+    assert len(day_plan.activities) == 1
+    assert day_plan.cost_items[0].amount == Decimal(800)
+    assert not hasattr(day_plan, "day_number")
+    assert not hasattr(day_plan, "currency")
 
 
-def test_plan_draft_rejects_negative_cost_amount() -> None:
-    with pytest.raises(ValidationError):
-        TravelPlanDraft.model_validate(make_plan_payload(amount=-1))
+def test_day_plan_allows_empty_activity_list_for_deterministic_repair() -> None:
+    day_plan = DayPlanDraft.model_validate(make_day_plan_payload(activity_count=0))
+
+    assert day_plan.activities == ()

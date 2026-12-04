@@ -612,7 +612,7 @@ START → analyze_requirements → validate_requirements → END
 
 `validate_requirements` 应用 Planner 本地配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加一个 `requirements: RequirementGateResult`，由它统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`，避免 Graph State 与校验函数重复维护同一字段组。Planner 默认值通过 `PlannerContext` 注入，不进入 State，也不由 Node 直接读取全局配置。
 
-G3：基础行程生成
+G3：逐日行程生成与确定性组装
 
 ```text
 START
@@ -621,10 +621,18 @@ analyze_requirements
   ↓
 validate_requirements
   ├─ 需要澄清 → finalize → END
-  └─ 需求可信 → generate_itinerary → END
+  └─ 需求可信 → plan_day ←──────────┐
+                    ↓               │
+               validate_day         │
+                    ├─ 通过 → advance_day
+                    └─ 可修复 ───────┘
+                          ↓
+                  assemble_itinerary → END
 ```
 
-`generate_itinerary` 真实调用 Provider，通过结构化 ToolCall 得到逐日活动和费用估算分项。State 增加 `generated_plan`。
+`plan_day` 每次只调用 Provider 生成当前一天，通过 `submit_day_plan` ToolCall 得到活动、当天费用估算和规划说明。模型不返回 `day_number`、日期、计划标题、总币种或总费用；这些信息由 Python 在组装阶段产生。State 增加 `current_day_number`、`current_day_plan`、`day_plans`、`day_planning_attempts` 和 `total_planning_attempts`。
+
+单日请求包含可信 `TravelRequest`、当前天数、剩余天数、尚未覆盖的必去景点、已经通过的日期摘要，以及上一次单日校验问题。这样既限制单次输出规模，又避免每天完全孤立生成。`validate_day` 只校验当前天的活动密度；`advance_day` 仅在通过后追加或替换该天，前序已通过内容不会因后一天失败而被清空。
 
 G4：确定性计划校验与有限修复
 
@@ -635,15 +643,25 @@ analyze_requirements
   ↓
 validate_requirements
   ├─ 需要澄清 → finalize → END
-  └─ 需求可信 → generate_itinerary
-                        ↓
-                  validate_plan
-                    ├─ 通过 → finalize → END
-                    ├─ 可修复且次数未用完 → generate_itinerary
-                    └─ 次数用完 → finalize_with_warnings → END
+  └─ 需求可信 → plan_day ↔ validate_day / advance_day
+                                      ↓
+                              assemble_itinerary
+                                      ↓
+                                validate_plan
+                                  ├─ 通过 → finalize → END
+                                  ├─ 全局问题且尚未超限
+                                  │       → prepare_plan_repair
+                                  │       → 只重规划目标一天
+                                  └─ 达到上限 → finalize_with_warnings → END
 ```
 
-Python 校验天数、每日活动密度、必去景点、预算分项求和和预算上限。首次生成后最多修复两次，总计划调用最多三次。State 增加 `plan`、`plan_issues`、`planning_attempts` 和 `final_message`。
+Python 校验每日活动密度、最终天数、必去景点覆盖、费用分项求和、币种和预算上限。每一天首次生成后最多修复两次；全部日期齐备后，全局预算或必去景点问题最多再触发两次定向修复，并优先选择最昂贵或最适合补足覆盖的一天。每次定向修复只替换目标日期，不重新生成全部计划。
+
+State 增加 `current_day_issues`、`repair_mode`、`plan_repair_attempts`、`plan`、`plan_issues` 和 `final_message`。单日连续三次仍不合格时返回包含已完成日期和失败原因的降级结果；全局问题达到修复上限时返回最后组装计划、费用总额和未解决 issue。
+
+Provider 请求新增任务级 `max_output_tokens`。需求分析、单日规划分别使用独立预算，Provider 实例上的 token 数是硬上限，不是所有任务共用的任务预算。创建 `PlannerContext` 和加载 Studio Graph 时必须先校验所有任务预算不超过当前 Provider 输出上限，配置矛盾应在发出模型请求前失败。上游 `finish_reason=length` 必须映射为明确的输出截断错误并保留已发生的 usage；该错误以及单日结构化输出错误都进入当天有限重试，不得把半截 JSON 当作普通非法 ToolCall，也不得自动补全缺失数据。需求分析阶段仍 fail closed。
+
+每日 planning notes 合并后仍受最终模型约束。上限按最大当天数乘每日允许 notes 数，再为默认币种说明保留一个位置，避免所有逐日调用完成后才在组装阶段触发 Pydantic 上限错误。
 
 G7 的目标行程流程（在已有基础行程上插入 Research）：
 
@@ -656,11 +674,13 @@ validate_requirements
   ├─ 信息缺失 → finalize_clarification → END
   └─ 信息完整 → research
                   ↓
-             generate_itinerary
+                plan_day
+                  ↓
+             assemble_itinerary
                   ↓
               validate_plan
                   ├─ 通过 → finalize → END
-                  ├─ 未通过且规划次数未超限 → generate_itinerary
+                  ├─ 未通过且修复次数未超限 → targeted plan_day repair
                   └─ 达到上限 → finalize_with_warnings → END
 ```
 
@@ -670,8 +690,8 @@ State 按数据流增量增长，不提前塞入未来字段：
 | --- | --- | --- |
 | G1 | `user_message`, `request_draft` | 原始输入 → 结构化理解 |
 | G2 | `requirements: RequirementGateResult` | 理解 → 可信需求或澄清结果 |
-| G3 | `generated_plan` | 可信需求 → 候选行程 |
-| G4 | `plan`, `plan_issues`, `planning_attempts`, `final_message` | 候选行程 → 合格输出 |
+| G3 | `current_day_number`, `current_day_plan`, `day_plans`, `day_planning_attempts`, `total_planning_attempts` | 可信需求 → 逐日候选 → Python 组装 |
+| G4 | `current_day_issues`, `repair_mode`, `plan_repair_attempts`, `plan`, `plan_issues`, `final_message` | 单日与全局校验 → 定向修复或降级输出 |
 | G5—G6 | 不增加 Graph State | Graph 输出 → 业务持久化与传输 |
 | G7 | `research` | 需求 → 外部事实 → 规划 |
 
@@ -681,7 +701,18 @@ State 按数据流增量增长，不提前塞入未来字段：
 - 用户明确输入、代码默认值和 Agent 假设必须分开；默认值写入 `assumptions`，未知信息不得伪装成事实。
 - 字段由单一节点负责时直接覆盖，不滥用 `Annotated` / Reducer。
 - 只有确实存在并行节点合并同一字段时再引入 Reducer；不为了使用 `MessagesState` 把对话历史复制进 Planner State。
-- `recursion_limit` 只是框架安全阀；修复次数由 `planning_attempts` 和配置显式限制。
+- `recursion_limit` 只是框架安全阀；单日尝试次数与全局定向修复次数分别由 `day_planning_attempts`、`plan_repair_attempts` 和配置显式限制。
+
+#### 8.8.3.1 运行时配置来源
+
+LLM 运行配置必须只有一个明确来源，不能把 IDE、旧 shell、根目录 `.env` 和 `backend/.env` 隐式混合。配置来源由进程级 `CONFIG_SOURCE` 显式选择，不能和业务环境 `APP_ENV` 混为一谈，因为部署的 dev 环境同样可能使用 `APP_ENV=development`。
+
+- `CONFIG_SOURCE=dotenv`：只读取 `backend/.env`，忽略同名进程环境变量，避免旧终端值覆盖本地文件。本地直接运行 `uv run` 时若未设置，默认使用该来源。
+- `CONFIG_SOURCE=environment`：只读取进程环境，由 Compose、Secret Manager 或平台注入；容器不在内部读取 `.env` 文件。
+- 未显式设置时，`APP_ENV=test` 或 `production` 兼容回退到进程环境；其他本地开发场景回退到 dotenv。
+- 显式构造参数仍可覆盖来源，供单元测试和组合根注入使用。
+
+API 和 LangGraph Studio 使用同一个 `ResolvedLlmConfig` 解析函数。API 在 lifespan 启动时、Studio 在 Graph 模块加载时输出脱敏启动日志，至少包含服务名、Provider、model、单次输出上限、配置来源和 `.env` 路径，并单独记录 `api_key_configured`。日志不得包含 API Key 或完整 `.env` 内容。这样每个 API/Studio 进程都能直接证明自己实际使用哪套配置。
 
 #### 8.8.4 V1 接入与旧 Agent 删除规则
 
@@ -700,8 +731,8 @@ State 按数据流增量增长，不提前塞入未来字段：
 | --- | --- | --- | --- |
 | G1 需求提取 Graph | 真实 LLM 结构化需求分析、Context 与最小 State | `START → analyze_requirements → END` 可运行；任意城市不依赖白名单 | ToolCall、draft、Provider usage、Studio 图 |
 | G2 需求门禁 | 默认值、假设、澄清、确定性请求校验 | 合法需求产出 `TravelRequest`；缺失目的地不进入后续 | assumptions、issues、clarification、节点分支 |
-| G3 基础规划 | 真实 LLM 生成结构合法的候选行程 | 需求可信后得到逐日计划与费用分项 | 第二次结构化 ToolCall、候选计划和 usage |
-| G4 计划校验与修复 | Python 校验、条件边和最多两次修复 | 不合法计划被反馈并重生成；超限后 warnings 终止 | 校验 code、attempts、预算总和、终止证据 |
+| G3 逐日规划 | 真实 LLM 每次生成一个结构合法的 DayPlan，Python 负责组装 | 需求可信后按天循环生成；第 N 天只使用已通过的前序上下文 | `submit_day_plan` ToolCall、逐日 usage、单日模型调用预算 |
+| G4 计划校验与修复 | Python 校验单日和最终计划，条件边执行局部与全局有限修复 | 单日失败只重试当天；全局预算/覆盖失败只替换目标日；超限后 warnings 终止 | 校验 code、逐日 attempts、plan repair attempts、预算总和、终止证据 |
 | G5 V1 JSON API | 完整 `/api/v1/conversations` 路由与持久化 | 列表、创建、历史、发送消息均可用；成功/澄清/失败事务正确 | HTTP 契约、Message/AgentRun、lease 测试 |
 | G6 V1 SSE | 阶段事件、取消和断连清理 | `/messages/stream` 可观察分析、规划、修复进度 | 事件序列、取消终态、无半轮 Message |
 | G7 Research | Graph 内复用 Tool Registry / MCP | 独立查询并行聚合，部分失败不伪装成事实 | ToolCall 轨迹、source、observed_at、实时性标记 |
@@ -1040,8 +1071,8 @@ outputTokens
 
 1. G1：真实 LLM 需求提取，建立 Context、最小 State 和第一个可扩展 Graph。
 2. G2：Python 应用默认值并校验需求，以 `RequirementGateResult` 表达可信请求或澄清结果。
-3. G3：真实 LLM 生成基础多日行程。
-4. G4：Python 校验计划，增加最多两次修复和 warnings 终止。
+3. G3：真实 LLM 按天生成 DayPlan，Python 负责日期、编号、标题、币种和费用汇总的确定性组装。
+4. G4：Python 校验单日与最终计划，单日局部重试、全局定向修复和 warnings 终止。
 5. G5：建立完整 `/api/v1/conversations` JSON API、lease 和原子持久化。
 6. G6：增加 SSE 阶段事件、取消和断连处理。
 7. G7：接入现有 Tool Registry / MCP 完成 Research。

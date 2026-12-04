@@ -71,12 +71,15 @@ class LlmRequest:
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: LlmToolChoice = "auto"
     temperature: float | None = None
+    max_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if self.tool_choice == "required" and not self.tools:
             raise ValueError("required tool choice requires at least one tool")
         if self.temperature is not None and not 0 <= self.temperature <= 2:
             raise ValueError("temperature must be between 0 and 2")
+        if self.max_output_tokens is not None and self.max_output_tokens <= 0:
+            raise ValueError("max_output_tokens must be positive")
 
 
 class LlmResponse(BaseModel):

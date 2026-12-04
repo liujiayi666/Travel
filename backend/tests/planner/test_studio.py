@@ -25,11 +25,17 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
             }
         )
     )
-    monkeypatch.setattr(
-        studio,
-        "create_llm_runtime",
-        lambda: SimpleNamespace(provider=provider, client=client),
-    )
+
+    def fake_create_llm_runtime(
+        *,
+        service: str,
+        log_config: bool,
+    ) -> SimpleNamespace:
+        assert service == "studio"
+        assert log_config is False
+        return SimpleNamespace(provider=provider, client=client)
+
+    monkeypatch.setattr(studio, "create_llm_runtime", fake_create_llm_runtime)
     monkeypatch.setattr(studio, "travel_planner_graph", production_graph)
 
     result = await studio.studio_travel_planner_runner.ainvoke({"user_message": "里斯本五天"})
@@ -47,7 +53,15 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
 async def test_studio_graph_fails_clearly_without_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(studio, "create_llm_runtime", lambda: None)
+    def fake_create_llm_runtime(
+        *,
+        service: str,
+        log_config: bool,
+    ) -> None:
+        assert service == "studio"
+        assert log_config is False
+
+    monkeypatch.setattr(studio, "create_llm_runtime", fake_create_llm_runtime)
 
     with pytest.raises(
         LlmNotConfiguredError,

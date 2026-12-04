@@ -7,14 +7,22 @@ from app.agent.trace import AgentRunTrace
 from app.core.config import settings
 from app.llm.dependencies import create_llm_runtime
 from app.llm.errors import LlmNotConfiguredError
+from app.llm.runtime_config import log_resolved_llm_config, resolve_llm_config
 from app.planner.config import planner_settings
 from app.planner.context import PlannerContext
 from app.planner.graph import travel_planner_graph
 from app.planner.state import TravelState
 
+studio_llm_config = resolve_llm_config()
+log_resolved_llm_config(studio_llm_config, service="studio")
+if studio_llm_config is not None:
+    planner_settings.validate_provider_output_limit(
+        studio_llm_config.max_output_tokens,
+    )
+
 
 async def execute_travel_planner(state: TravelState) -> dict[str, object]:
-    llm_runtime = create_llm_runtime()
+    llm_runtime = create_llm_runtime(service="studio", log_config=False)
     if llm_runtime is None:
         raise LlmNotConfiguredError(
             "The configured LLM provider has no API key for LangGraph Studio."

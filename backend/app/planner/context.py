@@ -26,6 +26,9 @@ class PlannerContext:
 
         if not isinstance(self.planner_settings, PlannerSettings):
             raise TypeError("planner_settings must be PlannerSettings")
+        provider_max_output_tokens = getattr(self.provider, "max_tokens", None)
+        if isinstance(provider_max_output_tokens, int):
+            self.planner_settings.validate_provider_output_limit(provider_max_output_tokens)
         if self.current_time.tzinfo is None:
             raise ValueError("current_time must be timezone-aware")
 

@@ -11,7 +11,15 @@ MAX_TRIP_DAYS = 30
 MIN_TRAVELERS = 2
 MAX_TRAVELERS = 5
 MAX_ACTIVITIES_PER_DAY = 8
-MAX_COST_ITEMS = 30
+MIN_ACTIVITIES_PER_DAY = 1
+
+# Provider 返回的原始候选仍要有安全上限，但它不是业务上限。
+# 业务上限由 G4 validation.py 判定，这样 9 个活动可以进入有限修复。
+MAX_RAW_ACTIVITIES_PER_DAY = 50
+MAX_DAY_COST_ITEMS = 10
+MAX_PLAN_COST_ITEMS = MAX_TRIP_DAYS * MAX_DAY_COST_ITEMS
+MAX_PLANNING_NOTES_PER_DAY = 5
+MAX_ASSEMBLED_PLANNING_NOTES = MAX_TRIP_DAYS * MAX_PLANNING_NOTES_PER_DAY + 1
 
 PlannerStatus = Literal["needs_clarification", "request_ready"]
 
@@ -145,8 +153,7 @@ class ItineraryDay(DomainModel):
     itinerary_date: date | None = None
     title: str = Field(min_length=1, max_length=160)
     activities: tuple[ItineraryActivity, ...] = Field(
-        min_length=1,
-        max_length=MAX_ACTIVITIES_PER_DAY,
+        max_length=MAX_RAW_ACTIVITIES_PER_DAY,
     )
     notes: tuple[str, ...] = Field(default=(), max_length=5)
 
@@ -162,7 +169,21 @@ class CostItem(DomainModel):
     basis: str = Field(min_length=1, max_length=500)
 
 
-class TravelPlanDraft(DomainModel):
+class DayPlanDraft(DomainModel):
+    title: str = Field(min_length=1, max_length=160)
+    activities: tuple[ItineraryActivity, ...] = Field(
+        max_length=MAX_RAW_ACTIVITIES_PER_DAY,
+    )
+    cost_items: tuple[CostItem, ...] = Field(
+        max_length=MAX_DAY_COST_ITEMS,
+    )
+    planning_notes: tuple[str, ...] = Field(
+        default=(),
+        max_length=MAX_PLANNING_NOTES_PER_DAY,
+    )
+
+
+class TravelPlan(DomainModel):
     title: str = Field(min_length=1, max_length=160)
     summary: str = Field(min_length=1, max_length=2000)
     currency: str = Field(
@@ -175,17 +196,13 @@ class TravelPlanDraft(DomainModel):
         max_length=MAX_TRIP_DAYS,
     )
     cost_items: tuple[CostItem, ...] = Field(
-        min_length=1,
-        max_length=MAX_COST_ITEMS,
+        max_length=MAX_PLAN_COST_ITEMS,
     )
-    planning_notes: tuple[str, ...] = Field(default=(), max_length=8)
-
-    @field_validator("currency", mode="before")
-    @classmethod
-    def normalize_plan_currency(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        return value.strip().upper()
+    planning_notes: tuple[str, ...] = Field(
+        default=(),
+        max_length=MAX_ASSEMBLED_PLANNING_NOTES,
+    )
+    estimated_total: Decimal = Field(ge=0)
 
     @model_validator(mode="after")
     def require_consecutive_day_numbers(self) -> Self:

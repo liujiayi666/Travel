@@ -2,7 +2,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.agent.contracts import ToolDefinition
 from app.llm.contracts import LlmResponse
-from app.planner.models import TravelPlanDraft, TravelRequestDraft
+from app.planner.models import DayPlanDraft, TravelRequestDraft
 
 SUBMIT_TRAVEL_REQUEST = ToolDefinition(
     name="submit_travel_request",
@@ -47,21 +47,20 @@ def parse_travel_request_draft(response: LlmResponse) -> TravelRequestDraft:
     )
 
 
-SUBMIT_ITINERARY = ToolDefinition(
-    name="submit_itinerary",
+SUBMIT_DAY_PLAN = ToolDefinition(
+    name="submit_day_plan",
     description=(
-        "Submit a structured day-by-day itinerary draft and estimated cost "
-        "items. Return one itinerary day per requested travel day. Costs are "
-        "estimates; do not calculate a total because deterministic code will "
-        "validate the budget later."
+        "Submit exactly one structured itinerary day and its estimated cost "
+        "items. Do not return day numbers, dates, currency, or a total because "
+        "deterministic code will assign them."
     ),
-    parameters=TravelPlanDraft.model_json_schema(),
+    parameters=DayPlanDraft.model_json_schema(),
 )
 
 
-def parse_travel_plan_draft(response: LlmResponse) -> TravelPlanDraft:
+def parse_day_plan_draft(response: LlmResponse) -> DayPlanDraft:
     return parse_structured_tool_call(
         response,
-        expected_tool_name=SUBMIT_ITINERARY.name,
-        model_type=TravelPlanDraft,
+        expected_tool_name=SUBMIT_DAY_PLAN.name,
+        model_type=DayPlanDraft,
     )

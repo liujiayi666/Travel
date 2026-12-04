@@ -4,8 +4,20 @@ from decimal import Decimal
 import pytest
 
 from app.planner.config import PlannerSettings
-from app.planner.models import TravelRequest, TravelRequestDraft
-from app.planner.validation import evaluate_travel_request
+from app.planner.models import (
+    CostItem,
+    DayPlanDraft,
+    ItineraryActivity,
+    ItineraryDay,
+    TravelPlan,
+    TravelRequest,
+    TravelRequestDraft,
+)
+from app.planner.validation import (
+    evaluate_travel_request,
+    validate_day_plan,
+    validate_travel_plan,
+)
 
 
 def test_valid_request_is_built_from_explicit_values() -> None:
@@ -135,3 +147,98 @@ def test_ambiguous_destination_returns_clarification() -> None:
     assert result.request is None
     assert {issue.code for issue in result.issues} == {"destination_ambiguous"}
     assert result.clarification_question == "请明确这次旅行最主要的目的地。"
+
+
+def test_day_plan_validates_activity_density() -> None:
+    day_plan = DayPlanDraft(
+        title="空的一天",
+        activities=(),
+        cost_items=(),
+    )
+
+    issues = validate_day_plan(2, day_plan)
+
+    assert tuple(issue.code for issue in issues) == ("activity_density_invalid",)
+    assert "第 2 天" in issues[0].message
+
+
+def test_global_plan_validates_must_visit_budget_and_missing_costs() -> None:
+    request = TravelRequest(
+        destination="里斯本",
+        days=1,
+        travelers=2,
+        budget=Decimal(500),
+        currency="CNY",
+        must_visit=("贝伦塔",),
+        travel_style="balanced",
+    )
+    plan = TravelPlan(
+        title="里斯本一日计划",
+        summary="老城步行",
+        currency="CNY",
+        days=(
+            ItineraryDay(
+                day_number=1,
+                title="老城",
+                activities=(
+                    ItineraryActivity(
+                        title="老城步行",
+                        description="在老城步行。",
+                        location="阿尔法玛",
+                        time_of_day="morning",
+                    ),
+                ),
+            ),
+        ),
+        cost_items=(),
+        estimated_total=Decimal(0),
+    )
+
+    issues = validate_travel_plan(request, plan)
+
+    assert {issue.code for issue in issues} == {
+        "must_visit_missing",
+        "plan_costs_missing",
+    }
+
+
+def test_global_plan_accepts_cost_equal_to_budget_and_normalized_title_match() -> None:
+    request = TravelRequest(
+        destination="里斯本",
+        days=1,
+        travelers=2,
+        budget=Decimal(500),
+        currency="CNY",
+        must_visit=("贝伦塔",),
+        travel_style="balanced",
+    )
+    plan = TravelPlan(
+        title="里斯本一日计划",
+        summary="贝伦区",
+        currency="CNY",
+        days=(
+            ItineraryDay(
+                day_number=1,
+                title="贝伦区",
+                activities=(
+                    ItineraryActivity(
+                        title=" 贝伦塔 ",
+                        description="参观贝伦塔。",
+                        location="Torre de Belém",
+                        time_of_day="morning",
+                    ),
+                ),
+            ),
+        ),
+        cost_items=(
+            CostItem(
+                category="activities",
+                label="活动估算",
+                amount=Decimal(500),
+                basis="一般估算。",
+            ),
+        ),
+        estimated_total=Decimal(500),
+    )
+
+    assert validate_travel_plan(request, plan) == ()

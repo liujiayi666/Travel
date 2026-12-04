@@ -14,7 +14,12 @@ from app.llm.contracts import (
     LlmTextRole,
     LlmUsage,
 )
-from app.llm.errors import LlmInvalidRequestError, LlmProviderError, LlmTimeoutError
+from app.llm.errors import (
+    LlmInvalidRequestError,
+    LlmOutputTruncatedError,
+    LlmProviderError,
+    LlmTimeoutError,
+)
 from app.llm.openai_compatible_provider import (
     OpenAICompatibleProvider,
     to_sdk_message,
@@ -36,10 +41,19 @@ def make_client(
     return cast(AsyncOpenAI, client), create
 
 
-def make_completion(content: str | None):
+def make_completion(
+    content: str | None,
+    *,
+    finish_reason: str | None = None,
+):
     message = SimpleNamespace(content=content)
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=message)],
+        choices=[
+            SimpleNamespace(
+                message=message,
+                finish_reason=finish_reason,
+            )
+        ],
         usage=TEST_USAGE,
     )
 
@@ -49,13 +63,19 @@ def make_streaming_chunk(
     *,
     tool_calls: list[object] | None = None,
     usage: object | None = None,
+    finish_reason: str | None = None,
 ):
     delta = SimpleNamespace(
         content=content,
         tool_calls=tool_calls,
     )
     return SimpleNamespace(
-        choices=[SimpleNamespace(delta=delta)],
+        choices=[
+            SimpleNamespace(
+                delta=delta,
+                finish_reason=finish_reason,
+            )
+        ],
         usage=usage,
     )
 
@@ -144,6 +164,54 @@ async def test_provider_returns_assistant_message_and_maps_messages_to_sdk() -> 
             "content": "杭州周末去哪玩？",
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_provider_uses_request_task_output_budget() -> None:
+    client, create = make_client(make_completion("回答"))
+    provider = make_provider(client)
+
+    await provider.complete(
+        LlmRequest(
+            messages=[make_message()],
+            max_output_tokens=256,
+        )
+    )
+
+    call = create.await_args.kwargs
+    assert call["max_tokens"] == 256
+
+
+@pytest.mark.anyio
+async def test_provider_rejects_task_budget_above_provider_limit() -> None:
+    client, create = make_client(make_completion("unused"))
+    provider = make_provider(client)
+
+    with pytest.raises(LlmInvalidRequestError, match="exceeds the provider limit"):
+        await provider.complete(
+            LlmRequest(
+                messages=[make_message()],
+                max_output_tokens=MAX_TOKENS + 1,
+            )
+        )
+
+    create.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_provider_reports_truncated_completion_before_tool_parsing() -> None:
+    client, _ = make_client(
+        make_completion(
+            None,
+            finish_reason="length",
+        )
+    )
+    provider = make_provider(client)
+
+    with pytest.raises(LlmOutputTruncatedError, match="truncated") as exc_info:
+        await provider.complete(LlmRequest(messages=[make_message()]))
+
+    assert exc_info.value.usage == LlmUsage(input_tokens=12, output_tokens=4)
 
 
 @pytest.mark.anyio
@@ -271,6 +339,33 @@ async def test_provider_streams_non_empty_text_and_closes_upstream() -> None:
     assert call["stream"] is True
     assert call["stream_options"] == {"include_usage": True}
     assert call["messages"] == [{"role": "user", "content": "杭州玩两天"}]
+
+
+@pytest.mark.anyio
+async def test_provider_reports_truncated_stream() -> None:
+    upstream = FakeAsyncStream(
+        [
+            make_streaming_chunk(
+                "未完成",
+                finish_reason="length",
+            ),
+            make_usage_chunk(),
+        ]
+    )
+    client, _ = make_client(upstream)
+    provider = make_provider(client)
+    received: list[str] = []
+
+    with pytest.raises(LlmOutputTruncatedError, match="truncated") as exc_info:
+        async for event in provider.stream(
+            LlmRequest(messages=[make_message()]),
+        ):
+            if isinstance(event, LlmTextDelta):
+                received.append(event.text)
+
+    assert received == ["未完成"]
+    assert exc_info.value.usage == LlmUsage(input_tokens=12, output_tokens=4)
+    assert upstream.closed is True
 
 
 @pytest.mark.anyio

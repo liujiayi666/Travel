@@ -1,13 +1,19 @@
+import unicodedata
+
 from pydantic import ValidationError
 
 from app.planner.config import PlannerSettings
 from app.planner.models import (
+    MAX_ACTIVITIES_PER_DAY,
     MAX_TRAVELERS,
     MAX_TRIP_DAYS,
+    MIN_ACTIVITIES_PER_DAY,
     MIN_TRAVELERS,
     MIN_TRIP_DAYS,
+    DayPlanDraft,
     RequestAssumption,
     RequirementGateResult,
+    TravelPlan,
     TravelRequest,
     TravelRequestDraft,
     TravelStyle,
@@ -197,3 +203,109 @@ def _build_travel_request(
         accommodation_preference=draft.accommodation_preference,
         transportation_preference=draft.transportation_preference,
     )
+
+
+def validate_day_plan(
+    day_number: int,
+    draft: DayPlanDraft,
+) -> tuple[ValidationIssue, ...]:
+    issues: list[ValidationIssue] = []
+
+    activity_count = len(draft.activities)
+    if not MIN_ACTIVITIES_PER_DAY <= activity_count <= MAX_ACTIVITIES_PER_DAY:
+        issues.append(
+            ValidationIssue(
+                code="activity_density_invalid",
+                message=(
+                    f"第 {day_number} 天必须安排 "
+                    f"{MIN_ACTIVITIES_PER_DAY} 到 "
+                    f"{MAX_ACTIVITIES_PER_DAY} 个活动，"
+                    f"实际为 {activity_count} 个。"
+                ),
+            )
+        )
+
+    return tuple(issues)
+
+
+def validate_travel_plan(
+    request: TravelRequest,
+    plan: TravelPlan,
+) -> tuple[ValidationIssue, ...]:
+    issues: list[ValidationIssue] = []
+
+    if len(plan.days) != request.days:
+        issues.append(
+            ValidationIssue(
+                code="plan_days_mismatch",
+                message=(f"计划必须包含 {request.days} 天，实际包含 {len(plan.days)} 天。"),
+            )
+        )
+
+    for day in plan.days:
+        activity_count = len(day.activities)
+        if not MIN_ACTIVITIES_PER_DAY <= activity_count <= MAX_ACTIVITIES_PER_DAY:
+            issues.append(
+                ValidationIssue(
+                    code="activity_density_invalid",
+                    message=(
+                        f"第 {day.day_number} 天必须安排 "
+                        f"{MIN_ACTIVITIES_PER_DAY} 到 "
+                        f"{MAX_ACTIVITIES_PER_DAY} 个活动，"
+                        f"实际为 {activity_count} 个。"
+                    ),
+                )
+            )
+
+    searchable_places = tuple(
+        normalize_place_name(value)
+        for day in plan.days
+        for activity in day.activities
+        for value in (activity.title, activity.location)
+        if value is not None
+    )
+
+    for must_visit in request.must_visit:
+        normalized_must_visit = normalize_place_name(must_visit)
+        if not any(normalized_must_visit in place for place in searchable_places):
+            issues.append(
+                ValidationIssue(
+                    code="must_visit_missing",
+                    message=(f"必去景点「{must_visit}」未出现在任何活动的 title 或 location 中。"),
+                )
+            )
+
+    currency_matches = request.currency is None or plan.currency == request.currency
+    if not currency_matches:
+        issues.append(
+            ValidationIssue(
+                code="plan_currency_mismatch",
+                message=(f"计划币种必须是 {request.currency}，实际为 {plan.currency}。"),
+            )
+        )
+
+    if not plan.cost_items:
+        issues.append(
+            ValidationIssue(
+                code="plan_costs_missing",
+                message="计划没有任何费用分项，无法验证预算。",
+            )
+        )
+
+    if request.budget is not None and currency_matches and plan.estimated_total > request.budget:
+        issues.append(
+            ValidationIssue(
+                code="budget_exceeded",
+                message=(
+                    f"计划费用合计 {plan.estimated_total:.2f} {plan.currency}，"
+                    f"超过预算 {request.budget:.2f} {request.currency}。"
+                ),
+            )
+        )
+
+    return tuple(issues)
+
+
+def normalize_place_name(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(normalized.split())

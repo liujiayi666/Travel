@@ -4,7 +4,9 @@ import pytest
 from pydantic import SecretStr
 
 import app.llm.dependencies as llm_dependencies
+import app.llm.runtime_config as runtime_config_module
 from app.core.config import Settings, settings
+from app.llm.runtime_config import resolve_llm_config
 
 
 @pytest.mark.parametrize(
@@ -126,3 +128,52 @@ def test_create_llm_runtime_returns_none_without_api_key(
     monkeypatch.setattr(settings, key_field, api_key)
 
     assert llm_dependencies.create_llm_runtime() is None
+
+
+def test_resolved_llm_config_contains_source_without_secret() -> None:
+    config = Settings(
+        llm_provider="glm",
+        glm_api_key="test-secret",
+        glm_model="glm-test-model",
+        glm_max_token=8192,
+    )
+
+    resolved = resolve_llm_config(config)
+
+    assert resolved is not None
+    assert resolved.provider == "glm"
+    assert resolved.model == "glm-test-model"
+    assert resolved.max_output_tokens == 8192
+    assert "api_key_configured=true" in resolved.describe()
+    assert "test-secret" not in resolved.describe()
+
+
+def test_create_llm_runtime_logs_resolved_config_without_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "llm_provider", "glm")
+    monkeypatch.setattr(settings, "glm_api_key", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "glm_model", "glm-test-model")
+    monkeypatch.setattr(settings, "glm_max_token", 8192)
+    monkeypatch.setattr(
+        llm_dependencies,
+        "AsyncOpenAI",
+        lambda **kwargs: SimpleNamespace(),
+    )
+    logged: list[str] = []
+
+    def capture_info(message: str, *args: object, **kwargs: object) -> None:
+        logged.append(message % args)
+
+    monkeypatch.setattr(runtime_config_module.logger, "info", capture_info)
+
+    llm_dependencies.create_llm_runtime()
+
+    output = "\n".join(logged)
+    assert "ResolvedLlmConfig:" in output
+    assert "service=api" in output
+    assert "provider=glm" in output
+    assert "model=glm-test-model" in output
+    assert "max_output_tokens=8192" in output
+    assert "api_key_configured=true" in output
+    assert "test-secret" not in output

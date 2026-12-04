@@ -22,7 +22,12 @@ from app.llm.contracts import (
     LlmToolResultMessage,
     LlmUsage,
 )
-from app.llm.errors import LlmInvalidRequestError, LlmProviderError, LlmTimeoutError
+from app.llm.errors import (
+    LlmInvalidRequestError,
+    LlmOutputTruncatedError,
+    LlmProviderError,
+    LlmTimeoutError,
+)
 
 
 class OpenAICompatibleProvider:
@@ -46,7 +51,7 @@ class OpenAICompatibleProvider:
         arguments: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": self.max_tokens,
+            "max_tokens": self._resolve_max_tokens(request),
         }
         if request.tools:
             arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
@@ -62,13 +67,18 @@ class OpenAICompatibleProvider:
             raise LlmProviderError("Language model request failed") from exc
         if not completion.choices:
             raise LlmProviderError("Language model returned no choices")
-        content = completion.choices[0].message.content
-        upstream_message = completion.choices[0].message
-        upstream_tool_calls = getattr(upstream_message, "tool_calls", None) or []
         usage = to_llm_usage(
             completion.usage,
             reconcile_output_tokens_with_total=self._reconcile_output_tokens_with_total,
         )
+        if getattr(completion.choices[0], "finish_reason", None) == "length":
+            raise LlmOutputTruncatedError(
+                "Language model output was truncated",
+                usage=usage,
+            )
+        content = completion.choices[0].message.content
+        upstream_message = completion.choices[0].message
+        upstream_tool_calls = getattr(upstream_message, "tool_calls", None) or []
         if upstream_tool_calls:
             tool_calls = tuple(
                 to_application_tool_call(upstream_call) for upstream_call in upstream_tool_calls
@@ -95,7 +105,7 @@ class OpenAICompatibleProvider:
         arguments: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": self.max_tokens,
+            "max_tokens": self._resolve_max_tokens(request),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -108,6 +118,7 @@ class OpenAICompatibleProvider:
         upstream_stream = None
         text_parts: list[str] = []
         usage: LlmUsage | None = None
+        finish_reason: str | None = None
         tool_call_accumulators: dict[
             int | str,
             _ToolCallAccumulator,
@@ -128,6 +139,11 @@ class OpenAICompatibleProvider:
                 if not chunk.choices:
                     continue
 
+                finish_reason = getattr(
+                    chunk.choices[0],
+                    "finish_reason",
+                    finish_reason,
+                )
                 delta = chunk.choices[0].delta
                 content = delta.content
                 if content:
@@ -159,6 +175,11 @@ class OpenAICompatibleProvider:
 
             if usage is None:
                 raise LlmProviderError("Language model stream returned no usage")
+            if finish_reason == "length":
+                raise LlmOutputTruncatedError(
+                    "Language model output was truncated",
+                    usage=usage,
+                )
 
             if tool_call_accumulators:
                 if text_parts:
@@ -204,6 +225,13 @@ class OpenAICompatibleProvider:
         finally:
             if upstream_stream is not None:
                 await upstream_stream.close()
+
+    def _resolve_max_tokens(self, request: LlmRequest) -> int:
+        if request.max_output_tokens is None:
+            return self.max_tokens
+        if request.max_output_tokens > self.max_tokens:
+            raise LlmInvalidRequestError("Requested max_output_tokens exceeds the provider limit")
+        return request.max_output_tokens
 
 
 def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:

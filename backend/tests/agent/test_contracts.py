@@ -120,3 +120,11 @@ def test_llm_request_rejects_invalid_temperature(temperature: float) -> None:
             messages=[LlmMessage(role="user", content="plan")],
             temperature=temperature,
         )
+
+
+def test_llm_request_rejects_non_positive_output_budget() -> None:
+    with pytest.raises(ValueError, match="max_output_tokens must be positive"):
+        LlmRequest(
+            messages=[LlmMessage(role="user", content="plan")],
+            max_output_tokens=0,
+        )
