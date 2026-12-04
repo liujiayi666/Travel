@@ -220,10 +220,12 @@ def test_context_rejects_untrusted_system_history() -> None:
 
 
 def test_draft_normalizes_optional_fields_and_deduplicates_lists() -> None:
-    draft = TravelRequestDraft(
-        destination=" 里斯本 ",
-        currency=" cny ",
-        interests=[" 历史建筑 ", "历史建筑", ""],
+    draft = TravelRequestDraft.model_validate(
+        {
+            "destination": " 里斯本 ",
+            "currency": " cny ",
+            "interests": [" 历史建筑 ", "历史建筑", ""],
+        }
     )
 
     assert draft.destination == "里斯本"
