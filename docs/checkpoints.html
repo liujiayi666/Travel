@@ -500,7 +500,8 @@
         <li><code>submit_travel_request</code> 是结构化输出契约，不注册为可执行 Tool；唯一 ToolCall 的名称与 Pydantic 参数通过校验后，<code>arguments</code> 解码为 <code>TravelRequestDraft</code></li>
         <li>普通文本、未知工具、多个 ToolCall 和非法参数统一 fail closed；Provider usage 在解析前累计，保留失败成本证据</li>
         <li>修正 LangGraph 入口为 <code>START</code> / <code>END</code> 常量；<code>langgraph.json</code> 同时提供生产拓扑和 Studio 开发 runner，runner 从后端配置创建 Provider/Context 并执行同一个 Graph，不复制 Node/Edge</li>
-        <li>证据：<code>tests/planner</code> 11 passed，完整 backend 337 passed，Ruff check/format 与识别 2 个 Graph 的 <code>langgraph validate</code> 通过</li>
+        <li>Provider 使用 <code>Annotated[LlmProvider, GetPydanticSchema(...)]</code> 定制 Context Schema，避免 Pydantic 为 Protocol 生成非法校验器，同时保留业务 Node 的静态类型</li>
+        <li>证据：<code>tests/planner</code> 12 passed，完整 backend 338 passed，Ruff check/format 与识别 2 个 Graph 的 <code>langgraph validate</code> 通过</li>
       </ul>
       <blockquote>第一个 Graph 不靠固定数据证明框架可运行，而是建立真实 Provider 到领域对象的信任边界：模型只提交候选结构化参数，Host 校验唯一调用和 Schema，再把可信 draft 写入 State；运行依赖与业务 State 从第一天起就分离。</blockquote>
     </article>
