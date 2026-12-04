@@ -517,6 +517,17 @@
       </ul>
       <blockquote>Agent 的可靠性来自把模型“理解”与 Python“准入”分开：LLM 只提交候选需求，Host 用确定性规则生成可信请求或可解释澄清，并把运行配置留在不可变 Context 中；这样成功、信息不足和契约故障都有稳定且可测试的终止语义。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">c561a9b</span><time>2026-12-04</time><h2>G3 基础规划与条件路由</h2></header>
+      <ul>
+        <li>Graph 在 <code>validate_requirements</code> 后只根据 <code>RequirementGateResult.status</code> 路由；澄清分支保留 issues 与问题文本，可信请求才进入 <code>generate_itinerary</code></li>
+        <li>第二次真实 Provider 调用通过唯一 <code>submit_itinerary</code> ToolCall 提交候选计划；逐日活动和费用分项由 Pydantic 校验后才写入 <code>generated_plan</code></li>
+        <li>结构化节点使用 <code>tool_choice="required"</code> 与 <code>temperature=0</code>，普通 Agent 聊天仍保留 <code>auto</code>；Provider 空响应、Pydantic 计划错误和 Graph 不变量错误分别收敛</li>
+        <li><code>AgentRunTrace</code> 自动分配模型调用 step 并记录稳定 node 名称，Node 不再硬编码 <code>step=2</code>；重复规划或插入节点不会破坏序号</li>
+        <li>证据：backend 366 passed、frontend 130 passed；真实 DeepSeek smoke 生成里斯本 5 天、CNY、10 个费用分项，Trace 顺序为 analyze → generate</li>
+      </ul>
+      <blockquote>条件边把可信需求变成明确控制流，结构化 ToolCall 约束内容生成，自动 Trace 再记录真实调用顺序；LLM 负责内容，Python 保留分支、终止和后续预算校验的所有权。</blockquote>
+    </article>
   </div>
 </div>
 </body>

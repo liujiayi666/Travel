@@ -77,12 +77,18 @@
 | 47 | 2026-12-04 | 路线细化：V1 按 G1—G8 增量扩图，每个 State 字段对应真实数据流；API 使用 `/api/v1/conversations` |
 | 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和可执行 LangGraph Studio 入口；commit `69c0c1e` |
 | 49 | 2026-12-04 | 完成 G2 验收：Planner 本地默认配置、可信 TravelRequest、assumptions/issues 门禁、统一 RequirementGateResult 与完整成功/澄清/失败测试；commit `2ab8dcc` |
+| 50 | 2026-12-04 | 完成 G3 验收：按需求状态条件路由、真实 Provider 生成逐日候选行程与费用分项、自动分配模型调用步骤；commit `c561a9b` |
 
 ## 易错本
 
 （/accept 验收时记录典型错误，开工前先扫一遍）
 
 - LangGraph 的特殊入口必须使用 `START` / `END` 常量；写成字符串会创建未知节点并在 `compile()` 失败
+- Graph 条件路由只读 `RequirementGateResult.status`；不要在路由函数里重新推断目的地或预算，否则业务门禁会出现第二个真相来源
+- `request_ready` 但没有 `TravelRequest` 是 Graph 不变量损坏，应抛 `RuntimeError`；不能降级成普通用户澄清
+- 结构化输出节点必须要求模型提交注册的 ToolCall；`tool_choice="auto"` 允许模型返回普通文本，不能证明结构化契约已被执行
+- Provider 返回空响应或非法 ToolCall JSON 属于 `LlmProviderError`；拿到合法 ToolCall 但参数不满足 Pydantic 模型才是 `StructuredOutputError`
+- 模型调用步骤由 Trace 按实际调用递增，Node 只提供稳定 `node` 名称；硬编码 `step=2` 会在插入节点或有限修复循环后失真
 - 结构化输出 Tool 是契约，不是可执行 Tool；ToolCall 只表示模型提交参数，不代表服务器必须执行同名函数
 - 模型提取 DTO 与可信领域对象不能靠同名字段自动透传；`model_dump()` 后动态转换会让新增字段意外破坏 `extra="forbid"` 的最终模型，应使用显式 mapper
 - 缺目的地是正常领域结果，应返回 `issues + needs_clarification`；普通文本、错误 Tool 或非法参数才是 `StructuredOutputError`，不能用用户澄清掩盖 Provider 契约失败
@@ -918,6 +924,37 @@ START → analyze_requirements → validate_requirements → END
 - 面试向：我把模型输出与可信领域对象隔开，用确定性门禁统一默认值、业务问题和终止状态，并把运行配置放在不可变 Context 中，使同一 LangGraph 能通过 fake Provider 和不同配置稳定回归成功与澄清路径。
 - 明确不做：条件边、行程生成、计划校验/修复、Tool/MCP Research、`/api/v1`、持久化与 SSE；这些从 G3/G7 开始。
 
+### G3 基础规划与条件路由 — ✓ 2026-12-04（commit `c561a9b`）
+
+- 训练能力：根据业务门禁状态做条件路由，在可信 `TravelRequest` 之后执行第二次结构化 LLM 调用，并用 Trace 区分实际模型调用顺序与 Graph 节点身份。
+- 目标 graph：
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ needs_clarification → finalize → END
+  └─ request_ready → generate_itinerary → END
+```
+
+- 条件边界：`route_after_requirements` 只读取 `RequirementGateResult.status`；需要澄清时保留 issues 与 clarification question 并正常终止，不调用规划 Provider。
+- 可信输入：`generate_itinerary` 要求 `status=request_ready` 且 `request` 存在；不一致状态抛 `RuntimeError`，因为它属于 Graph 代码不变量损坏，不是用户信息不足。
+- 结构化输出：`submit_itinerary` Tool Schema 由 `TravelPlanDraft` 生成，唯一 ToolCall 通过 Pydantic 校验后才写入 `generated_plan`；普通文本、错误工具、多 ToolCall 和非法参数均 fail closed。
+- 候选模型：逐日活动包含标题、描述、地点和时间段；费用使用独立分项和统一币种，模型不返回总额，G4 再用 Python 求和。
+- 输出稳定性：Planner 的结构化请求使用 `tool_choice="required"` 与 `temperature=0`；普通 Agent 聊天仍默认 `auto`，因为直接回答也是合法结果。
+- Provider 边界：DeepSeek 使用 `deepseek-chat` 与 8192 输出额度；结构化节点不解析供应商原始事件，也不会把 `reasoning_content` 当成用户可见回答。
+- Trace：`AgentRunTrace` 自动分配递增 step，并记录 `ModelResponseTrace(node, step, usage)`；`analyze_requirements` 与 `generate_itinerary` 使用稳定节点名，重复规划不会产生伪造或跳号。
+- 可复查测试：`backend/tests/planner/test_graph.py` 覆盖成功、澄清、第二次非法计划仍记录 usage、条件边拓扑与 ToolChoice；`test_plan_models.py` 覆盖币种、费用和连续天数；`test_trace.py` 覆盖自动步骤与 usage 累加。
+- 真实 smoke：DeepSeek 完成里斯本 5 天计划，`status=request_ready`、`currency=CNY`、10 个费用分项；Trace 为 `(1, analyze_requirements)`、`(2, generate_itinerary)`，累计 usage 为 input 2493 / output 2682。
+- 工程证据：完整 backend 366 passed、frontend 130 tests passed，Ruff check/format、production build、bundle budget 与 `langgraph validate` 均通过。
+- 验收回答修正：`needs_clarification` 仍返回结构化 issues 和澄清文本，不是空响应；Provider JSON/空响应错误是 `LlmProviderError`，已解析 ToolCall 的 Schema 错误是 `StructuredOutputError`，Graph 不变量错误才是 `RuntimeError`。
+- 学到：业务分支应由确定性门禁结果驱动，结构化节点不能让模型自行决定是否提交工具；Provider、结构化契约和 Graph 内部错误必须使用不同边界。
+- 学到：Trace 元数据应由收集器维护身份与顺序，业务 Node 不应硬编码自己处在整条执行链的第几步。
+- 面试向：我用 LangGraph 条件边把“可信需求”与“内容生成”串成显式状态机，以 required ToolCall 和 Pydantic 模型建立模型输出边界，再用自动编号 Trace 证明成功、澄清和非法输出的调用顺序与成本。
+- 明确不做：G4 的天数/必看景点/预算硬校验与有限修复、G5 API/持久化、G6 SSE、G7 Research；也不承诺 Gemini/GLM 对当前复杂 Schema 的供应商特化兼容。
+
 ### A11 RAG 知识检索工具 — 后续
 
 - 训练能力：检索增强生成与来源约束。建立一个小型旅行知识库，完成解析、分块、metadata、索引、Top-K 检索和带来源结果。
@@ -952,7 +989,7 @@ START → analyze_requirements → validate_requirements → END
 
 ## 下一步
 
-下一步进入 G3：基于 `RequirementGateResult.status` 增加澄清条件边，并在 `request_ready` 后使用真实 Provider 生成结构合法的逐日候选行程与费用分项。G2 只决定需求是否可信；G3 才开始生成内容。
+下一步进入 G4：用 Python 校验候选计划的天数、每日活动密度、必去景点覆盖、费用分项求和与预算，并通过条件边执行最多两次有限修复。候选计划通过或达到修复上限后，都要收敛到明确的最终输出。
 
 后续顺序：
 
@@ -972,17 +1009,18 @@ START → analyze_requirements → validate_requirements → END
 14. A10.8：固定 Agent Eval 回归集 — ✓
 15. G1：真实需求提取 Graph — ✓
 16. G2：确定性需求门禁与澄清 — ✓
-17. G3：可信需求后的基础行程生成与条件路由 — 下一步
-18. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-19. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-20. A7.4.1：Runtime 一致性收尾 — 暂缓
-21. UI-1：Design Tokens 与可访问性基线 — ✓
-22. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
-23. A11：RAG 知识检索工具
-24. A12：Conversation 历史治理与高级压缩
-25. A13：长期记忆工具
-26. A14：Trip 权限、私有知识与写入工具
-27. A15：文件、协作与工程化
+17. G3：可信需求后的基础行程生成与条件路由 — ✓
+18. G4：确定性计划校验与有限修复 — 下一步
+19. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+20. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+21. A7.4.1：Runtime 一致性收尾 — 暂缓
+22. UI-1：Design Tokens 与可访问性基线 — ✓
+23. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
+24. A11：RAG 知识检索工具
+25. A12：Conversation 历史治理与高级压缩
+26. A13：长期记忆工具
+27. A14：Trip 权限、私有知识与写入工具
+28. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 G/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
