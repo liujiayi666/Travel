@@ -11,6 +11,7 @@ TEST_DATABASE_URL = os.environ.get(
 # Test modules import Settings during collection, so switch databases before that happens.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["APP_ENV"] = "test"
+os.environ["CONFIG_SOURCE"] = "environment"
 
 
 def pytest_sessionstart(session) -> None:

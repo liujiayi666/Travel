@@ -493,6 +493,53 @@
       </ul>
       <blockquote>主题是应用级约束而不是组件复制品：组件表达语义用途，Token 保存当前视觉实现；这样颜色迭代只改变一个边界，业务状态机与组件结构保持不动。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">69c0c1e</span><time>2026-12-04</time><h2>G1 真实需求提取 Graph</h2></header>
+      <ul>
+        <li>顶层 <code>app/planner</code> 与旧 <code>app/agent</code> 物理隔离；Graph State 只保存 <code>user_message</code> 和 <code>request_draft</code>，Provider、时间、历史与 Trace 通过 <code>PlannerContext</code> 注入</li>
+        <li><code>submit_travel_request</code> 是结构化输出契约，不注册为可执行 Tool；唯一 ToolCall 的名称与 Pydantic 参数通过校验后，<code>arguments</code> 解码为 <code>TravelRequestDraft</code></li>
+        <li>普通文本、未知工具、多个 ToolCall 和非法参数统一 fail closed；Provider usage 在解析前累计，保留失败成本证据</li>
+        <li>修正 LangGraph 入口为 <code>START</code> / <code>END</code> 常量；<code>langgraph.json</code> 同时提供生产拓扑和 Studio 开发 runner，runner 从后端配置创建 Provider/Context 并执行同一个 Graph，不复制 Node/Edge</li>
+        <li>不可序列化的 Provider 不进入 Pydantic Context Schema；Graph 使用 <code>StateGraph[TravelState, PlannerContext]</code> 显式声明运行时 Context 类型，再通过 <code>ainvoke(context=...)</code> 注入真实依赖，避免 <code>Any</code> 或自定义 Schema 补丁</li>
+        <li>证据：<code>tests/planner</code> 12 passed，完整 backend 338 passed，Ruff check/format 与识别 2 个 Graph 的 <code>langgraph validate</code> 通过</li>
+      </ul>
+      <blockquote>第一个 Graph 不靠固定数据证明框架可运行，而是建立真实 Provider 到领域对象的信任边界：模型只提交候选结构化参数，Host 校验唯一调用和 Schema，再把可信 draft 写入 State；运行依赖与业务 State 从第一天起就分离。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">2ab8dcc</span><time>2026-12-04</time><h2>G2 确定性需求门禁</h2></header>
+      <ul>
+        <li>模型先产出 <code>TravelRequestDraft</code>，Python 门禁再通过显式字段映射构造可信 <code>TravelRequest</code>；结构化 Schema 只能证明字段形状，不能证明目的地、预算、日期和人数足以进入规划</li>
+        <li>缺目的地、目的地歧义和非法语义字段都转成稳定 issue codes；缺天数、人数、风格时从不可变 <code>PlannerSettings</code> 补默认值并记录 assumptions，用户输入与 Agent 假设保持分离</li>
+        <li>Graph State 只增加一个 <code>requirements: RequirementGateResult</code>，统一承载 request、assumptions、warnings、issues、clarification 和 status，避免 function Result、Node update 与 State 三处重复维护字段</li>
+        <li>缺目的地是正常 <code>needs_clarification</code> 分支；普通文本、错误 Tool 或非法参数抛 <code>StructuredOutputError</code>；门禁已 ready 却缺必要字段则抛 <code>RuntimeError</code>，三类失败分别定位</li>
+        <li>Planner 默认配置位于 <code>app/planner/config.py</code>，通过 <code>PlannerContext</code> 注入而不进入 State；G2 保持 <code>START → analyze → validate → END</code>，条件路由留到 G3</li>
+        <li>证据：<code>tests/planner</code> 31 passed，Ruff、122 文件 format、<code>langgraph validate</code> 与提交 hook 的 frontend 130 tests/build 通过</li>
+      </ul>
+      <blockquote>Agent 的可靠性来自把模型“理解”与 Python“准入”分开：LLM 只提交候选需求，Host 用确定性规则生成可信请求或可解释澄清，并把运行配置留在不可变 Context 中；这样成功、信息不足和契约故障都有稳定且可测试的终止语义。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">c561a9b</span><time>2026-12-04</time><h2>G3 基础规划与条件路由</h2></header>
+      <ul>
+        <li>Graph 在 <code>validate_requirements</code> 后只根据 <code>RequirementGateResult.status</code> 路由；澄清分支保留 issues 与问题文本，可信请求才进入 <code>generate_itinerary</code></li>
+        <li>第二次真实 Provider 调用通过唯一 <code>submit_itinerary</code> ToolCall 提交候选计划；逐日活动和费用分项由 Pydantic 校验后才写入 <code>generated_plan</code></li>
+        <li>结构化节点使用 <code>tool_choice="required"</code> 与 <code>temperature=0</code>，普通 Agent 聊天仍保留 <code>auto</code>；Provider 空响应、Pydantic 计划错误和 Graph 不变量错误分别收敛</li>
+        <li><code>AgentRunTrace</code> 自动分配模型调用 step 并记录稳定 node 名称，Node 不再硬编码 <code>step=2</code>；重复规划或插入节点不会破坏序号</li>
+        <li>证据：backend 366 passed、frontend 130 passed；真实 DeepSeek smoke 生成里斯本 5 天、CNY、10 个费用分项，Trace 顺序为 analyze → generate</li>
+      </ul>
+      <blockquote>条件边把可信需求变成明确控制流，结构化 ToolCall 约束内容生成，自动 Trace 再记录真实调用顺序；LLM 负责内容，Python 保留分支、终止和后续预算校验的所有权。</blockquote>
+    </article>
+    <article class="cp">
+      <header><span class="id">7eeb052</span><time>2026-12-04</time><h2>G4 计划校验与有限修复</h2></header>
+      <ul>
+        <li>行程生成改为逐日 <code>plan_day</code>，模型每次只提交一个 <code>submit_day_plan</code> ToolCall；日期、编号、标题、币种和费用总额由 Python 在 <code>assemble_itinerary</code> 确定性生成</li>
+        <li>单日校验活动密度，最终计划校验天数、必去景点、费用分项、币种和预算；单日最多尝试 3 次，全局预算/覆盖失败最多执行 2 次定向修复，只替换目标日期</li>
+        <li>单日重试耗尽返回 partial plan warnings；全局修复耗尽保留最后候选计划、费用和未解决 issue；截断、结构化非法、业务不合规与 Graph 不变量分别使用稳定边界</li>
+        <li>Planner 任务预算与 Provider 输出上限分层，Studio 启动和 <code>PlannerContext</code> 构造时校验 <code>task_budget &lt;= provider_limit</code>；<code>CONFIG_SOURCE</code> 显式选择 dotenv 或进程环境，并输出脱敏启动快照</li>
+        <li>修正长行程上限推导：30 天每天 5 条 planning notes 加默认币种说明，最终允许 151 条；新增 30 天 Graph 回归，避免全部模型调用完成后才在组装阶段失败</li>
+        <li>证据：完整 backend 393 passed、frontend 130 passed、Ruff check/format、production build、bundle budget 与识别 2 个 Graph 的 <code>langgraph validate</code> 通过</li>
+      </ul>
+      <blockquote>有限修复不是无限让模型再来一次：单日尝试、全局定向修复、Provider 输出能力和任务预算必须分别建模，并通过显式条件边与启动预检收敛；失败时保留已完成计划、明确 warnings 和可定位的最终配置，而不是靠框架递归上限或进程环境猜测。</blockquote>
+    </article>
   </div>
 </div>
 </body>

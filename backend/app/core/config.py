@@ -1,14 +1,39 @@
+import os
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_ENV_FILE = BACKEND_ROOT / ".env"
+ConfigurationSource = Literal["dotenv", "environment"]
+
+
+def _selected_configuration_source() -> ConfigurationSource:
+    configured_source = os.getenv("CONFIG_SOURCE", "").strip().lower()
+    if configured_source:
+        if configured_source == "dotenv":
+            return "dotenv"
+        if configured_source == "environment":
+            return "environment"
+        raise ValueError("CONFIG_SOURCE must be 'dotenv' or 'environment'")
+
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    if app_env in {"test", "production"}:
+        return "environment"
+    return "dotenv"
+
 
 class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     app_name: str = "Travel Copilot"
     database_url: str = "postgresql+psycopg_async://travel:travel@localhost:5432/travel"
@@ -24,8 +49,8 @@ class Settings(BaseSettings):
     chat_context_max_chars: int = Field(default=16_000, gt=0)
     deepseek_api_key: SecretStr | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-flash"
-    deepseek_max_token: int = 1000
+    deepseek_model: str = "deepseek-chat"
+    deepseek_max_token: int = 8192
 
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6-astra"
@@ -33,12 +58,12 @@ class Settings(BaseSettings):
     glm_api_key: SecretStr | None = None
     glm_model: str = "glm-5.3-flash"
     glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
-    glm_max_token: int = 1000
+    glm_max_token: int = 8192
 
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-flash"
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    gemini_max_token: int = 1000
+    gemini_max_token: int = 8192
 
     conversation_lease_seconds: int = Field(default=90, gt=0)
 
@@ -67,6 +92,29 @@ class Settings(BaseSettings):
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        if _selected_configuration_source() == "dotenv":
+            return init_settings, dotenv_settings
+        return init_settings, env_settings
+
+    @property
+    def configuration_source(self) -> ConfigurationSource:
+        return _selected_configuration_source()
+
+    @property
+    def dotenv_path(self) -> Path | None:
+        if self.configuration_source == "dotenv":
+            return BACKEND_ENV_FILE
+        return None
 
     @model_validator(mode="after")
     def validate_conversation_lease(self) -> Self:

@@ -1,0 +1,10 @@
+{
+    "python_version": "3.12",
+    "dependencies": [
+        "."
+    ],
+    "graphs": {
+    "travel_planner": "./app/planner/graph.py:travel_planner_graph",
+    "travel_planner_studio": "./app/planner/studio.py:studio_travel_planner_runner"
+    }
+}

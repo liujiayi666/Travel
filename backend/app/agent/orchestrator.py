@@ -427,7 +427,7 @@ async def run_agent(
                         )
 
                 trace.record_model_response(
-                    step=step,
+                    node="agent_loop",
                     usage=response.usage,
                 )
                 usage = trace.usage

@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 backend/artifacts/
+backend/.langgraph_api/
 
 # node
 node_modules/
