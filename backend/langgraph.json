@@ -1,0 +1,9 @@
+{
+    "python_version": "3.12",
+    "dependencies": [
+        "."
+    ],
+    "graphs": {
+        "travel_planner": "./app/planner/graph.py:travel_planner_graph"
+    }
+}
