@@ -43,7 +43,7 @@ FastAPI 和 PostgreSQL 只在 Docker 内部网络可达，不直接暴露公网�
 | `APP_ENV` | development | production | production |
 | 数据库 | 本地 PostgreSQL | 独立 dev 数据库 | 独立 prod 数据库 |
 | 模型密钥 | 本地限额密钥 | dev 专用密钥 | prod 专用密钥 |
-| 发布来源 | 工作区 | `main` | 版本 tag，人工批准 |
+| 发布来源 | 工作区 | `main` 上手动运行 Release | 版本 tag，人工批准 |
 | 数据可删除重建 | 可以 | 可以 | 不可以 |
 
 线上 dev 也使用 `APP_ENV=production`。环境名称不等于代码运行模式：
@@ -182,7 +182,8 @@ FastAPI 和 PostgreSQL 只在 Docker 内部网络可达，不直接暴露公网�
 
    CI 通过后构建并推送镜像到 GHCR，服务器只拉取唯一 commit 对应的镜像。
 
-   - 合并到 `main` 生成 `dev`、`sha-<commit>` 标签；
+   - 合并到 `main` 只更新代码事实，不自动部署 dev；
+   - 需要部署 dev 时，在 GitHub Actions 手动运行 `Release` 并选择 `main`；
    - 推送 `v*` tag 生成 `prod`、`sha-<commit>` 和版本 tag；
    - 手动从其他分支运行只发布 `sha-<commit>`，不会覆盖 `dev/prod` 浮动标签；
    - 两个镜像分别发布为 `travel-api` 和 `travel-edge`；
@@ -216,11 +217,12 @@ FastAPI 和 PostgreSQL 只在 Docker 内部网络可达，不直接暴露公网�
    获得域名后，改回 `APP_ENV=production`、HTTPS 域名和 `80/443`，
    再重新部署。
 
-   自动 dev 部署需要：
+   手动 dev 发布需要：
 
    - GitHub Variables：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_KNOWN_HOSTS`、
      `DEPLOY_PUBLIC_URL`，可选 `DEPLOY_PORT`、`DEPLOY_PATH`；
    - GitHub Secrets：`DEPLOY_SSH_KEY`；
+   - 在 Actions 中选择 `Release → Run workflow`，分支选择 `main`；
    - GitHub Runner 把当前固定 SHA 提交打包成 Git bundle，通过部署 SSH
      传到服务器；服务器不依赖 GitHub 外网连接即可更新代码；
    - 服务器依次构建 API 与 edge 镜像，基础镜像和包管理请求使用国内镜像；

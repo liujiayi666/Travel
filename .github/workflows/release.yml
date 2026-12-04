@@ -1,9 +1,9 @@
 name: Release
 
+# Tag pushes build prod images. Dev deployment is manual from main so ordinary
+# main merges do not restart the public dev stack.
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_dispatch:
