@@ -78,6 +78,7 @@
 | 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和可执行 LangGraph Studio 入口；commit `69c0c1e` |
 | 49 | 2026-12-04 | 完成 G2 验收：Planner 本地默认配置、可信 TravelRequest、assumptions/issues 门禁、统一 RequirementGateResult 与完整成功/澄清/失败测试；commit `2ab8dcc` |
 | 50 | 2026-12-04 | 完成 G3 验收：按需求状态条件路由、真实 Provider 生成逐日候选行程与费用分项、自动分配模型调用步骤；commit `c561a9b` |
+| 51 | 2026-12-04 | 完成 G4 验收：逐日规划、Python 组装、单日/全局校验、有限定向修复、Provider 预算预检与显式配置来源；commit `7eeb052` |
 
 ## 易错本
 
@@ -97,6 +98,11 @@
 - `__init__.py` 的 eager re-export 会在导入任意子模块时执行；内部应用包默认保持空文件，避免无意加载和编译整张 Graph
 - Pydantic `mode="before"` validator 接收未校验的原值；参数标成 `object` 时，必须先做运行时 `isinstance` 收窄，非字符串应原样交回 Pydantic 处理
 - `context_schema` 会让 Pydantic 序列化 Context 类型；不可序列化的 Provider 依赖改用 `StateGraph[TravelState, PlannerContext]` 显式泛型声明 Context，运行时仍通过 `ainvoke(context=...)` 注入
+- `APP_ENV` 是业务环境，`CONFIG_SOURCE` 是配置来源，两者不能绑定；部署的 development 环境仍可能由容器环境变量提供配置
+- 进程环境变量的优先级高于 dotenv，修改 `.env` 后不仅要重启进程，还要确认启动环境没有旧同名变量；Studio、API 和测试 runner 是不同进程
+- Provider 单次输出上限与 Planner 任务输出预算必须分层，并在创建 Context/启动 Studio 时校验 `task_budget <= provider_limit`；不能静默 clamp 后继续生成
+- 派生集合的上限要从业务上限推导；30 天 × 每天 5 条 planning notes 再加默认币种说明，不能继续沿用与业务状态不一致的固定 80 条
+- Studio 启动日志必须按 `<service, provider, model, max_output_tokens, source, dotenv_path, api_key_configured>` 输出最终配置，否则进程环境覆盖和旧进程只能靠猜
 - fetch 非 2xx **不会**进 catch（只有网络层失败才 reject）→ 先查 `response.ok` 再 `json()`
 - HTTP 层状态和应用层 body.status 是两回事：后端上报 degraded = 后端在工作，不是请求失败
 - 端口是一对约定：改 uvicorn `--port` 必须同步 vite proxy target；不确定就 `lsof -i :端口` 查
@@ -955,6 +961,44 @@ validate_requirements
 - 面试向：我用 LangGraph 条件边把“可信需求”与“内容生成”串成显式状态机，以 required ToolCall 和 Pydantic 模型建立模型输出边界，再用自动编号 Trace 证明成功、澄清和非法输出的调用顺序与成本。
 - 明确不做：G4 的天数/必看景点/预算硬校验与有限修复、G5 API/持久化、G6 SSE、G7 Research；也不承诺 Gemini/GLM 对当前复杂 Schema 的供应商特化兼容。
 
+### G4 计划校验与有限修复 — ✓ 2026-12-04（commit `7eeb052`）
+
+- 训练能力：把 LLM 内容生成、确定性计划校验、有限重试、定向修复和稳定降级组合成有明确终止路径的 LangGraph 状态机。
+- 目标 graph：
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ needs_clarification → finalize → END
+  └─ request_ready → plan_day ↔ validate_day / advance_day
+                                      ↓
+                              assemble_itinerary
+                                      ↓
+                                validate_plan
+                                  ├─ 通过 → finalize → END
+                                  ├─ 未超限 → prepare_plan_repair → plan_day
+                                  └─ 达到上限 → finalize_with_warnings → END
+```
+
+- 按日生成：`plan_day` 每次只提交一个 `submit_day_plan` ToolCall；模型不返回日期、day number、计划标题、币种或总费用，Python 在 `assemble_itinerary` 中确定性分配。
+- 单日校验：`validate_day` 检查活动数量必须在 1—8 个之间；失败后只重试当前天，最多 3 次。截断、非法结构和业务校验失败使用不同 issue code。
+- 全局校验：`validate_travel_plan` 检查天数、活动密度、必去景点覆盖、费用分项、币种和预算；全局预算或 coverage 问题最多触发 2 次定向修复，并且只替换目标日期。
+- 降级终止：单日重试耗尽时返回已完成日期的 partial plan；全局修复耗尽时保留最后候选计划、费用总额和未解决 issues，不伪装成成功计划。
+- 预算边界：需求分析默认 2048、单日规划默认 4096；启动 Studio 和创建 `PlannerContext` 时校验任务预算不超过当前 Provider `max_output_tokens`，配置矛盾在模型请求前失败。
+- 配置边界：`CONFIG_SOURCE=dotenv|environment` 显式选择唯一配置来源；API 和 Studio 在启动边界输出脱敏 `ResolvedLlmConfig`，进程环境与 `.env` 不再隐式混合。
+- 数据上限：最终 planning notes 上限按 `30 天 × 每天 5 条 + 默认币种说明 = 151` 推导，避免 17—30 天行程在最终组装时才触发 Pydantic 上限错误。
+- 可复查测试：`tests/planner/test_graph.py` 覆盖顺序规划、局部修复、修复耗尽、预算定向修复、must-visit 修复、结构化失败、输出截断、30 天计划与 Context 预算预检；`test_validation.py` 覆盖计划硬规则。
+- 工程证据：完整 backend 393 passed、frontend 130 passed、Ruff check/format、frontend production build、bundle budget 与 `langgraph validate` 识别 2 个 Graph 全部通过。
+- 启动证据：Studio 实际日志为 `service=studio provider=glm model=glm-5.3-flash max_output_tokens=8192 source=dotenv api_key_configured=true`，证明运行进程使用的是预期 Provider 与配置来源。
+- 学到：有限修复必须同时限制“单日尝试次数”和“全局定向修复次数”；只靠 `recursion_limit` 无法表达业务上允许修复哪一天、为什么修复以及何时降级。
+- 学到：同一个输出可能先出现结构化非法、随后合法但违反预算，Node、条件边和校验器必须共享尝试计数，但各自的失败语义不能混用。
+- 学到：配置来源、模型能力和任务预算属于三个边界；显式记录最终解析值比继续猜测 `.env`、shell、IDE 或旧进程更可靠。
+- 面试向：我把逐日 LLM 生成与 Python 的预算、覆盖和活动密度校验结合成有限修复图，通过单日局部重试、全局定向替换和 warnings 终态控制成本与失败收敛；同时用显式配置来源和启动预检消除 Provider/预算漂移。
+- 明确不做：G5 `/api/v1` 持久化、G6 SSE 阶段事件、G7 Research、严格 MsgPack checkpoint 模块注册和跨供应商真实质量对比。
+
 ### A11 RAG 知识检索工具 — 后续
 
 - 训练能力：检索增强生成与来源约束。建立一个小型旅行知识库，完成解析、分块、metadata、索引、Top-K 检索和带来源结果。
@@ -989,7 +1033,7 @@ validate_requirements
 
 ## 下一步
 
-下一步进入 G4：用 Python 校验候选计划的天数、每日活动密度、必去景点覆盖、费用分项求和与预算，并通过条件边执行最多两次有限修复。候选计划通过或达到修复上限后，都要收敛到明确的最终输出。
+下一步进入 G5：建立完整 `/api/v1/conversations` JSON API，把 Graph 结果接入 Conversation ownership、lease、AgentRun Trace、Message 持久化和事务边界。Graph 成功、澄清与失败必须有稳定的 HTTP/业务响应契约，不能把 Studio 依赖直接泄漏给客户端。
 
 后续顺序：
 
@@ -1010,17 +1054,18 @@ validate_requirements
 15. G1：真实需求提取 Graph — ✓
 16. G2：确定性需求门禁与澄清 — ✓
 17. G3：可信需求后的基础行程生成与条件路由 — ✓
-18. G4：确定性计划校验与有限修复 — 下一步
-19. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-20. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-21. A7.4.1：Runtime 一致性收尾 — 暂缓
-22. UI-1：Design Tokens 与可访问性基线 — ✓
-23. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
-24. A11：RAG 知识检索工具
-25. A12：Conversation 历史治理与高级压缩
-26. A13：长期记忆工具
-27. A14：Trip 权限、私有知识与写入工具
-28. A15：文件、协作与工程化
+18. G4：确定性计划校验与有限修复 — ✓
+19. G5：`/api/v1` Conversation JSON API 与 Graph 持久化 — 下一步
+20. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+21. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+22. A7.4.1：Runtime 一致性收尾 — 暂缓
+23. UI-1：Design Tokens 与可访问性基线 — ✓
+24. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
+25. A11：RAG 知识检索工具
+26. A12：Conversation 历史治理与高级压缩
+27. A13：长期记忆工具
+28. A14：Trip 权限、私有知识与写入工具
+29. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 G/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 

@@ -528,6 +528,18 @@
       </ul>
       <blockquote>条件边把可信需求变成明确控制流，结构化 ToolCall 约束内容生成，自动 Trace 再记录真实调用顺序；LLM 负责内容，Python 保留分支、终止和后续预算校验的所有权。</blockquote>
     </article>
+    <article class="cp">
+      <header><span class="id">7eeb052</span><time>2026-12-04</time><h2>G4 计划校验与有限修复</h2></header>
+      <ul>
+        <li>行程生成改为逐日 <code>plan_day</code>，模型每次只提交一个 <code>submit_day_plan</code> ToolCall；日期、编号、标题、币种和费用总额由 Python 在 <code>assemble_itinerary</code> 确定性生成</li>
+        <li>单日校验活动密度，最终计划校验天数、必去景点、费用分项、币种和预算；单日最多尝试 3 次，全局预算/覆盖失败最多执行 2 次定向修复，只替换目标日期</li>
+        <li>单日重试耗尽返回 partial plan warnings；全局修复耗尽保留最后候选计划、费用和未解决 issue；截断、结构化非法、业务不合规与 Graph 不变量分别使用稳定边界</li>
+        <li>Planner 任务预算与 Provider 输出上限分层，Studio 启动和 <code>PlannerContext</code> 构造时校验 <code>task_budget &lt;= provider_limit</code>；<code>CONFIG_SOURCE</code> 显式选择 dotenv 或进程环境，并输出脱敏启动快照</li>
+        <li>修正长行程上限推导：30 天每天 5 条 planning notes 加默认币种说明，最终允许 151 条；新增 30 天 Graph 回归，避免全部模型调用完成后才在组装阶段失败</li>
+        <li>证据：完整 backend 393 passed、frontend 130 passed、Ruff check/format、production build、bundle budget 与识别 2 个 Graph 的 <code>langgraph validate</code> 通过</li>
+      </ul>
+      <blockquote>有限修复不是无限让模型再来一次：单日尝试、全局定向修复、Provider 输出能力和任务预算必须分别建模，并通过显式条件边与启动预检收敛；失败时保留已完成计划、明确 warnings 和可定位的最终配置，而不是靠框架递归上限或进程环境猜测。</blockquote>
+    </article>
   </div>
 </div>
 </body>
