@@ -75,11 +75,16 @@
 | 45 | 2026-12-04 | 路线调整：LangGraph 成为 Travel Planner Agent V1 主开发线；A10.13 从可选对照实验改为 L0—L8，手写 Runtime 保留为 Legacy |
 | 46 | 2026-12-04 | 路线收敛：不再建设长期双 Runtime；直接实现 Agent V1，旧 Agent 只作短期回退，V1-6 切换后删除 |
 | 47 | 2026-12-04 | 路线细化：V1 按 G1—G8 增量扩图，每个 State 字段对应真实数据流；API 使用 `/api/v1/conversations` |
+| 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和 LangGraph Studio 图；commit `69c0c1e` |
 
 ## 易错本
 
 （/accept 验收时记录典型错误，开工前先扫一遍）
 
+- LangGraph 的特殊入口必须使用 `START` / `END` 常量；写成字符串会创建未知节点并在 `compile()` 失败
+- 结构化输出 Tool 是契约，不是可执行 Tool；ToolCall 只表示模型提交参数，不代表服务器必须执行同名函数
+- `__init__.py` 的 eager re-export 会在导入任意子模块时执行；内部应用包默认保持空文件，避免无意加载和编译整张 Graph
+- Pydantic `mode="before"` validator 接收未校验的原值；参数标成 `object` 时，必须先做运行时 `isinstance` 收窄，非字符串应原样交回 Pydantic 处理
 - fetch 非 2xx **不会**进 catch（只有网络层失败才 reject）→ 先查 `response.ok` 再 `json()`
 - HTTP 层状态和应用层 body.status 是两回事：后端上报 degraded = 后端在工作，不是请求失败
 - 端口是一对约定：改 uvicorn `--port` 必须同步 vite proxy target；不确定就 `lsof -i :端口` 查
@@ -862,40 +867,26 @@
 | G7 Research | 需求 → 外部事实 → 规划 | Tool/MCP 复用、并行查询和降级 | 景点/天气/餐饮/交通有来源；工具失败不伪造事实 | ToolCall 轨迹、source、observed_at |
 | G8 生产化与清退 | 全链路 | Trace、eval、Checkpoint 基础、旧 Agent 删除 | 完整成功/失败/取消矩阵通过；旧路径删除后共享设施回归通过 | run/tool/node 轨迹、eval 报告、删除 diff |
 
-### G1 真实需求提取 Graph — 下一步
+### G1 真实需求提取 Graph — ✓ 2026-12-04（commit `69c0c1e`）
 
-- 训练能力：掌握 Context、State、Node、Edge、结构化 ToolCall、`compile()` 和 `ainvoke()`，并理解为什么 Graph 第一版也不能用固定城市冒充分析。
-- 目标：真实调用现有 Provider，把自然语言转换成 `TravelRequestDraft`；本步只做提取，不负责默认值和业务校验。
+- 训练能力：掌握 Context、State、Node、Edge、结构化 ToolCall、`compile()` 和 `ainvoke()`；Graph 第一版使用真实 Provider，不用固定城市或预填 draft 冒充分析。
 - 目标 graph：
 
 ```text
 START → analyze_requirements → END
 ```
 
-- 计划文件：
-  - `backend/app/planner/models.py`
-  - `backend/app/planner/structured.py`
-  - `backend/app/planner/context.py`
-  - `backend/app/planner/state.py`
-  - `backend/app/planner/nodes.py`
-  - `backend/app/planner/graph.py`
-  - `backend/langgraph.json`
-  - `backend/tests/planner/test_graph.py`
-- 计划任务：
-  1. 定义最小 `TravelRequestDraft` 与 `ValidationIssue`，draft 允许字段缺失，但禁止生产城市白名单。
-  2. 定义 `submit_travel_request` Tool Schema，并要求模型返回且只返回一个匹配 ToolCall。
-  3. Graph Context 注入 Provider、可信当前时间、Conversation 历史、默认配置和 Trace；不得注入 DB Session 或密钥。
-  4. `analyze_requirements` 调用 Provider、解析 ToolCall、累计 usage，并返回 `request_draft` 局部 State。
-  5. Graph 使用 `StateGraph(TravelState, context_schema=AgentV1Context)` 编译，并在 Studio 展示单节点流程。
-- 可运行验收：
-  - happy path：输入“我想去里斯本玩五天”，fake Provider 返回结构化 ToolCall，最终 State 的 `request_draft` 包含 `destination="里斯本"` 和 `days=5`。
-  - failure path：Provider 返回普通文本、未知 ToolCall、多个 ToolCall 或非法参数时，Graph 以稳定结构化错误失败。
-  - Graph 不包含任何目的地列表、固定行程或预填 destination 输入。
-- 可观察证据：
-  - `uv run pytest tests/planner/test_graph.py` 通过。
-  - `uv run langgraph dev` 能显示 `START → analyze_requirements → END`。
-  - fake Provider 记录真实请求，测试断言 Tool Schema、ToolCall 和 usage。
-- 分工：draft 模型、Tool 解析、Context、Node 和 Graph 属于本步关键代码，由用户手写；测试脚手架和 `langgraph.json` 由 Codex 补齐并讲解。
+- 关键代码：`app/planner/models.py`、`structured.py`、`context.py`、`state.py`、`nodes.py`、`graph.py`、`backend/langgraph.json`、`tests/planner/test_graph.py`
+- 数据边界：`user_message` 和 `request_draft` 属于 Graph State；Provider、当前时间、时区、Conversation 历史与 Trace 属于运行 Context；DB Session、密钥和 Cookie 不进入两者。
+- Provider 边界：`submit_travel_request` 是结构化输出契约，不是可执行 Tool，也没有 `execute()`；模型返回后只校验唯一 ToolCall、工具名和 Pydantic 参数。
+- 失败策略：普通文本、未知 Tool、多个 ToolCall 和非法参数均抛出 `StructuredOutputError`；Provider usage 在解析失败前也会累计，便于定位已产生成本。
+- 安全边界：Conversation 历史禁止包含 system message，避免历史内容注入新的系统指令。
+- 可复查测试：`test_graph_extracts_arbitrary_destination_and_records_usage`、`test_graph_rejects_plain_text_instead_of_structured_output`、`test_graph_rejects_unknown_tool_call`、`test_graph_rejects_multiple_tool_calls`、`test_graph_rejects_invalid_tool_arguments`、`test_graph_has_only_the_g1_nodes_and_edges`、`test_context_rejects_untrusted_system_history`；`tests/planner` 9 passed，完整 backend 335 passed，Ruff check/format 通过。
+- 可视化证据：`langgraph validate` 识别 1 个 Graph；Mermaid 为 `__start__ → analyze_requirements → __end__`；`get_input_jsonschema()` 要求 `user_message`，输出可包含 `request_draft`。
+- 验收回答：能解释 ToolDefinition 与可执行 Tool 的区别、`user_message + history → Provider ToolCall → TravelRequestDraft → request_draft` 的数据流，以及失败时通过 `StructuredOutputError` 和 Trace usage 定位。
+- 学到：LangGraph 的图结构错误会在 `compile()` 立即暴露；`START` / `END` 是特殊常量。结构化 ToolCall 解决的是 Schema 与响应边界，不是自动执行能力。
+- 学到：Graph State 只放业务转换结果，Provider 等短生命周期依赖通过 Context 注入；空 `__init__.py` 可避免导入模型时意外加载和编译整张 Graph。
+- 面试向：我用一个真实、单节点的 LangGraph 纵向切片建立 Provider 到领域对象的信任边界，以 Pydantic Tool Schema 约束模型输出，在 Context 中隔离运行依赖，并用失败矩阵证明普通文本、错误工具和非法参数不会进入 State。
 - 明确不做：默认值、澄清条件边、行程生成、修复循环、Tool/MCP、`/api/v1` 和持久化。
 
 ### A11 RAG 知识检索工具 — 后续
@@ -932,7 +923,7 @@ START → analyze_requirements → END
 
 ## 下一步
 
-下一步进入 G1：用真实 Provider 完成需求提取最小 Graph，并接入 LangGraph Studio。旧 Agent 暂不修改；G5/G6 完成真实 API 验收后再切换和删除。
+下一步进入 G2：在现有 `request_draft` 后增加确定性需求门禁、配置默认值、assumptions、澄清结果和条件边。G1 只负责提取；G2 才决定需求是否足够进入规划。
 
 后续顺序：
 
@@ -950,17 +941,18 @@ START → analyze_requirements → END
 12. A9.3：Prompt Injection 与 groundedness — ✓
 13. A10：Agent Loop、限额、Trace、MCP 与 Eval — ✓（A10.1—A10.8）
 14. A10.8：固定 Agent Eval 回归集 — ✓
-15. G1—G8：LangGraph Travel Planner Agent V1 — 下一步（G1）
-16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-17. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-18. A7.4.1：Runtime 一致性收尾 — 暂缓
-19. UI-1：Design Tokens 与可访问性基线 — ✓
-20. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
-21. A11：RAG 知识检索工具
-22. A12：Conversation 历史治理与高级压缩
-23. A13：长期记忆工具
-24. A14：Trip 权限、私有知识与写入工具
-25. A15：文件、协作与工程化
+15. G1：真实需求提取 Graph — ✓
+16. G2：确定性需求门禁与澄清 — 下一步
+17. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+18. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+19. A7.4.1：Runtime 一致性收尾 — 暂缓
+20. UI-1：Design Tokens 与可访问性基线 — ✓
+21. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
+22. A11：RAG 知识检索工具
+23. A12：Conversation 历史治理与高级压缩
+24. A13：长期记忆工具
+25. A14：Trip 权限、私有知识与写入工具
+26. A15：文件、协作与工程化
 
 Agent 核心能力不延后到文件上传和协作功能之后。每个 G/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
