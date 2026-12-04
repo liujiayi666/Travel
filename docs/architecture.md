@@ -562,6 +562,7 @@ backend/app/agent/
 backend/app/planner/
   state.py                    TravelState 与字段职责
   context.py                  Graph 运行依赖与可信上下文
+  config.py                   Planner 本地默认配置与不可变配置快照
   models.py                   TravelRequest、TravelPlan、预算与校验模型
   structured.py               结构化 ToolCall Schema 与解析
   graph.py                    StateGraph 组装与条件边
@@ -609,7 +610,7 @@ G2：确定性需求门禁
 START → analyze_requirements → validate_requirements → END
 ```
 
-`validate_requirements` 应用配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和 `status`。
+`validate_requirements` 应用 Planner 本地配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加一个 `requirements: RequirementGateResult`，由它统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`，避免 Graph State 与校验函数重复维护同一字段组。Planner 默认值通过 `PlannerContext` 注入，不进入 State，也不由 Node 直接读取全局配置。
 
 G3：基础行程生成
 
@@ -668,7 +669,7 @@ State 按数据流增量增长，不提前塞入未来字段：
 | 阶段 | State 新增字段 | 数据流位置 |
 | --- | --- | --- |
 | G1 | `user_message`, `request_draft` | 原始输入 → 结构化理解 |
-| G2 | `request`, `assumptions`, `warnings`, `issues`, `clarification_question` | 理解 → 可信需求 |
+| G2 | `requirements: RequirementGateResult` | 理解 → 可信需求或澄清结果 |
 | G3 | `generated_plan` | 可信需求 → 候选行程 |
 | G4 | `plan`, `plan_issues`, `planning_attempts`, `final_message` | 候选行程 → 合格输出 |
 | G5—G6 | 不增加 Graph State | Graph 输出 → 业务持久化与传输 |
@@ -1038,7 +1039,7 @@ outputTokens
 实施顺序：
 
 1. G1：真实 LLM 需求提取，建立 Context、最小 State 和第一个可扩展 Graph。
-2. G2：Python 应用默认值并校验需求，增加澄清条件边。
+2. G2：Python 应用默认值并校验需求，以 `RequirementGateResult` 表达可信请求或澄清结果。
 3. G3：真实 LLM 生成基础多日行程。
 4. G4：Python 校验计划，增加最多两次修复和 warnings 终止。
 5. G5：建立完整 `/api/v1/conversations` JSON API、lease 和原子持久化。

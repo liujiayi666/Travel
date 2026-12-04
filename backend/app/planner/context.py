@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from app.agent.trace import AgentRunTrace
 from app.llm.contracts import LlmMessage, LlmProvider
+from app.planner.config import PlannerSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +13,7 @@ class PlannerContext:
     current_time: datetime
     timezone: str
     trace: AgentRunTrace
+    planner_settings: PlannerSettings
     history: tuple[LlmMessage, ...] = ()
 
     def __post_init__(self) -> None:
@@ -22,6 +24,8 @@ class PlannerContext:
         ):
             raise TypeError("provider must implement the LlmProvider contract")
 
+        if not isinstance(self.planner_settings, PlannerSettings):
+            raise TypeError("planner_settings must be PlannerSettings")
         if self.current_time.tzinfo is None:
             raise ValueError("current_time must be timezone-aware")
 

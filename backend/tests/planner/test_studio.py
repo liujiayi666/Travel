@@ -39,6 +39,7 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
     assert context.provider is provider
     assert context.timezone == "Asia/Shanghai"
     assert context.current_time.tzinfo is not None
+    assert context.planner_settings is studio.planner_settings
     client.close.assert_awaited_once()
 
 

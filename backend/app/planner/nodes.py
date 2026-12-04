@@ -3,9 +3,13 @@ from langgraph.runtime import Runtime
 
 from app.llm.contracts import LlmMessage, LlmRequest
 from app.planner.context import PlannerContext
-from app.planner.models import TravelRequestDraft
+from app.planner.models import (
+    RequirementGateResult,
+    TravelRequestDraft,
+)
 from app.planner.state import TravelState
 from app.planner.structured import SUBMIT_TRAVEL_REQUEST, parse_travel_request_draft
+from app.planner.validation import evaluate_travel_request
 
 ANALYSIS_SYSTEM_PROMPT = (
     "You extract structured travel requirements from the conversation. "
@@ -62,3 +66,24 @@ async def analyze_requirements(
     draft = parse_travel_request_draft(response)
 
     return {"request_draft": draft}
+
+
+class ValidateRequirementsUpdate(TypedDict):
+    requirements: RequirementGateResult
+
+
+def validate_requirements(
+    state: TravelState,
+    runtime: Runtime[PlannerContext],
+) -> ValidateRequirementsUpdate:
+    context = runtime.context
+    if context is None:
+        raise RuntimeError("Planner runtime context is required")
+
+    draft = state.get("request_draft")
+    if draft is None:
+        raise RuntimeError("validate_requirements requires request_draft")
+
+    result = evaluate_travel_request(draft, context.planner_settings)
+
+    return {"requirements": result}
