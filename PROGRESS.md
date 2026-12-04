@@ -75,7 +75,7 @@
 | 45 | 2026-12-04 | 路线调整：LangGraph 成为 Travel Planner Agent V1 主开发线；A10.13 从可选对照实验改为 L0—L8，手写 Runtime 保留为 Legacy |
 | 46 | 2026-12-04 | 路线收敛：不再建设长期双 Runtime；直接实现 Agent V1，旧 Agent 只作短期回退，V1-6 切换后删除 |
 | 47 | 2026-12-04 | 路线细化：V1 按 G1—G8 增量扩图，每个 State 字段对应真实数据流；API 使用 `/api/v1/conversations` |
-| 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和 LangGraph Studio 图；commit `69c0c1e` |
+| 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和可执行 LangGraph Studio 入口；commit `69c0c1e` |
 
 ## 易错本
 
@@ -881,8 +881,8 @@ START → analyze_requirements → END
 - Provider 边界：`submit_travel_request` 是结构化输出契约，不是可执行 Tool，也没有 `execute()`；模型返回后只校验唯一 ToolCall、工具名和 Pydantic 参数。
 - 失败策略：普通文本、未知 Tool、多个 ToolCall 和非法参数均抛出 `StructuredOutputError`；Provider usage 在解析失败前也会累计，便于定位已产生成本。
 - 安全边界：Conversation 历史禁止包含 system message，避免历史内容注入新的系统指令。
-- 可复查测试：`test_graph_extracts_arbitrary_destination_and_records_usage`、`test_graph_rejects_plain_text_instead_of_structured_output`、`test_graph_rejects_unknown_tool_call`、`test_graph_rejects_multiple_tool_calls`、`test_graph_rejects_invalid_tool_arguments`、`test_graph_has_only_the_g1_nodes_and_edges`、`test_context_rejects_untrusted_system_history`；`tests/planner` 9 passed，完整 backend 335 passed，Ruff check/format 通过。
-- 可视化证据：`langgraph validate` 识别 1 个 Graph；Mermaid 为 `__start__ → analyze_requirements → __end__`；`get_input_jsonschema()` 要求 `user_message`，输出可包含 `request_draft`。
+- 可复查测试：需求提取成功与失败矩阵、Context 防护、Graph 拓扑和 Studio wrapper；`tests/planner` 11 passed，完整 backend 337 passed，Ruff check/format 通过。
+- 可视化证据：`langgraph validate` 识别 2 个 Graph；`travel_planner` 展示真实节点拓扑，`travel_planner_studio` 在 wrapper 内从后端配置创建真实 Provider 与 Context，因此可直接在 Studio 执行。
 - 验收回答：能解释 ToolDefinition 与可执行 Tool 的区别、`user_message + history → Provider ToolCall → TravelRequestDraft → request_draft` 的数据流，以及失败时通过 `StructuredOutputError` 和 Trace usage 定位。
 - 学到：LangGraph 的图结构错误会在 `compile()` 立即暴露；`START` / `END` 是特殊常量。结构化 ToolCall 解决的是 Schema 与响应边界，不是自动执行能力。
 - 学到：Graph State 只放业务转换结果，Provider 等短生命周期依赖通过 Context 注入；空 `__init__.py` 可避免导入模型时意外加载和编译整张 Graph。
