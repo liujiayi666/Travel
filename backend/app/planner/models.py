@@ -31,6 +31,30 @@ CostCategory = Literal[
     "activities",  # 活动
     "other",  # 其他
 ]
+_CURRENCY_ALIASES = {
+    "cny": "CNY",
+    "rmb": "CNY",
+    "人民币": "CNY",
+    "元": "CNY",
+    "usd": "USD",
+    "dollar": "USD",
+    "dollars": "USD",
+    "美元": "USD",
+    "美金": "USD",
+    "eur": "EUR",
+    "euro": "EUR",
+    "euros": "EUR",
+    "欧元": "EUR",
+    "gbp": "GBP",
+    "pound": "GBP",
+    "pounds": "GBP",
+    "英镑": "GBP",
+    "jpy": "JPY",
+    "yen": "JPY",
+    "日元": "JPY",
+    "hkd": "HKD",
+    "港币": "HKD",
+}
 
 
 class DomainModel(BaseModel):
@@ -75,8 +99,10 @@ class TravelRequestDraft(DomainModel):
     def normalize_currency(cls, value: object) -> object:
         if not isinstance(value, str):
             return value
-        normalized = value.strip().upper()
-        return normalized or None
+        normalized = " ".join(value.split()).casefold()
+        if not normalized:
+            return None
+        return _CURRENCY_ALIASES.get(normalized, normalized.upper())
 
     @field_validator("interests", "must_visit", mode="after")
     @classmethod
@@ -99,7 +125,12 @@ class TravelRequest(DomainModel):
     days: int = Field(ge=MIN_TRIP_DAYS, le=MAX_TRIP_DAYS)
     travelers: int = Field(ge=MIN_TRAVELERS, le=MAX_TRAVELERS)
     budget: Decimal | None = Field(default=None, gt=0)
-    currency: str | None = Field(default=None, max_length=8)
+    currency: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        pattern=r"^[A-Z]{3}$",
+    )
 
     departure_city: str | None = Field(default=None, max_length=120)
     start_date: date | None = None
@@ -119,6 +150,16 @@ class TravelRequest(DomainModel):
             and self.end_date < self.start_date
         ):
             raise ValueError("end_date must not be earlier than start_date")
+
+        if self.end_date is not None and self.start_date is None:
+            raise ValueError("start_date is required when end_date is provided")
+
+        if (
+            self.start_date is not None
+            and self.end_date is not None
+            and (self.end_date - self.start_date).days + 1 != self.days
+        ):
+            raise ValueError("days must match the explicit date range")
 
         if self.budget is not None and self.currency is None:
             raise ValueError("currency is required when budget is provided")

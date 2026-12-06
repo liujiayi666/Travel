@@ -26,8 +26,10 @@ _CLARIFICATION_BY_ISSUE = {
     "days_invalid": (f"出行天数需要是 {MIN_TRIP_DAYS} 到 {MAX_TRIP_DAYS} 天，请告诉我具体天数。"),
     "travelers_invalid": (f"同行人数需要是 {MIN_TRAVELERS} 到 {MAX_TRAVELERS} 人，请确认人数。"),
     "budget_invalid": "预算需要是大于 0 的金额，请确认预算。",
-    "budget_currency_missing": "请告诉我预算使用的币种。",
+    "currency_invalid": "请使用三字母币种代码，例如 CNY、USD 或 EUR。",
     "date_range_invalid": "结束日期不能早于开始日期，请确认旅行日期。",
+    "date_range_incomplete": "请同时提供开始和结束日期，或只提供开始日期与旅行天数。",
+    "date_days_mismatch": "出行天数与起止日期不一致，请确认保留哪一组信息。",
 }
 
 
@@ -56,15 +58,47 @@ def evaluate_travel_request(
         )
 
     days = draft.days
-    if days is None:
-        days = planner_settings.default_days
-        assumptions.append(
-            RequestAssumption(
-                code="days_defaulted",
-                message=f"未提供出行天数，使用应用默认值 {days} 天。",
+    if (
+        draft.start_date is not None
+        and draft.end_date is not None
+        and draft.end_date >= draft.start_date
+    ):
+        date_range_days = (draft.end_date - draft.start_date).days + 1
+        if days is None:
+            days = date_range_days
+            assumptions.append(
+                RequestAssumption(
+                    code="days_from_date_range",
+                    message=f"根据起止日期推导出行天数为 {days} 天。",
+                )
             )
-        )
-    elif not MIN_TRIP_DAYS <= days <= MAX_TRIP_DAYS:
+        elif days != date_range_days:
+            issues.append(
+                ValidationIssue(
+                    code="date_days_mismatch",
+                    message=(f"起止日期包含 {date_range_days} 天，但出行天数为 {days} 天。"),
+                )
+            )
+    elif days is None:
+        if draft.start_date is not None and draft.end_date is not None:
+            pass
+        elif draft.end_date is not None and draft.start_date is None:
+            issues.append(
+                ValidationIssue(
+                    code="date_range_incomplete",
+                    message="只有结束日期，缺少开始日期。",
+                )
+            )
+        else:
+            days = planner_settings.default_days
+            assumptions.append(
+                RequestAssumption(
+                    code="days_defaulted",
+                    message=f"未提供出行天数，使用应用默认值 {days} 天。",
+                )
+            )
+
+    if days is not None and not MIN_TRIP_DAYS <= days <= MAX_TRIP_DAYS:
         issues.append(
             ValidationIssue(
                 code="days_invalid",
@@ -107,11 +141,20 @@ def evaluate_travel_request(
             )
         )
 
-    if draft.budget is not None and draft.currency is None:
+    currency = draft.currency
+    if currency is None:
+        currency = planner_settings.default_currency
+        assumptions.append(
+            RequestAssumption(
+                code="currency_defaulted",
+                message=f"未明确币种，使用应用默认值 {currency}。",
+            )
+        )
+    elif not _is_supported_currency(currency):
         issues.append(
             ValidationIssue(
-                code="budget_currency_missing",
-                message="提供预算时必须明确币种。",
+                code="currency_invalid",
+                message="币种必须是三个 ASCII 大写字母。",
             )
         )
 
@@ -142,6 +185,8 @@ def evaluate_travel_request(
     # 理论上不可达
     if destination is None:
         raise RuntimeError("Requirement gate reached ready state without a destination")
+    if days is None:
+        raise RuntimeError("Requirement gate reached ready state without trip duration")
 
     try:
         request = _build_travel_request(
@@ -149,6 +194,7 @@ def evaluate_travel_request(
             destination=destination,
             days=days,
             travelers=travelers,
+            currency=currency,
             travel_style=travel_style,
         )
     except ValidationError as exc:
@@ -186,6 +232,7 @@ def _build_travel_request(
     destination: str,
     days: int,
     travelers: int,
+    currency: str,
     travel_style: TravelStyle,
 ) -> TravelRequest:
     return TravelRequest(
@@ -193,7 +240,7 @@ def _build_travel_request(
         days=days,
         travelers=travelers,
         budget=draft.budget,
-        currency=draft.currency,
+        currency=currency,
         departure_city=draft.departure_city,
         start_date=draft.start_date,
         end_date=draft.end_date,
@@ -309,3 +356,7 @@ def validate_travel_plan(
 def normalize_place_name(value: str) -> str:
     normalized = unicodedata.normalize("NFKC", value).casefold()
     return " ".join(normalized.split())
+
+
+def _is_supported_currency(value: str) -> bool:
+    return len(value) == 3 and value.isascii() and value.isalpha() and value.isupper()

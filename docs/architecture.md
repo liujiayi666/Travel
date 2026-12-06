@@ -610,7 +610,7 @@ G2：确定性需求门禁
 START → analyze_requirements → validate_requirements → END
 ```
 
-`validate_requirements` 应用 Planner 本地配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加一个 `requirements: RequirementGateResult`，由它统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`，避免 Graph State 与校验函数重复维护同一字段组。Planner 默认值通过 `PlannerContext` 注入，不进入 State，也不由 Node 直接读取全局配置。
+`validate_requirements` 应用 Planner 本地配置默认值、记录 assumptions、识别缺失/非法信息，生成可信 `TravelRequest` 或澄清结果。State 增加一个 `requirements: RequirementGateResult`，由它统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`，避免 Graph State 与校验函数重复维护同一字段组。Planner 默认值通过 `PlannerContext` 注入，不进入 State，也不由 Node 直接读取全局配置。用户未明确币种时使用 `PlannerSettings.default_currency`（默认 CNY）并记录 assumption；常见中英文币种名称规范化为 ISO 三字母代码，未知币种要求澄清。显式 start/end 日期会推导并校验出行天数，不能与用户明确天数冲突。
 
 G3：逐日行程生成与确定性组装
 

@@ -69,12 +69,14 @@ def test_missing_optional_values_are_recorded_as_assumptions() -> None:
         destination="大阪",
         days=6,
         travelers=3,
+        currency="CNY",
         travel_style="relaxed",
     )
     assert {assumption.code for assumption in result.assumptions} == {
         "days_defaulted",
         "travelers_defaulted",
         "travel_style_defaulted",
+        "currency_defaulted",
     }
 
 
@@ -98,8 +100,12 @@ def test_missing_optional_values_are_recorded_as_assumptions() -> None:
             "budget_invalid",
         ),
         (
-            TravelRequestDraft(destination="上海", budget=Decimal(1000)),
-            "budget_currency_missing",
+            TravelRequestDraft(
+                destination="上海",
+                budget=Decimal(1000),
+                currency="credits",
+            ),
+            "currency_invalid",
         ),
         (
             TravelRequestDraft(
@@ -108,6 +114,22 @@ def test_missing_optional_values_are_recorded_as_assumptions() -> None:
                 end_date=date(2026, 12, 1),
             ),
             "date_range_invalid",
+        ),
+        (
+            TravelRequestDraft(
+                destination="上海",
+                days=2,
+                start_date=date(2026, 12, 10),
+                end_date=date(2026, 12, 14),
+            ),
+            "date_days_mismatch",
+        ),
+        (
+            TravelRequestDraft(
+                destination="上海",
+                end_date=date(2026, 12, 14),
+            ),
+            "date_range_incomplete",
         ),
     ],
 )
@@ -120,6 +142,81 @@ def test_semantically_invalid_values_block_the_request(
     assert result.status == "needs_clarification"
     assert result.request is None
     assert expected_code in {issue.code for issue in result.issues}
+
+
+def test_explicit_date_range_derives_days_without_default_day_assumption() -> None:
+    result = evaluate_travel_request(
+        TravelRequestDraft(
+            destination="上海",
+            start_date=date(2026, 12, 10),
+            end_date=date(2026, 12, 14),
+        ),
+        PlannerSettings(),
+    )
+
+    assert result.status == "request_ready"
+    assert result.request is not None
+    assert result.request.days == 5
+    assert result.request.start_date == date(2026, 12, 10)
+    assert result.request.end_date == date(2026, 12, 14)
+    assert [assumption.code for assumption in result.assumptions] == [
+        "days_from_date_range",
+        "travelers_defaulted",
+        "travel_style_defaulted",
+        "currency_defaulted",
+    ]
+
+
+def test_invalid_currency_returns_clear_clarification() -> None:
+    result = evaluate_travel_request(
+        TravelRequestDraft(
+            destination="巴黎",
+            budget=Decimal(1000),
+            currency="credits",
+        ),
+        PlannerSettings(),
+    )
+
+    assert result.status == "needs_clarification"
+    assert {issue.code for issue in result.issues} == {"currency_invalid"}
+    assert result.clarification_question == "请使用三字母币种代码，例如 CNY、USD 或 EUR。"
+
+
+def test_missing_budget_currency_uses_default_currency() -> None:
+    result = evaluate_travel_request(
+        TravelRequestDraft(
+            destination="巴黎",
+            budget=Decimal(1000),
+        ),
+        PlannerSettings(),
+    )
+
+    assert result.status == "request_ready"
+    assert result.request is not None
+    assert result.request.currency == "CNY"
+    assert "currency_defaulted" in {assumption.code for assumption in result.assumptions}
+
+
+@pytest.mark.parametrize(
+    ("currency", "expected"),
+    [
+        ("人民币", "CNY"),
+        ("美元", "USD"),
+        ("euros", "EUR"),
+        ("GBP", "GBP"),
+    ],
+)
+def test_currency_aliases_normalize_to_iso_codes(
+    currency: str,
+    expected: str,
+) -> None:
+    draft = TravelRequestDraft(
+        destination="巴黎",
+        budget=Decimal(1000),
+        currency=currency,
+    )
+
+    assert draft.currency == expected
 
 
 def test_missing_destination_returns_clarification_not_exception() -> None:

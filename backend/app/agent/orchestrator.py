@@ -37,7 +37,11 @@ from app.llm.contracts import (
     LlmToolResultMessage,
     LlmUsage,
 )
-from app.llm.errors import LlmProviderError, LlmTimeoutError
+from app.llm.errors import (
+    LlmOutputTruncatedError,
+    LlmProviderError,
+    LlmTimeoutError,
+)
 
 
 @dataclass(frozen=True)
@@ -392,39 +396,47 @@ async def run_agent(
             for step in range(1, max_steps + 1):
                 response: LlmResponse | None = None
 
-                async with aclosing(
-                    provider.stream(
-                        LlmRequest(
-                            messages=tuple(messages),
-                            tools=registry.definitions,
+                try:
+                    async with aclosing(
+                        provider.stream(
+                            LlmRequest(
+                                messages=tuple(messages),
+                                tools=registry.definitions,
+                            )
                         )
-                    )
-                ) as provider_stream:
-                    async for event in provider_stream:
-                        if response is not None:
+                    ) as provider_stream:
+                        async for event in provider_stream:
+                            if response is not None:
+                                raise LlmProviderError(
+                                    "Language model emitted an event after response completion"
+                                )
+
+                            if isinstance(event, LlmTextDelta):
+                                await publish_agent_stream_event(
+                                    event_sink,
+                                    event,
+                                )
+                                continue
+
+                            if isinstance(event, LlmModelResponseCompleted):
+                                response = event.response
+                                continue
+
                             raise LlmProviderError(
-                                "Language model emitted an event after response completion"
+                                "Language model returned an unsupported stream event"
                             )
 
-                        if isinstance(event, LlmTextDelta):
-                            await publish_agent_stream_event(
-                                event_sink,
-                                event,
+                        if response is None:
+                            raise LlmProviderError(
+                                "Language model stream ended without a completed response"
                             )
-                            continue
-
-                        if isinstance(event, LlmModelResponseCompleted):
-                            response = event.response
-                            continue
-
-                        raise LlmProviderError(
-                            "Language model returned an unsupported stream event"
+                except LlmOutputTruncatedError as exc:
+                    if exc.usage is not None:
+                        trace.record_model_response(
+                            node="agent_loop",
+                            usage=exc.usage,
                         )
-
-                    if response is None:
-                        raise LlmProviderError(
-                            "Language model stream ended without a completed response"
-                        )
+                    raise
 
                 trace.record_model_response(
                     node="agent_loop",

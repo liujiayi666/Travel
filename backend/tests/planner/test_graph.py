@@ -193,6 +193,7 @@ async def test_graph_plans_days_sequentially_and_assembles_with_python() -> None
         destination="里斯本",
         days=3,
         travelers=2,
+        currency="CNY",
         travel_style="balanced",
         interests=("历史建筑",),
         must_visit=("贝伦塔",),
@@ -257,8 +258,7 @@ async def test_maximum_length_trip_keeps_all_allowed_planning_notes() -> None:
     )
 
     assert len(result["plan"].days) == 30
-    assert len(result["plan"].planning_notes) == 151
-    assert result["plan"].planning_notes[-1] == "费用币种使用应用默认值 CNY。"
+    assert len(result["plan"].planning_notes) == 150
 
 
 @pytest.mark.anyio
@@ -609,6 +609,48 @@ async def test_graph_requests_destination_without_entering_planning() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("arguments", "expected_issue"),
+    [
+        (
+            {
+                "destination": "巴黎",
+                "budget": 1000,
+                "currency": "credits",
+            },
+            "currency_invalid",
+        ),
+        (
+            {
+                "destination": "上海",
+                "days": 2,
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-14",
+            },
+            "date_days_mismatch",
+        ),
+    ],
+)
+async def test_invalid_currency_or_dates_clarify_before_planning(
+    arguments: dict[str, object],
+    expected_issue: str,
+) -> None:
+    provider = FixedResponseProvider(make_draft_response(arguments))
+    context = make_context(provider)
+
+    result = await travel_planner_graph.ainvoke(
+        {"user_message": "测试无效需求"},
+        context=context,
+    )
+
+    requirements = result["requirements"]
+    assert requirements.status == "needs_clarification"
+    assert expected_issue in {issue.code for issue in requirements.issues}
+    assert "day_plans" not in result
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.anyio
 async def test_graph_uses_local_planner_settings_for_missing_values() -> None:
     provider = SequenceProvider(
         [
@@ -639,6 +681,7 @@ async def test_graph_uses_local_planner_settings_for_missing_values() -> None:
         destination="大阪",
         days=2,
         travelers=3,
+        currency="CNY",
         travel_style="relaxed",
     )
     assert len(result["plan"].days) == 2
@@ -675,7 +718,6 @@ async def test_graph_reports_all_blocking_issues_with_readable_questions() -> No
     assert {item.code for item in requirements.issues} == {
         "travelers_invalid",
         "budget_invalid",
-        "budget_currency_missing",
         "date_range_invalid",
     }
 
