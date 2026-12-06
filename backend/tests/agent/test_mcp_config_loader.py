@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 from textwrap import dedent
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -35,8 +36,8 @@ def write_node_entrypoint(tmp_path: Path) -> Path:
     return entrypoint
 
 
-def make_settings(**overrides: object) -> Settings:
-    return Settings(_env_file=None, **overrides)
+def make_settings(**overrides: Any) -> Settings:
+    return Settings(**overrides)
 
 
 def test_load_builtin_config_builds_stdio_server(tmp_path: Path) -> None:

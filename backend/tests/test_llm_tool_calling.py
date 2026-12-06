@@ -127,6 +127,28 @@ async def test_provider_sends_application_tools_in_chat_completions_shape() -> N
 
 
 @pytest.mark.anyio
+async def test_provider_maps_required_tool_choice_and_temperature() -> None:
+    client, create = make_client(
+        make_completion(SimpleNamespace(content="直接回答")),
+    )
+    provider = make_provider(client)
+
+    await provider.complete(
+        LlmRequest(
+            messages=[LlmMessage(role="user", content="提交结构化需求")],
+            tools=(WEATHER_DEFINITION,),
+            tool_choice="required",
+            temperature=0.0,
+        )
+    )
+
+    await_args = create.await_args
+    assert await_args is not None
+    assert await_args.kwargs["tool_choice"] == "required"
+    assert await_args.kwargs["temperature"] == 0.0
+
+
+@pytest.mark.anyio
 async def test_provider_normalizes_openai_tool_call() -> None:
     arguments = json.dumps(
         {
@@ -477,6 +499,8 @@ async def test_provider_streams_and_reassembles_tool_call_fragments() -> None:
     request = LlmRequest(
         messages=[LlmMessage(role="user", content="杭州天气")],
         tools=(WEATHER_DEFINITION,),
+        tool_choice="required",
+        temperature=0.0,
     )
 
     events = [event async for event in provider.stream(request)]
@@ -515,7 +539,8 @@ async def test_provider_streams_and_reassembles_tool_call_fragments() -> None:
 
     await_args = create.await_args
     assert await_args is not None
-    assert await_args.kwargs["tool_choice"] == "auto"
+    assert await_args.kwargs["tool_choice"] == "required"
+    assert await_args.kwargs["temperature"] == 0.0
     assert await_args.kwargs["stream_options"] == {
         "include_usage": True,
     }

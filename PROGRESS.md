@@ -73,11 +73,36 @@
 | 43 | 2026-12-02 | 完成 A10.8 验收：统一 typed Eval Catalog、16 个确定性 Case、JSON/HTML 分数报告、MCP/取消/deadline 回归和 mutation 证据；PR #40/#41 合并为 `48ca443`、`eac8a7e` |
 | 44 | 2026-12-02 | 完成 UI-1 验收：建立应用级语义 Design Tokens、石墨灰主题、对比度与触控基线；commit `6398acb` |
 | 45 | 2026-12-04 | 路线调整：LangGraph 成为 Travel Planner Agent V1 主开发线；A10.13 从可选对照实验改为 L0—L8，手写 Runtime 保留为 Legacy |
+| 46 | 2026-12-04 | 路线收敛：不再建设长期双 Runtime；直接实现 Agent V1，旧 Agent 只作短期回退，V1-6 切换后删除 |
+| 47 | 2026-12-04 | 路线细化：V1 按 G1—G8 增量扩图，每个 State 字段对应真实数据流；API 使用 `/api/v1/conversations` |
+| 48 | 2026-12-04 | 完成 G1 验收：真实 Provider 结构化需求提取、Context/State 边界、ToolCall 失败矩阵和可执行 LangGraph Studio 入口；commit `69c0c1e` |
+| 49 | 2026-12-04 | 完成 G2 验收：Planner 本地默认配置、可信 TravelRequest、assumptions/issues 门禁、统一 RequirementGateResult 与完整成功/澄清/失败测试；commit `2ab8dcc` |
+| 50 | 2026-12-04 | 完成 G3 验收：按需求状态条件路由、真实 Provider 生成逐日候选行程与费用分项、自动分配模型调用步骤；commit `c561a9b` |
+| 51 | 2026-12-04 | 完成 G4 验收：逐日规划、Python 组装、单日/全局校验、有限定向修复、Provider 预算预检与显式配置来源；commit `7eeb052` |
 
 ## 易错本
 
 （/accept 验收时记录典型错误，开工前先扫一遍）
 
+- LangGraph 的特殊入口必须使用 `START` / `END` 常量；写成字符串会创建未知节点并在 `compile()` 失败
+- Graph 条件路由只读 `RequirementGateResult.status`；不要在路由函数里重新推断目的地或预算，否则业务门禁会出现第二个真相来源
+- `request_ready` 但没有 `TravelRequest` 是 Graph 不变量损坏，应抛 `RuntimeError`；不能降级成普通用户澄清
+- 结构化输出节点必须要求模型提交注册的 ToolCall；`tool_choice="auto"` 允许模型返回普通文本，不能证明结构化契约已被执行
+- Provider 返回空响应或非法 ToolCall JSON 属于 `LlmProviderError`；拿到合法 ToolCall 但参数不满足 Pydantic 模型才是 `StructuredOutputError`
+- 模型调用步骤由 Trace 按实际调用递增，Node 只提供稳定 `node` 名称；硬编码 `step=2` 会在插入节点或有限修复循环后失真
+- 结构化输出 Tool 是契约，不是可执行 Tool；ToolCall 只表示模型提交参数，不代表服务器必须执行同名函数
+- 模型提取 DTO 与可信领域对象不能靠同名字段自动透传；`model_dump()` 后动态转换会让新增字段意外破坏 `extra="forbid"` 的最终模型，应使用显式 mapper
+- 缺目的地是正常领域结果，应返回 `issues + needs_clarification`；普通文本、错误 Tool 或非法参数才是 `StructuredOutputError`，不能用用户澄清掩盖 Provider 契约失败
+- Graph State 只保存业务结果，Planner 默认配置属于 `PlannerContext` 的运行依赖；配置进入 State 会污染可持久化状态，Node 直接读全局配置会破坏测试注入与模块复用
+- 同一个门禁字段组不要在 function Result、Node update 和 State 中重复展开；用一个 `RequirementGateResult` 契约组合 Graph State
+- `__init__.py` 的 eager re-export 会在导入任意子模块时执行；内部应用包默认保持空文件，避免无意加载和编译整张 Graph
+- Pydantic `mode="before"` validator 接收未校验的原值；参数标成 `object` 时，必须先做运行时 `isinstance` 收窄，非字符串应原样交回 Pydantic 处理
+- `context_schema` 会让 Pydantic 序列化 Context 类型；不可序列化的 Provider 依赖改用 `StateGraph[TravelState, PlannerContext]` 显式泛型声明 Context，运行时仍通过 `ainvoke(context=...)` 注入
+- `APP_ENV` 是业务环境，`CONFIG_SOURCE` 是配置来源，两者不能绑定；部署的 development 环境仍可能由容器环境变量提供配置
+- 进程环境变量的优先级高于 dotenv，修改 `.env` 后不仅要重启进程，还要确认启动环境没有旧同名变量；Studio、API 和测试 runner 是不同进程
+- Provider 单次输出上限与 Planner 任务输出预算必须分层，并在创建 Context/启动 Studio 时校验 `task_budget <= provider_limit`；不能静默 clamp 后继续生成
+- 派生集合的上限要从业务上限推导；30 天 × 每天 5 条 planning notes 再加默认币种说明，不能继续沿用与业务状态不一致的固定 80 条
+- Studio 启动日志必须按 `<service, provider, model, max_output_tokens, source, dotenv_path, api_key_configured>` 输出最终配置，否则进程环境覆盖和旧进程只能靠猜
 - fetch 非 2xx **不会**进 catch（只有网络层失败才 reject）→ 先查 `response.ok` 再 `json()`
 - HTTP 层状态和应用层 body.status 是两回事：后端上报 degraded = 后端在工作，不是请求失败
 - 端口是一对约定：改 uvicorn `--port` 必须同步 vite proxy target；不确定就 `lsof -i :端口` 查
@@ -820,11 +845,11 @@
 - 增加请求体、SSE event、工具数量、超时和每用户 Server 配额；删除 Server 时同步撤销凭证。
 - 明确不做：用户提交任意命令、将用户配置直接注入全局连接，或信任 MCP Server 自报的工具权限。
 
-### A10.13 LangGraph 对照实验 — 已由 Phase L 取代
+### A10.13 LangGraph 对照实验 — 已由 Phase V1 取代
 
 - 2026-12-04 路线调整：LangGraph 不再等待 A10.11，也不再只是可选对照实验。
-- 新的主开发线是 Phase L 的 Travel Planner Agent V1，从最小 Graph 逐步迁移到 API/SSE、checkpoint 和生产化。
-- 手写 Runtime 保留为 Legacy，用于行为对照和回退；Provider、Tool/MCP、Trace、SSE 和业务持久化仍是共享基础设施。
+- 新的主开发线是 Phase V1 的 Travel Planner Agent V1，从最小 Graph 逐步建设到 API/SSE、checkpoint 和生产化。
+- 旧 Agent 只作短期回退，V1 切换后删除；Provider、Tool/MCP、Trace、SSE 和业务持久化仍是共享基础设施。
 - 不能用 LangGraph 替代认证、资源所有权、Tool allowlist、MCP Client/Adapter 或业务数据库边界。
 
 ### UI-1 Design Tokens 与可访问性基线 — ✓ 2026-12-02（commit `6398acb`）
@@ -841,48 +866,138 @@
 - 学到：组件测试通过不能证明视觉可访问；对比度、触控面积、焦点可见性和真实视口仍需独立证据。
 - 面试向：我把 UI 主题从分散的实现值收敛为语义 Token，并把颜色、间距、形状和焦点纳入统一约束，使后续视觉迭代不需要触碰 ChatRun 等业务状态。
 
-## Phase L — LangGraph Travel Planner V1（2026-12-04 起）
+## Phase V1 — LangGraph Travel Planner（2026-12-04 起）
 
 - 目标：用真实旅行规划需求掌握 LangGraph 的 StateGraph、State、Node、Edge、条件路由、有限循环、Checkpoint、stream 和生产化边界。
 - 架构唯一来源：`docs/architecture.md` 8.8 与 Phase 4L。
-- 主线策略：新旧 Runtime 并存；Legacy 冻结新增 Planner 能力；LangGraph 在功能对等前不切换默认 Runtime。
+- 主线策略：直接实现 Agent V1；Graph 从 G1 真实需求提取逐步扩展到 G8，旧 Agent 只作短期回退，切换验收后删除。
 - 分层策略：Workflow 控制主流程，LLM 只负责需求理解与内容生成；预算、校验、必去景点覆盖和重规划次数由 Python 负责。
 - 复用策略：认证、Conversation ownership/lease、Provider、Tool Registry、MCP、Trace、SSE 和 Message 持久化继续作为稳定基础设施。
 
-| 阶段 | 训练能力 | 可运行验收 | 可观察证据 |
-|---|---|---|---|
-| L0 边界 | Runtime 解耦与依赖边界 | 默认 Legacy 回归不变；LangGraph 尚未实现时得到受控错误；非法 Runtime 配置启动失败 | 选择逻辑测试、复用清单、Legacy/LangGraph 对照记录 |
-| L1 最小 Graph | StateGraph、Node、Edge、compile、ainvoke | 固定输入跑通 `START → analyze → validate → END` | 节点顺序、部分 State 更新、最终 State |
-| L2 数据模型 | TypedDict、Pydantic、默认值与 State 字段职责 | 合法输入通过，非法字段和缺失字段有稳定结果 | 模型校验用例、字段所有权表 |
-| L3 需求分析 | 结构化输出、Provider 适配、条件边 | 自然语言稳定转 `TravelRequest`；缺字段结束并澄清 | fake Provider、非法模型输出、假设记录 |
-| L4 Research | Graph 内工具调用、MCP 复用、部分失败 | 景点/天气/餐饮/交通查询可聚合，失败不伪装成结果 | ToolCall 轨迹、来源、时间戳、实时性标记 |
-| L5 规划校验 | Planner Node、确定性规则、有限循环 | 生成三天行程；代码算预算并检查约束；最多重规划 2 次 | 预算明细、校验错误、conditional edge、超限终止 |
-| L6 API/SSE | Graph stream → 应用事件、取消与资源隔离 | 同一 API 可对照 Legacy/LangGraph；前端不感知框架 | SSE 事件序列、取消、断连、无半轮持久化 |
-| L7 Checkpoint | Checkpointer、thread、state snapshot、resume | 保存并恢复一次执行；恢复重新校验 owner 和 lease | checkpoint 快照、thread/conversation 对照、并发恢复拒绝 |
-| L8 生产化 | Trace、timeout、token/成本、eval 与故障诊断 | 节点单测、完整 Graph 集成测试和失败矩阵通过 | run/tool/node 轨迹、成本/延迟、固定 eval 报告 |
+| 阶段 | 数据流位置 | 训练能力 | 可运行验收 | 可观察证据 |
+|---|---|---|---|---|
+| G1 需求提取 Graph | 原始消息 → 结构化 draft | Provider、结构化 ToolCall、Context、最小 StateGraph | `START → analyze_requirements → END` 真实调用 Provider；任意城市不依赖白名单 | ToolCall、draft、usage、Studio 图 |
+| G2 需求门禁 | draft → 可信 TravelRequest | Pydantic、默认值、assumptions、确定性门禁 | 合法需求产出 `TravelRequest`；缺目的地或非法输入不进入规划 | issues、澄清、`RequirementGateResult` |
+| G3 基础规划 | 可信请求 → 候选行程 | 第二次结构化 LLM 调用、费用分项 | 真实生成逐日计划和模型估算费用 | generated plan、usage、节点调用 |
+| G4 校验与修复 | 候选行程 → 合格输出 | Python 硬规则、conditional loop、最多两次修复 | 天数/必去景点/预算失败会重生成；超限后 warnings 终止 | 校验 code、attempts、预算总和 |
+| G5 V1 JSON API | Graph 结果 → 业务持久化与 HTTP | Conversation lifecycle、事务、AgentRun | 完整 `/api/v1/conversations` 列表、创建、历史和消息发送可用 | HTTP 契约、Message/Run、lease |
+| G6 V1 SSE | Graph 阶段 → 应用事件 → SSE | stream、取消、事件映射 | 可观察 stage 和修复进度；取消无半轮 Message | 事件顺序、cancelled Run、lease 释放 |
+| G7 Research | 需求 → 外部事实 → 规划 | Tool/MCP 复用、并行查询和降级 | 景点/天气/餐饮/交通有来源；工具失败不伪造事实 | ToolCall 轨迹、source、observed_at |
+| G8 生产化与清退 | 全链路 | Trace、eval、Checkpoint 基础、旧 Agent 删除 | 完整成功/失败/取消矩阵通过；旧路径删除后共享设施回归通过 | run/tool/node 轨迹、eval 报告、删除 diff |
 
-### L0 Legacy / LangGraph 边界 — 下一步
+### G1 真实需求提取 Graph — ✓ 2026-12-04（commit `69c0c1e`）
 
-- 训练能力：理解“运行时编排”与“基础设施适配”的边界，能在不破坏现有 Chat 的前提下并存两套 Agent Runtime。
-- 目标：建立 `legacy` / `langgraph` 的后端显式选择；Legacy 继续承担现有行为；LangGraph 获得独立包和入口，但暂不承担真实聊天流量。
-- 工具：`langgraph` 已加入后端运行依赖；`langgraph-cli[inmem]` 已加入 dev 依赖，用于后续 `langgraph dev` 与 Studio 图形调试。L1 有 Graph 入口后再创建 `langgraph.json`。
-- 计划任务：
-  1. 只在 Legacy `orchestrator.py` 添加 Deprecated/Legacy 说明，不做目录大搬迁。
-  2. 新建 `app/agent/langgraph_runtime/`，先提供最小入口和明确的“尚未实现”错误。
-  3. 在后端配置增加 `agent_runtime=legacy|langgraph`，默认 `legacy`，不接受客户端覆盖。
-  4. 把 Provider、Registry、Context、Trace、Conversation Service 和 SSE 的复用边界写成测试或模块说明。
-  5. 生成一份 Legacy/LangGraph 迁移台账，后续每一步持续补行为差异和测试结果。
-- 可运行验收：
-  - 默认配置下现有 Chat、Tool、MCP、SSE 与 Eval 行为不变。
-  - 显式选择 `langgraph` 时，在 Graph 尚未实现的情况下返回稳定、可诊断的内部错误，不产生半轮 Message。
-  - 非法 `agent_runtime` 值在配置边界失败。
-- 可观察证据：
-  - Runtime 选择单元测试。
-  - Legacy 全量 backend 回归结果。
-  - `langgraph` 选择失败路径的测试与日志。
-  - 新旧 Runtime 复用清单和首条迁移台账。
-- 分工：Runtime 接口、配置校验和选择语义属于本步关键代码，由用户手写；测试脚手架、包注释和机械接线由 Codex 补齐并讲解。
-- 明确不做：最小 Graph、LangGraph State、LLM 节点、Research、重规划、SSE 切换和 Checkpoint。
+- 训练能力：掌握 Context、State、Node、Edge、结构化 ToolCall、`compile()` 和 `ainvoke()`；Graph 第一版使用真实 Provider，不用固定城市或预填 draft 冒充分析。
+- 目标 graph：
+
+```text
+START → analyze_requirements → END
+```
+
+- 关键代码：`app/planner/models.py`、`structured.py`、`context.py`、`state.py`、`nodes.py`、`graph.py`、`backend/langgraph.json`、`tests/planner/test_graph.py`
+- 数据边界：`user_message` 和 `request_draft` 属于 Graph State；Provider、当前时间、时区、Conversation 历史与 Trace 属于运行 Context；DB Session、密钥和 Cookie 不进入两者。
+- Provider 边界：`submit_travel_request` 是结构化输出契约，不是可执行 Tool，也没有 `execute()`；模型返回后只校验唯一 ToolCall、工具名和 Pydantic 参数。
+- 失败策略：普通文本、未知 Tool、多个 ToolCall 和非法参数均抛出 `StructuredOutputError`；Provider usage 在解析失败前也会累计，便于定位已产生成本。
+- 安全边界：Conversation 历史禁止包含 system message，避免历史内容注入新的系统指令。
+- 可复查测试：需求提取成功与失败矩阵、Context 防护、Graph 拓扑、显式 Context 泛型和 Studio runner；`tests/planner` 12 passed，完整 backend 338 passed，Ruff check/format 通过。
+- 可视化证据：`langgraph validate` 识别 2 个 Graph；`travel_planner` 是唯一业务拓扑，`travel_planner_studio` 只负责从后端配置创建真实 Provider 与 Context 并执行同一个编译 Graph，不复制 Node/Edge。
+- 验收回答：能解释 ToolDefinition 与可执行 Tool 的区别、`user_message + history → Provider ToolCall → TravelRequestDraft → request_draft` 的数据流，以及失败时通过 `StructuredOutputError` 和 Trace usage 定位。
+- 学到：LangGraph 的图结构错误会在 `compile()` 立即暴露；`START` / `END` 是特殊常量。结构化 ToolCall 解决的是 Schema 与响应边界，不是自动执行能力。
+- 学到：Graph State 只放业务转换结果，Provider 等短生命周期依赖通过 Context 注入；空 `__init__.py` 可避免导入模型时意外加载和编译整张 Graph。
+- 面试向：我用一个真实、单节点的 LangGraph 纵向切片建立 Provider 到领域对象的信任边界，以 Pydantic Tool Schema 约束模型输出，在 Context 中隔离运行依赖，并用失败矩阵证明普通文本、错误工具和非法参数不会进入 State。
+- 明确不做：默认值、澄清条件边、行程生成、修复循环、Tool/MCP、`/api/v1` 和持久化。
+
+### G2 确定性需求门禁 — ✓ 2026-12-04（commit `2ab8dcc`）
+
+- 训练能力：建立模型输出 DTO 到可信领域对象的边界，用纯 Python、Pydantic 和 LangGraph State 组合默认值、assumptions、问题列表与终止状态。
+- 目标 graph：
+
+```text
+START → analyze_requirements → validate_requirements → END
+```
+
+- 关键代码：`app/planner/config.py`、`models.py`、`validation.py`、`state.py`、`nodes.py`、`graph.py`、`context.py`、`studio.py`、`tests/planner/`
+- State 数据流：`analyze_requirements` 只写 `request_draft`；`validate_requirements` 写一个 `requirements: RequirementGateResult`，其中统一承载 `request`、`assumptions`、`warnings`、`issues`、`clarification_question` 和门禁 `status`。
+- 可信请求：合法 draft 经显式字段映射构造 `TravelRequest`；缺少天数、人数、风格时使用 Planner 本地默认值，并分别记录 assumptions，未知预算、日期和偏好不会被虚构。
+- 澄清策略：缺目的地、目的地歧义、非法天数/人数/预算或日期范围都进入稳定 issue codes；多个问题去重后以换行聚合，`request=None + needs_clarification`，Graph 正常结束，不进入后续规划。
+- 失败边界：普通文本、错误 Tool、多个 ToolCall 和非法参数抛 `StructuredOutputError`；门禁声称 ready 却缺目的地或最终领域模型非法时抛 `RuntimeError`，表示代码不变量损坏。
+- 配置边界：`PlannerSettings` 位于 `app/planner/`，是直接本地定义、不可变的默认配置；通过 `PlannerContext` 注入，不读取全局 env，不进入 State，Node 不直接读取全局 Settings。
+- 可复查测试：`tests/planner` 31 passed，覆盖合法请求、任意城市、缺目的地、目的地歧义、默认 assumptions、非法语义字段、多问题澄清、本地配置边界、Studio 注入和 G2 拓扑。
+- 工程证据：Ruff check 通过、122 个 backend 文件 format 检查通过、`langgraph validate` 识别 2 个 Graph；提交 hook 额外通过 frontend 130 tests、production build 与 bundle budget。
+- 验收回答：能解释 `draft → RequirementGateResult → request_ready/needs_clarification` 状态流；能区分领域缺信息、Provider 契约失败和代码不变量错误；能说明配置为何属于 Context 而不是 State。
+- 学到：Pydantic 结构化输出只证明“字段形状符合模型”，不证明业务信息足够；默认值必须与用户明确输入分开记录，确定性规则应在 Python 中执行并可独立测试。
+- 学到：Graph State、函数 Result 和 Node update 不应重复维护同一字段表；中立模型契约比在 State 中展开六个字段更容易扩展和复用。
+- 面试向：我把模型输出与可信领域对象隔开，用确定性门禁统一默认值、业务问题和终止状态，并把运行配置放在不可变 Context 中，使同一 LangGraph 能通过 fake Provider 和不同配置稳定回归成功与澄清路径。
+- 明确不做：条件边、行程生成、计划校验/修复、Tool/MCP Research、`/api/v1`、持久化与 SSE；这些从 G3/G7 开始。
+
+### G3 基础规划与条件路由 — ✓ 2026-12-04（commit `c561a9b`）
+
+- 训练能力：根据业务门禁状态做条件路由，在可信 `TravelRequest` 之后执行第二次结构化 LLM 调用，并用 Trace 区分实际模型调用顺序与 Graph 节点身份。
+- 目标 graph：
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ needs_clarification → finalize → END
+  └─ request_ready → generate_itinerary → END
+```
+
+- 条件边界：`route_after_requirements` 只读取 `RequirementGateResult.status`；需要澄清时保留 issues 与 clarification question 并正常终止，不调用规划 Provider。
+- 可信输入：`generate_itinerary` 要求 `status=request_ready` 且 `request` 存在；不一致状态抛 `RuntimeError`，因为它属于 Graph 代码不变量损坏，不是用户信息不足。
+- 结构化输出：`submit_itinerary` Tool Schema 由 `TravelPlanDraft` 生成，唯一 ToolCall 通过 Pydantic 校验后才写入 `generated_plan`；普通文本、错误工具、多 ToolCall 和非法参数均 fail closed。
+- 候选模型：逐日活动包含标题、描述、地点和时间段；费用使用独立分项和统一币种，模型不返回总额，G4 再用 Python 求和。
+- 输出稳定性：Planner 的结构化请求使用 `tool_choice="required"` 与 `temperature=0`；普通 Agent 聊天仍默认 `auto`，因为直接回答也是合法结果。
+- Provider 边界：DeepSeek 使用 `deepseek-chat` 与 8192 输出额度；结构化节点不解析供应商原始事件，也不会把 `reasoning_content` 当成用户可见回答。
+- Trace：`AgentRunTrace` 自动分配递增 step，并记录 `ModelResponseTrace(node, step, usage)`；`analyze_requirements` 与 `generate_itinerary` 使用稳定节点名，重复规划不会产生伪造或跳号。
+- 可复查测试：`backend/tests/planner/test_graph.py` 覆盖成功、澄清、第二次非法计划仍记录 usage、条件边拓扑与 ToolChoice；`test_plan_models.py` 覆盖币种、费用和连续天数；`test_trace.py` 覆盖自动步骤与 usage 累加。
+- 真实 smoke：DeepSeek 完成里斯本 5 天计划，`status=request_ready`、`currency=CNY`、10 个费用分项；Trace 为 `(1, analyze_requirements)`、`(2, generate_itinerary)`，累计 usage 为 input 2493 / output 2682。
+- 工程证据：完整 backend 366 passed、frontend 130 tests passed，Ruff check/format、production build、bundle budget 与 `langgraph validate` 均通过。
+- 验收回答修正：`needs_clarification` 仍返回结构化 issues 和澄清文本，不是空响应；Provider JSON/空响应错误是 `LlmProviderError`，已解析 ToolCall 的 Schema 错误是 `StructuredOutputError`，Graph 不变量错误才是 `RuntimeError`。
+- 学到：业务分支应由确定性门禁结果驱动，结构化节点不能让模型自行决定是否提交工具；Provider、结构化契约和 Graph 内部错误必须使用不同边界。
+- 学到：Trace 元数据应由收集器维护身份与顺序，业务 Node 不应硬编码自己处在整条执行链的第几步。
+- 面试向：我用 LangGraph 条件边把“可信需求”与“内容生成”串成显式状态机，以 required ToolCall 和 Pydantic 模型建立模型输出边界，再用自动编号 Trace 证明成功、澄清和非法输出的调用顺序与成本。
+- 明确不做：G4 的天数/必看景点/预算硬校验与有限修复、G5 API/持久化、G6 SSE、G7 Research；也不承诺 Gemini/GLM 对当前复杂 Schema 的供应商特化兼容。
+
+### G4 计划校验与有限修复 — ✓ 2026-12-04（commit `7eeb052`）
+
+- 训练能力：把 LLM 内容生成、确定性计划校验、有限重试、定向修复和稳定降级组合成有明确终止路径的 LangGraph 状态机。
+- 目标 graph：
+
+```text
+START
+  ↓
+analyze_requirements
+  ↓
+validate_requirements
+  ├─ needs_clarification → finalize → END
+  └─ request_ready → plan_day ↔ validate_day / advance_day
+                                      ↓
+                              assemble_itinerary
+                                      ↓
+                                validate_plan
+                                  ├─ 通过 → finalize → END
+                                  ├─ 未超限 → prepare_plan_repair → plan_day
+                                  └─ 达到上限 → finalize_with_warnings → END
+```
+
+- 按日生成：`plan_day` 每次只提交一个 `submit_day_plan` ToolCall；模型不返回日期、day number、计划标题、币种或总费用，Python 在 `assemble_itinerary` 中确定性分配。
+- 单日校验：`validate_day` 检查活动数量必须在 1—8 个之间；失败后只重试当前天，最多 3 次。截断、非法结构和业务校验失败使用不同 issue code。
+- 全局校验：`validate_travel_plan` 检查天数、活动密度、必去景点覆盖、费用分项、币种和预算；全局预算或 coverage 问题最多触发 2 次定向修复，并且只替换目标日期。
+- 降级终止：单日重试耗尽时返回已完成日期的 partial plan；全局修复耗尽时保留最后候选计划、费用总额和未解决 issues，不伪装成成功计划。
+- 预算边界：需求分析默认 2048、单日规划默认 4096；启动 Studio 和创建 `PlannerContext` 时校验任务预算不超过当前 Provider `max_output_tokens`，配置矛盾在模型请求前失败。
+- 配置边界：`CONFIG_SOURCE=dotenv|environment` 显式选择唯一配置来源；API 和 Studio 在启动边界输出脱敏 `ResolvedLlmConfig`，进程环境与 `.env` 不再隐式混合。
+- 数据上限：最终 planning notes 上限按 `30 天 × 每天 5 条 + 默认币种说明 = 151` 推导，避免 17—30 天行程在最终组装时才触发 Pydantic 上限错误。
+- 可复查测试：`tests/planner/test_graph.py` 覆盖顺序规划、局部修复、修复耗尽、预算定向修复、must-visit 修复、结构化失败、输出截断、30 天计划与 Context 预算预检；`test_validation.py` 覆盖计划硬规则。
+- 工程证据：完整 backend 393 passed、frontend 130 passed、Ruff check/format、frontend production build、bundle budget 与 `langgraph validate` 识别 2 个 Graph 全部通过。
+- 启动证据：Studio 实际日志为 `service=studio provider=glm model=glm-5.3-flash max_output_tokens=8192 source=dotenv api_key_configured=true`，证明运行进程使用的是预期 Provider 与配置来源。
+- 学到：有限修复必须同时限制“单日尝试次数”和“全局定向修复次数”；只靠 `recursion_limit` 无法表达业务上允许修复哪一天、为什么修复以及何时降级。
+- 学到：同一个输出可能先出现结构化非法、随后合法但违反预算，Node、条件边和校验器必须共享尝试计数，但各自的失败语义不能混用。
+- 学到：配置来源、模型能力和任务预算属于三个边界；显式记录最终解析值比继续猜测 `.env`、shell、IDE 或旧进程更可靠。
+- 面试向：我把逐日 LLM 生成与 Python 的预算、覆盖和活动密度校验结合成有限修复图，通过单日局部重试、全局定向替换和 warnings 终态控制成本与失败收敛；同时用显式配置来源和启动预检消除 Provider/预算漂移。
+- 明确不做：G5 `/api/v1` 持久化、G6 SSE 阶段事件、G7 Research、严格 MsgPack checkpoint 模块注册和跨供应商真实质量对比。
 
 ### A11 RAG 知识检索工具 — 后续
 
@@ -918,7 +1033,7 @@
 
 ## 下一步
 
-下一步进入 L0：建立 Legacy / LangGraph Runtime 边界与后端显式选择入口。仍以现有 Conversation、Provider、Tool/MCP、Trace 和 SSE 为稳定基础设施；A10.9—A10.12 暂停，UI-2、RAG 等后续能力不得阻塞 LangGraph V1 主线。
+下一步进入 G5：建立完整 `/api/v1/conversations` JSON API，把 Graph 结果接入 Conversation ownership、lease、AgentRun Trace、Message 持久化和事务边界。Graph 成功、澄清与失败必须有稳定的 HTTP/业务响应契约，不能把 Studio 依赖直接泄漏给客户端。
 
 后续顺序：
 
@@ -936,19 +1051,23 @@
 12. A9.3：Prompt Injection 与 groundedness — ✓
 13. A10：Agent Loop、限额、Trace、MCP 与 Eval — ✓（A10.1—A10.8）
 14. A10.8：固定 Agent Eval 回归集 — ✓
-15. L0—L8：LangGraph Travel Planner Agent V1 — 下一步（L0）
-16. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
-17. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
-18. A7.4.1：Runtime 一致性收尾 — 暂缓
-19. UI-1：Design Tokens 与可访问性基线 — ✓
-20. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
-21. A11：RAG 知识检索工具
-22. A12：Conversation 历史治理与高级压缩
-23. A13：长期记忆工具
-24. A14：Trip 权限、私有知识与写入工具
-25. A15：文件、协作与工程化
+15. G1：真实需求提取 Graph — ✓
+16. G2：确定性需求门禁与澄清 — ✓
+17. G3：可信需求后的基础行程生成与条件路由 — ✓
+18. G4：确定性计划校验与有限修复 — ✓
+19. G5：`/api/v1` Conversation JSON API 与 Graph 持久化 — 下一步
+20. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
+21. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
+22. A7.4.1：Runtime 一致性收尾 — 暂缓
+23. UI-1：Design Tokens 与可访问性基线 — ✓
+24. UI-2：响应式 App Shell 与移动导航 — 暂缓，LangGraph 主线后恢复
+25. A11：RAG 知识检索工具
+26. A12：Conversation 历史治理与高级压缩
+27. A13：长期记忆工具
+28. A14：Trip 权限、私有知识与写入工具
+29. A15：文件、协作与工程化
 
-Agent 核心能力不延后到文件上传和协作功能之后。每个 L/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
+Agent 核心能力不延后到文件上传和协作功能之后。每个 G/A 步骤在开始前由 /tutor 补充具体目标、验收和证据要求；验收通过后才更新为完成。
 
 测试环境：GitHub Actions 已覆盖前端 lint/unit/build 与后端 Ruff/migration/pytest；后续补 e2e、真实外部服务 smoke 与 eval 的分层依赖。生产数据库永远不参与测试。
 

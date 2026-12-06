@@ -39,11 +39,12 @@ from app.llm.contracts import (
     LlmPricing,
     LlmRequest,
     LlmResponse,
+    LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
-from app.llm.errors import LlmProviderError, LlmTimeoutError
+from app.llm.errors import LlmOutputTruncatedError, LlmProviderError, LlmTimeoutError
 
 DEFAULT_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
 TEST_CONTEXT = AgentRuntimeContext(
@@ -441,6 +442,23 @@ class SlowProvider:
         )
 
 
+class TruncatedStreamProvider:
+    model = "test-model"
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        raise AssertionError("truncated stream test must use stream")
+
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmTextDelta, None]:
+        yield LlmTextDelta(text="partial")
+        raise LlmOutputTruncatedError(
+            "Language model output was truncated",
+            usage=DEFAULT_USAGE,
+        )
+
+
 class BlockingProvider:
     model = "test-model"
 
@@ -516,6 +534,7 @@ async def test_agent_loop_direct_answer_uses_one_provider_call() -> None:
     assert tool.calls == []
     assert trace.steps == 1
     assert trace.usage == DEFAULT_USAGE
+    assert trace.model_responses[0].node == "agent_loop"
     assert trace.tool_calls == []
 
 
@@ -1293,6 +1312,28 @@ async def test_agent_loop_maps_total_deadline_to_llm_timeout(
     assert len(provider.requests) == 1
     assert trace.steps == 0
     assert trace.tool_calls == []
+
+
+@pytest.mark.anyio
+async def test_agent_loop_records_usage_before_propagating_stream_truncation() -> None:
+    trace = AgentRunTrace()
+    events, event_sink = make_event_sink()
+
+    with pytest.raises(LlmOutputTruncatedError):
+        await run_agent(
+            TruncatedStreamProvider(),
+            ToolRegistry([]),
+            make_request(),
+            max_steps=3,
+            max_total_tokens=1_000,
+            trace=trace,
+            event_sink=event_sink,
+        )
+
+    assert trace.steps == 1
+    assert trace.usage == DEFAULT_USAGE
+    assert [(event.step, event.node) for event in trace.model_responses] == [(1, "agent_loop")]
+    assert [event.text for event in events if isinstance(event, LlmTextDelta)] == ["partial"]
 
 
 @pytest.mark.anyio

@@ -29,9 +29,10 @@ from app.llm.contracts import (
     LlmModelResponseCompleted,
     LlmRequest,
     LlmResponse,
+    LlmTextDelta,
     LlmUsage,
 )
-from app.llm.errors import LlmProviderError
+from app.llm.errors import LlmOutputTruncatedError, LlmProviderError
 
 TEST_USAGE = LlmUsage(input_tokens=10, output_tokens=5)
 
@@ -238,6 +239,23 @@ class BlockingProvider:
                 message=LlmAssistantMessage(content="unreachable"),
                 usage=TEST_USAGE,
             )
+        )
+
+
+class TruncatedStreamProvider:
+    model = "test-model"
+
+    async def complete(self, request: LlmRequest) -> LlmResponse:
+        raise AssertionError("truncated stream lifecycle test must use stream")
+
+    async def stream(
+        self,
+        request: LlmRequest,
+    ) -> AsyncGenerator[LlmTextDelta, None]:
+        yield LlmTextDelta(text="partial")
+        raise LlmOutputTruncatedError(
+            "Language model output was truncated",
+            usage=TEST_USAGE,
         )
 
 
@@ -476,6 +494,33 @@ async def test_send_message_records_token_budget_failure(
     assert run.output_tokens == 30
     assert len(weather_tool.calls) == 1
     assert len(tool_calls) == 1
+    assert messages == []
+    await assert_lease_released(session_factory, conversation_id=conversation_id)
+
+
+@pytest.mark.anyio
+async def test_send_message_records_usage_for_truncated_stream(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, conversation_id = await persist_owner_and_conversation(session_factory)
+
+    async with session_factory() as session:
+        with pytest.raises(LlmOutputTruncatedError):
+            await send_message(
+                session,
+                TruncatedStreamProvider(),
+                user_id=user_id,
+                conversation_id=conversation_id,
+                content="截断测试",
+            )
+
+    run = await load_run(session_factory, conversation_id=conversation_id)
+    messages = await load_messages(session_factory, conversation_id=conversation_id)
+
+    assert run.status == "failed"
+    assert run.failure_code == "llm_provider_error"
+    assert run.input_tokens == TEST_USAGE.input_tokens
+    assert run.output_tokens == TEST_USAGE.output_tokens
     assert messages == []
     await assert_lease_released(session_factory, conversation_id=conversation_id)
 
