@@ -3,6 +3,28 @@ from typing import Any
 
 from app.llm.errors import LlmInvalidRequestError
 
+_UNSUPPORTED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "allOf",
+        "contains",
+        "contentSchema",
+        "dependentRequired",
+        "dependentSchemas",
+        "discriminator",
+        "if",
+        "else",
+        "maxContains",
+        "minContains",
+        "not",
+        "oneOf",
+        "patternProperties",
+        "prefixItems",
+        "propertyNames",
+        "then",
+        "unevaluatedProperties",
+    }
+)
+
 
 def to_strict_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
     strict_schema = deepcopy(schema)
@@ -18,17 +40,29 @@ def _normalize_strict_schema(schema: Any) -> None:
     if not isinstance(schema, dict):
         return
 
+    unsupported = _UNSUPPORTED_SCHEMA_KEYWORDS.intersection(schema)
+    if unsupported:
+        names = ", ".join(sorted(unsupported))
+        raise LlmInvalidRequestError(f"Unsupported strict JSON Schema keyword(s): {names}")
+
     schema.pop("default", None)
 
-    for keyword in ("anyOf", "oneOf", "allOf"):
-        variants = schema.get(keyword)
-        if isinstance(variants, list):
-            for variant in variants:
-                _normalize_strict_schema(variant)
+    variants = schema.get("anyOf")
+    if isinstance(variants, list):
+        for variant in variants:
+            _normalize_strict_schema(variant)
 
     items = schema.get("items")
+    if isinstance(items, list):
+        raise LlmInvalidRequestError("Tuple-style array schemas are not supported in strict mode")
     if isinstance(items, dict):
         _normalize_strict_schema(items)
+
+    additional_properties = schema.get("additionalProperties")
+    if isinstance(additional_properties, dict):
+        raise LlmInvalidRequestError("Dictionary/map schemas are not supported in strict mode")
+    if additional_properties not in (None, True, False):
+        raise LlmInvalidRequestError("additionalProperties must be a boolean in strict mode")
 
     definitions = schema.get("$defs")
     if isinstance(definitions, dict):

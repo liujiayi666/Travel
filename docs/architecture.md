@@ -67,7 +67,7 @@
 - SQLAlchemy 2：数据访问
 - Alembic：数据库迁移
 - PostgreSQL：业务数据
-- OpenAI Python SDK：LLM 调用；DeepSeek 默认走 Chat Completions，GLM / Gemini 可切换，OpenAI 走 Responses API（base_url + model 从环境变量读取）
+- OpenAI Python SDK：LLM 调用；DeepSeek、GLM、OpenAI 走 Responses API，Gemini 走 Chat Completions（base_url + model 从环境变量读取）
 - LangGraph：Travel Planner V1 的工作流编排与执行状态，已安装，自 G1 开始使用；不替代 Provider、Tool/MCP、业务数据库或 SSE 协议
 - pytest：后端测试
 
@@ -158,9 +158,9 @@ app/
     structured_schema.py
                         JSON Schema 的 strict 兼容转换
     openai_compatible_provider.py
-                        DeepSeek / GLM / Gemini Chat Completions 适配层
+                        Gemini Chat Completions 适配层，也兼容其他 Chat endpoint
     openai_responses_provider.py
-                        OpenAI Responses Item、工具与结构化输出适配层
+                        DeepSeek / GLM / OpenAI Responses Item、工具与结构化输出适配层
 ```
 
 API 层负责 HTTP；Service 层负责业务规则、所有权、并发租约和最终消息持久化；Repository 或数据访问层负责数据库；Provider 层负责外部模型服务；LangGraph 只负责一次规划任务内的编排和执行状态。不要把所有逻辑放进 FastAPI route function，也不要把 LangGraph State 当作业务数据库。
@@ -722,8 +722,8 @@ API 和 LangGraph Studio 使用同一个 `ResolvedLlmConfig` 解析函数。API 
 
 Provider 使用两条明确协议路径，不能把二者混成同一种结果：
 
-- Chat Completions Provider：DeepSeek、GLM、Gemini 继续使用现有 messages + function calling。
-- Responses Provider：OpenAI 使用应用自有 Item 输入、`store=false` 和 run-local reasoning continuation。
+- Responses Provider：DeepSeek、GLM、OpenAI 使用应用自有 Item 输入、`store=false` 和 run-local reasoning continuation；GLM base URL 为 `https://open.bigmodel.cn/api/v1`。
+- Chat Completions Provider：Gemini 继续使用 messages + function calling。
 
 工具与结构化结果分别遵循：
 

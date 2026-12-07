@@ -77,5 +77,5 @@ If there are no findings, state "No actionable findings." Mention important test
 ## 常用命令（默认由用户执行；明确委托时 Codex 可代办）
 
 - 数据库：`docker compose up -d`
-- 后端：`cd backend && uv sync && uv run uvicorn app.main:app --reload`；测试 `uv run pytest`；lint `uv run ruff check .`
+- 后端：`cd backend && uv sync && uv run uvicorn app.main:app --reload`；测试 `uv run pytest`；lint `uv run ruff check .`；类型检查 `uv run pyright app tests`
 - 前端：`cd frontend && npm install && npm run dev`

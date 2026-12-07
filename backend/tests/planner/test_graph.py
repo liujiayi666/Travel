@@ -225,7 +225,11 @@ async def test_graph_plans_days_sequentially_and_assembles_with_python() -> None
         4096,
         4096,
     ]
-    assert [request.structured_output.name for request in provider.requests] == [
+    output_names: list[str] = []
+    for request in provider.requests:
+        assert request.structured_output is not None
+        output_names.append(request.structured_output.name)
+    assert output_names == [
         TRAVEL_REQUEST_OUTPUT.name,
         DAY_PLAN_OUTPUT.name,
         DAY_PLAN_OUTPUT.name,

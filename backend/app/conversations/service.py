@@ -287,6 +287,28 @@ def to_llm_history_message(message: Message) -> LlmMessage:
     return LlmMessage(role=role, content=message.content)
 
 
+def bound_llm_history(
+    history: Sequence[LlmMessage],
+    *,
+    max_chars: int,
+) -> tuple[LlmMessage, ...]:
+    if max_chars < 0:
+        raise ValueError("max_chars must not be negative")
+
+    remaining = max_chars
+    selected: list[LlmMessage] = []
+
+    for message in reversed(history):
+        message_cost = len(message.content)
+        if message_cost > remaining:
+            break
+        selected.append(message)
+        remaining -= message_cost
+
+    selected.reverse()
+    return tuple(selected)
+
+
 def build_context(
     *,
     history: Sequence[Message | LlmMessage],

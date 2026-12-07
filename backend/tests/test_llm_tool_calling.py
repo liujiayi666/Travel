@@ -49,9 +49,12 @@ def test_chat_tool_maps_strict_function_schema() -> None:
 
     converted = to_sdk_tool(tool)
 
-    assert converted["function"]["strict"] is True
-    assert converted["function"]["parameters"]["additionalProperties"] is False
-    assert converted["function"]["parameters"]["required"] == ["destination"]
+    function = converted["function"]
+    assert function.get("strict") is True
+    parameters = function.get("parameters")
+    assert isinstance(parameters, dict)
+    assert parameters["additionalProperties"] is False
+    assert parameters["required"] == ["destination"]
 
 
 def make_streaming_chunk(

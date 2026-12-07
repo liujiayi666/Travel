@@ -4,7 +4,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,7 @@ from app.agent.trace import AgentRunTrace
 from app.agent.trace_service import create_agent_run
 from app.conversations.models import Message
 from app.conversations.service import (
+    bound_llm_history,
     failure_code,
     persist_cancelled_run_safely,
     persist_exchange,
@@ -32,6 +33,7 @@ from app.planner.models import (
     TravelPlan,
     ValidationIssue,
 )
+from app.planner.state import TravelState
 
 logger = logging.getLogger(__name__)
 type PlanningStatus = Literal[
@@ -100,15 +102,24 @@ async def send_planner_message(
             timezone=prepared.runtime_context.timezone,
             trace=trace,
             planner_settings=planner_settings,
-            history=prepared.history,
+            history=bound_llm_history(
+                prepared.history,
+                max_chars=max(
+                    0,
+                    settings.chat_context_max_chars - len(content),
+                ),
+            ),
             max_total_tokens=settings.agent_max_total_tokens,
         )
 
         async with asyncio.timeout(settings.agent_run_timeout):
-            state = await travel_planner_graph.ainvoke(
+            raw_state = await travel_planner_graph.ainvoke(
                 {"user_message": content},
                 context=context,
             )
+        if not isinstance(raw_state, dict):
+            raise TypeError("Planner graph returned an invalid state container")
+        state = cast(TravelState, raw_state)
 
         status, message, plan, assumptions, warnings = _map_terminal_state(state)
         duration_ms = _elapsed_ms(started_monotonic)
@@ -201,7 +212,7 @@ async def send_planner_message(
 
 
 def _map_terminal_state(
-    state: dict[str, object],
+    state: TravelState,
 ) -> tuple[
     PlanningStatus,
     LlmAssistantMessage,
@@ -217,14 +228,8 @@ def _map_terminal_state(
     if not isinstance(requirements, RequirementGateResult):
         raise TypeError("Planner graph completed without requirement results")
 
-    if requirements.status == "needs_clarification":
-        status: PlanningStatus = "needs_clarification"
-    else:
-        plan_issues = state.get("plan_issues", ())
-        day_issues = state.get("current_day_issues", ())
-        has_warnings = bool(plan_issues or day_issues)
-        status = "completed_with_warnings" if has_warnings else "completed"
-
+    plan_issues = state.get("plan_issues", ())
+    day_issues = state.get("current_day_issues", ())
     plan = state.get("plan")
     if plan is not None and not isinstance(plan, TravelPlan):
         raise RuntimeError("Planner graph returned an invalid TravelPlan")
@@ -232,10 +237,14 @@ def _map_terminal_state(
     warnings = _dedupe_issues(
         (
             *requirements.warnings,
-            *state.get("plan_issues", ()),
-            *state.get("current_day_issues", ()),
+            *plan_issues,
+            *day_issues,
         )
     )
+    if requirements.status == "needs_clarification":
+        status: PlanningStatus = "needs_clarification"
+    else:
+        status = "completed_with_warnings" if warnings else "completed"
 
     return (
         status,

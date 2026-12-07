@@ -26,6 +26,7 @@ dependencies = [
 dev = [
     "langgraph-cli[inmem]>=0.4.45",
     "mcp[cli]>=2.3.0",
+    "pyright>=1.1.400",
     "pytest>=8",
     "ruff>=0.8",
 ]
@@ -49,3 +50,11 @@ skip-magic-trailing-comma = false
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.pyright]
+include = ["app", "tests"]
+exclude = [".venv", "artifacts"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+typeCheckingMode = "standard"

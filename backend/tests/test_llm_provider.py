@@ -178,7 +178,9 @@ async def test_provider_uses_request_task_output_budget() -> None:
         )
     )
 
-    call = create.await_args.kwargs
+    await_args = create.await_args
+    assert await_args is not None
+    call = await_args.kwargs
     assert call["max_tokens"] == 256
 
 

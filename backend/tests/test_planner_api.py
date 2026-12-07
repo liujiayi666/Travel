@@ -41,6 +41,7 @@ def completed_state(
     message: str,
     *,
     warnings: tuple[ValidationIssue, ...] = (),
+    requirement_warnings: tuple[ValidationIssue, ...] = (),
 ) -> dict[str, object]:
     return {
         "final_message": message,
@@ -52,7 +53,7 @@ def completed_state(
                     message="使用应用默认天数。",
                 ),
             ),
-            warnings=(),
+            warnings=requirement_warnings,
             issues=(),
             clarification_question=None,
             status="request_ready",
@@ -280,6 +281,47 @@ async def test_planner_api_returns_warning_status(
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天，预算 100"},
+            headers={"origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "completed_with_warnings"
+    assert body["warnings"] == [issue.model_dump(mode="json")]
+
+
+@pytest.mark.anyio
+async def test_planner_api_requirement_warnings_set_warning_status(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.planner import service as planner_service
+
+    issue = ValidationIssue(
+        code="provider_quality_warning",
+        message="Provider returned a non-blocking quality warning.",
+    )
+    monkeypatch.setattr(
+        planner_service.travel_planner_graph,
+        "ainvoke",
+        AsyncMock(
+            return_value=completed_state(
+                "旅行计划",
+                requirement_warnings=(issue,),
+            )
+        ),
+    )
+
+    async with session_factory() as session:
+        user = make_user()
+        conversation = Conversation(user_id=user.id, title="计划")
+        session.add_all([user, conversation])
+        await session.commit()
+
+    async with make_client(session_factory, user_id=user.id) as client:
+        response = await client.post(
+            f"/api/v1/conversations/{conversation.id}/messages",
+            json={"content": "杭州两天"},
             headers={"origin": settings.frontend_origin},
         )
 

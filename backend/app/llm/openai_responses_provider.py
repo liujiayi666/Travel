@@ -110,6 +110,14 @@ class OpenAIResponsesProvider:
                         yield LlmTextDelta(text=delta)
                     continue
 
+                if event_type == "response.refusal.delta":
+                    delta = _field(event, "delta")
+                    if not isinstance(delta, str):
+                        raise LlmProviderError("Responses refusal delta contains invalid text")
+                    if request.structured_output is None and delta:
+                        yield LlmTextDelta(text=delta)
+                    continue
+
                 if event_type == "response.completed":
                     completed_response = _parse_response(
                         _field(event, "response"),
@@ -309,7 +317,10 @@ def _parse_response(
             continue
 
         if item_type == "message":
-            text = _parse_message_text(upstream_item)
+            text = _parse_message_text(
+                upstream_item,
+                structured_output=structured_output is not None,
+            )
             if not text:
                 continue
 
@@ -375,7 +386,11 @@ def _parse_response(
     )
 
 
-def _parse_message_text(item: Any) -> str:
+def _parse_message_text(
+    item: Any,
+    *,
+    structured_output: bool,
+) -> str:
     content = _field(item, "content")
     if not isinstance(content, (list, tuple)):
         raise LlmProviderError("Responses message contains invalid content")
@@ -392,7 +407,12 @@ def _parse_message_text(item: Any) -> str:
             continue
 
         if part_type == "refusal":
-            raise LlmProviderError("Language model refused the request")
+            if structured_output:
+                raise LlmProviderError("Language model refused the structured output request")
+            refusal = _field(part, "refusal")
+            if isinstance(refusal, str):
+                text_parts.append(refusal)
+            continue
 
         raise LlmProviderError(f"Unsupported Responses message content: {part_type!r}")
 

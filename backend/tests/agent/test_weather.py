@@ -759,7 +759,7 @@ def test_settings_validate_timeout_layering(
     expected_message: str,
 ) -> None:
     with pytest.raises(ValidationError, match=expected_message):
-        Settings(**settings_kwargs)
+        Settings.model_validate(settings_kwargs)
 
 
 def test_default_tool_timeout_covers_two_sequential_retry_paths() -> None:

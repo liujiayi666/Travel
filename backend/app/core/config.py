@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     glm_api_key: SecretStr | None = None
     glm_model: str = "glm-5.3-flash"
-    glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    glm_base_url: str = "https://open.bigmodel.cn/api/v1"
     glm_max_token: int = 8192
 
     gemini_api_key: SecretStr | None = None

@@ -647,9 +647,11 @@ async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
     follow_up = provider.requests[1].items
     assert isinstance(follow_up[-3], LlmToolCallsMessage)
     assert follow_up[-3].tool_calls == (first_call, second_call)
-    assert isinstance(follow_up[-2], LlmToolResultMessage)
-    assert isinstance(follow_up[-1], LlmToolResultMessage)
-    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+    first_result = follow_up[-2]
+    second_result = follow_up[-1]
+    assert isinstance(first_result, LlmToolResultMessage)
+    assert isinstance(second_result, LlmToolResultMessage)
+    assert [first_result.tool_result.call_id, second_result.tool_result.call_id] == [
         first_call.id,
         second_call.id,
     ]
@@ -831,9 +833,11 @@ async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None
     follow_up = provider.requests[1].items
     assert isinstance(follow_up[-3], LlmToolCallsMessage)
     assert follow_up[-3].tool_calls == (first_call, second_call)
-    assert isinstance(follow_up[-2], LlmToolResultMessage)
-    assert isinstance(follow_up[-1], LlmToolResultMessage)
-    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+    first_result = follow_up[-2]
+    second_result = follow_up[-1]
+    assert isinstance(first_result, LlmToolResultMessage)
+    assert isinstance(second_result, LlmToolResultMessage)
+    assert [first_result.tool_result.call_id, second_result.tool_result.call_id] == [
         first_call.id,
         second_call.id,
     ]

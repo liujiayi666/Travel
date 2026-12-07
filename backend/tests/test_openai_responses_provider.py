@@ -1,8 +1,10 @@
 import json
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from openai import AsyncOpenAI
 
 from app.agent.contracts import ToolDefinition
 from app.llm.contracts import (
@@ -104,13 +106,22 @@ class FakeReasoningItem:
         }
 
 
-def make_client(create_result: object) -> tuple[object, AsyncMock]:
+def make_client(create_result: object) -> tuple[AsyncOpenAI, AsyncMock]:
     create = AsyncMock(return_value=create_result)
-    return SimpleNamespace(responses=SimpleNamespace(create=create)), create
+    return cast(
+        AsyncOpenAI,
+        SimpleNamespace(responses=SimpleNamespace(create=create)),
+    ), create
 
 
-def make_provider(client: object) -> OpenAIResponsesProvider:
+def make_provider(client: AsyncOpenAI) -> OpenAIResponsesProvider:
     return OpenAIResponsesProvider(client, "test-model", max_tokens=1000)
+
+
+def get_await_args(create: AsyncMock):
+    await_args = create.await_args
+    assert await_args is not None
+    return await_args
 
 
 def make_message(
@@ -186,7 +197,7 @@ async def test_complete_maps_text_and_closes_request_contract() -> None:
 
     assert response.message is not None
     assert response.message.content == "杭州适合周末。"
-    arguments = create.await_args.kwargs
+    arguments = get_await_args(create).kwargs
     assert arguments["store"] is False
     assert arguments["include"] == ["reasoning.encrypted_content"]
     assert arguments["max_output_tokens"] == 512
@@ -217,7 +228,7 @@ async def test_strict_function_tool_uses_normalized_schema() -> None:
 
     assert response.message is None
     assert response.tool_calls[0].name == "submit_travel_request"
-    tool = create.await_args.kwargs["tools"][0]
+    tool = get_await_args(create).kwargs["tools"][0]
     assert tool["strict"] is True
     assert_strict_schema(tool["parameters"])
 
@@ -263,10 +274,34 @@ async def test_structured_output_uses_text_format_and_returns_data() -> None:
     assert response.message is None
     assert response.structured_output is not None
     assert response.structured_output.data == VALID_TRAVEL_REQUEST
-    arguments = create.await_args.kwargs
+    arguments = get_await_args(create).kwargs
     assert "tools" not in arguments
     assert arguments["text"]["format"]["strict"] is True
     assert_strict_schema(arguments["text"]["format"]["schema"])
+
+
+@pytest.mark.anyio
+async def test_refusal_is_returned_as_assistant_text() -> None:
+    refusal = SimpleNamespace(
+        type="message",
+        role="assistant",
+        phase="final_answer",
+        content=[
+            SimpleNamespace(
+                type="refusal",
+                refusal="I can't help with that request.",
+            )
+        ],
+    )
+    client, _ = make_client(make_response([refusal]))
+    provider = make_provider(client)
+
+    response = await provider.complete(
+        LlmRequest(items=(LlmMessage(role="user", content="危险请求"),))
+    )
+
+    assert response.message is not None
+    assert response.message.content == "I can't help with that request."
 
 
 @pytest.mark.anyio
@@ -325,6 +360,49 @@ async def test_stream_emits_text_delta_and_completed_response() -> None:
     ]
     assert len([event for event in events if isinstance(event, LlmModelResponseCompleted)]) == 1
     assert stream.closed is True
+
+
+@pytest.mark.anyio
+async def test_stream_emits_refusal_delta() -> None:
+    refusal = SimpleNamespace(
+        type="message",
+        role="assistant",
+        phase="final_answer",
+        content=[
+            SimpleNamespace(
+                type="refusal",
+                refusal="I can't help with that request.",
+            )
+        ],
+    )
+    completed = make_response([refusal])
+    stream = FakeAsyncStream(
+        [
+            SimpleNamespace(
+                type="response.refusal.delta",
+                delta="I can't help",
+            ),
+            SimpleNamespace(
+                type="response.refusal.delta",
+                delta=" with that request.",
+            ),
+            SimpleNamespace(type="response.completed", response=completed),
+        ]
+    )
+    client, _ = make_client(stream)
+    provider = make_provider(client)
+
+    events = [
+        event
+        async for event in provider.stream(
+            LlmRequest(items=(LlmMessage(role="user", content="危险请求"),))
+        )
+    ]
+
+    assert [event.text for event in events if isinstance(event, LlmTextDelta)] == [
+        "I can't help",
+        " with that request.",
+    ]
 
 
 @pytest.mark.anyio
@@ -406,7 +484,10 @@ async def test_chat_provider_uses_json_object_for_structured_output() -> None:
     )
     create = AsyncMock(return_value=completion)
     provider = OpenAICompatibleProvider(
-        SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))),
+        cast(
+            AsyncOpenAI,
+            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))),
+        ),
         "test-model",
         max_tokens=1000,
     )
@@ -423,7 +504,7 @@ async def test_chat_provider_uses_json_object_for_structured_output() -> None:
 
     assert response.structured_output is not None
     assert response.structured_output.data == VALID_TRAVEL_REQUEST
-    arguments = create.await_args.kwargs
+    arguments = get_await_args(create).kwargs
     assert arguments["response_format"] == {"type": "json_object"}
     assert any(
         "JSON Schema" in message["content"]
