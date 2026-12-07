@@ -108,7 +108,7 @@ def test_llm_request_requires_tools_for_required_tool_choice() -> None:
         match="required tool choice requires at least one tool",
     ):
         LlmRequest(
-            messages=[LlmMessage(role="user", content="plan")],
+            items=[LlmMessage(role="user", content="plan")],
             tool_choice="required",
         )
 
@@ -117,7 +117,7 @@ def test_llm_request_requires_tools_for_required_tool_choice() -> None:
 def test_llm_request_rejects_invalid_temperature(temperature: float) -> None:
     with pytest.raises(ValueError, match="temperature must be between 0 and 2"):
         LlmRequest(
-            messages=[LlmMessage(role="user", content="plan")],
+            items=[LlmMessage(role="user", content="plan")],
             temperature=temperature,
         )
 
@@ -125,6 +125,6 @@ def test_llm_request_rejects_invalid_temperature(temperature: float) -> None:
 def test_llm_request_rejects_non_positive_output_budget() -> None:
     with pytest.raises(ValueError, match="max_output_tokens must be positive"):
         LlmRequest(
-            messages=[LlmMessage(role="user", content="plan")],
+            items=[LlmMessage(role="user", content="plan")],
             max_output_tokens=0,
         )

@@ -1,17 +1,18 @@
 from pydantic import BaseModel, ValidationError
 
-from app.agent.contracts import ToolDefinition
-from app.llm.contracts import LlmResponse
+from app.llm.contracts import LlmResponse, LlmStructuredOutputSpec
 from app.planner.models import DayPlanDraft, TravelRequestDraft
 
-SUBMIT_TRAVEL_REQUEST = ToolDefinition(
-    name="submit_travel_request",
-    description=(
-        "Submit the structured travel requirements extracted from the "
-        "conversation. Do not invent values that the user did not provide. "
-        "Mark destination_ambiguous when the primary destination is unclear."
-    ),
-    parameters=TravelRequestDraft.model_json_schema(),
+TRAVEL_REQUEST_OUTPUT = LlmStructuredOutputSpec(
+    name="travel_request",
+    description="Validated input fields for one travel planning request.",
+    json_schema=TravelRequestDraft.model_json_schema(),
+)
+
+DAY_PLAN_OUTPUT = LlmStructuredOutputSpec(
+    name="day_plan",
+    description="One itinerary day with activities and estimated cost items.",
+    json_schema=DayPlanDraft.model_json_schema(),
 )
 
 
@@ -19,48 +20,38 @@ class StructuredOutputError(RuntimeError):
     code = "structured_output_invalid"
 
 
-def parse_structured_tool_call[ModelT: BaseModel](
+def parse_structured_output[ModelT: BaseModel](
     response: LlmResponse,
     *,
-    expected_tool_name: str,
+    expected_name: str,
     model_type: type[ModelT],
 ) -> ModelT:
-    # Structured output is one submission, not a multi-tool execution batch.
-    if response.message is not None or len(response.tool_calls) != 1:
-        raise StructuredOutputError("Expected exactly one structured tool call")
+    if response.structured_output is None:
+        raise StructuredOutputError(f"Expected structured output {expected_name}")
 
-    call = response.tool_calls[0]
-    if call.name != expected_tool_name:
-        raise StructuredOutputError(f"Expected tool {expected_tool_name}, received {call.name}")
+    result = response.structured_output
+    if result.name != expected_name:
+        raise StructuredOutputError(
+            f"Expected structured output {expected_name}, received {result.name}"
+        )
 
     try:
-        return model_type.model_validate(call.arguments)
+        return model_type.model_validate(result.data)
     except ValidationError as exc:
-        raise StructuredOutputError(f"Invalid arguments for tool {expected_tool_name}") from exc
+        raise StructuredOutputError(f"Invalid structured output for {expected_name}") from exc
 
 
 def parse_travel_request_draft(response: LlmResponse) -> TravelRequestDraft:
-    return parse_structured_tool_call(
+    return parse_structured_output(
         response,
-        expected_tool_name=SUBMIT_TRAVEL_REQUEST.name,
+        expected_name=TRAVEL_REQUEST_OUTPUT.name,
         model_type=TravelRequestDraft,
     )
 
 
-SUBMIT_DAY_PLAN = ToolDefinition(
-    name="submit_day_plan",
-    description=(
-        "Submit exactly one structured itinerary day and its estimated cost "
-        "items. Do not return day numbers, dates, currency, or a total because "
-        "deterministic code will assign them."
-    ),
-    parameters=DayPlanDraft.model_json_schema(),
-)
-
-
 def parse_day_plan_draft(response: LlmResponse) -> DayPlanDraft:
-    return parse_structured_tool_call(
+    return parse_structured_output(
         response,
-        expected_tool_name=SUBMIT_DAY_PLAN.name,
+        expected_name=DAY_PLAN_OUTPUT.name,
         model_type=DayPlanDraft,
     )

@@ -7,7 +7,8 @@ from pydantic import SecretStr
 
 from app.core.config import ConfigurationSource, Settings, settings
 
-ProviderName = Literal["deepseek", "glm", "gemini"]
+ProviderName = Literal["deepseek", "glm", "gemini", "openai"]
+LlmTransport = Literal["chat_completions", "responses"]
 RuntimeService = Literal["api", "studio"]
 
 logger = logging.getLogger("travel.runtime_config")
@@ -22,6 +23,7 @@ if not logger.handlers:
 @dataclass(frozen=True, slots=True)
 class ResolvedLlmConfig:
     provider: ProviderName
+    transport: LlmTransport
     model: str
     base_url: str
     api_key: SecretStr
@@ -36,6 +38,7 @@ class ResolvedLlmConfig:
         dotenv_path = self.dotenv_path or "none"
         return (
             f"provider={self.provider} "
+            f"transport={self.transport} "
             f"model={self.model} "
             f"max_output_tokens={self.max_output_tokens} "
             f"source={self.source} "
@@ -46,6 +49,7 @@ class ResolvedLlmConfig:
     def log_fields(self) -> dict[str, str | int | bool]:
         return {
             "provider": self.provider,
+            "transport": self.transport,
             "model": self.model,
             "max_output_tokens": self.max_output_tokens,
             "source": self.source,
@@ -103,6 +107,7 @@ def resolve_llm_config(config: Settings = settings) -> ResolvedLlmConfig | None:
                 return None
             return ResolvedLlmConfig(
                 provider="deepseek",
+                transport="responses",
                 model=config.deepseek_model,
                 base_url=config.deepseek_base_url,
                 api_key=api_key,
@@ -118,6 +123,7 @@ def resolve_llm_config(config: Settings = settings) -> ResolvedLlmConfig | None:
                 return None
             return ResolvedLlmConfig(
                 provider="glm",
+                transport="responses",
                 model=config.glm_model,
                 base_url=config.glm_base_url,
                 api_key=api_key,
@@ -133,6 +139,7 @@ def resolve_llm_config(config: Settings = settings) -> ResolvedLlmConfig | None:
                 return None
             return ResolvedLlmConfig(
                 provider="gemini",
+                transport="chat_completions",
                 model=config.gemini_model,
                 base_url=config.gemini_base_url,
                 api_key=api_key,
@@ -142,6 +149,22 @@ def resolve_llm_config(config: Settings = settings) -> ResolvedLlmConfig | None:
                 source=config.configuration_source,
                 dotenv_path=str(config.dotenv_path) if config.dotenv_path is not None else None,
                 reconcile_output_tokens_with_total=True,
+            )
+        case "openai":
+            api_key = _configured_api_key(config.openai_api_key)
+            if api_key is None:
+                return None
+            return ResolvedLlmConfig(
+                provider="openai",
+                transport="responses",
+                model=config.openai_model,
+                base_url=config.openai_base_url,
+                api_key=api_key,
+                max_output_tokens=config.openai_max_token,
+                timeout=config.llm_timeout,
+                max_retries=config.llm_max_retries,
+                source=config.configuration_source,
+                dotenv_path=str(config.dotenv_path) if config.dotenv_path is not None else None,
             )
         case _:
             return None

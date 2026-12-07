@@ -6,6 +6,7 @@ from openai import AsyncOpenAI
 from app.llm.contracts import LlmProvider
 from app.llm.errors import LlmNotConfiguredError
 from app.llm.openai_compatible_provider import OpenAICompatibleProvider
+from app.llm.openai_responses_provider import OpenAIResponsesProvider
 from app.llm.runtime_config import (
     ResolvedLlmConfig,
     RuntimeService,
@@ -37,12 +38,20 @@ def create_llm_runtime(
         timeout=resolved.timeout,
         max_retries=resolved.max_retries,
     )
-    provider = OpenAICompatibleProvider(
-        client,
-        resolved.model,
-        max_tokens=resolved.max_output_tokens,
-        reconcile_output_tokens_with_total=(resolved.reconcile_output_tokens_with_total),
-    )
+    provider: LlmProvider
+    if resolved.transport == "responses":
+        provider = OpenAIResponsesProvider(
+            client,
+            resolved.model,
+            max_tokens=resolved.max_output_tokens,
+        )
+    else:
+        provider = OpenAICompatibleProvider(
+            client,
+            resolved.model,
+            max_tokens=resolved.max_output_tokens,
+            reconcile_output_tokens_with_total=(resolved.reconcile_output_tokens_with_total),
+        )
     return LlmRuntime(provider=provider, client=client)
 
 

@@ -621,7 +621,7 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
     conversation = Conversation(user_id=user_id, title="Stopped stream")
     prepared = PreparedMessageStream(
         conversation=conversation,
-        request=LlmRequest(messages=[LlmMessage(role="user", content="杭州玩两天")]),
+        request=LlmRequest(items=[LlmMessage(role="user", content="杭州玩两天")]),
         content="杭州玩两天",
         lease_token=uuid.uuid4(),
         runtime_context=AgentRuntimeContext(

@@ -26,14 +26,13 @@ from app.agent.trace import AgentRunTrace
 from app.core.config import settings
 from app.llm.contracts import (
     LlmAssistantMessage,
-    LlmContextMessage,
+    LlmContextItem,
     LlmModelResponseCompleted,
     LlmPricing,
     LlmProvider,
     LlmRequest,
     LlmResponse,
     LlmTextDelta,
-    LlmToolCallsMessage,
     LlmToolResultMessage,
     LlmUsage,
 )
@@ -388,7 +387,7 @@ async def run_agent(
     if max_tool_calls_per_step < 1:
         raise ValueError("max_tool_calls_per_step must be at least 1")
 
-    messages: list[LlmContextMessage] = list(request.messages)
+    items: list[LlmContextItem] = list(request.items)
     usage = LlmUsage(input_tokens=0, output_tokens=0)
 
     try:
@@ -400,7 +399,7 @@ async def run_agent(
                     async with aclosing(
                         provider.stream(
                             LlmRequest(
-                                messages=tuple(messages),
+                                items=tuple(items),
                                 tools=registry.definitions,
                             )
                         )
@@ -574,8 +573,8 @@ async def run_agent(
                         event_sink=event_sink,
                     )
 
-                messages.append(LlmToolCallsMessage(tool_calls=tool_calls))
-                messages.extend(LlmToolResultMessage(tool_result=result) for result in tool_results)
+                items.extend(response.output_items)
+                items.extend(LlmToolResultMessage(tool_result=result) for result in tool_results)
         raise AssertionError("agent loop exited without a terminal state")
     except TimeoutError as exc:
         raise LlmTimeoutError("Agent run timed out") from exc

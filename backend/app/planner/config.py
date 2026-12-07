@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field
 
 from app.planner.models import (
@@ -13,6 +15,11 @@ MAX_PLANNING_ATTEMPTS = 3
 MAX_PLAN_REPAIRS = 2
 MIN_TASK_OUTPUT_TOKENS = 256
 MAX_TASK_OUTPUT_TOKENS = 8192
+type PlannerModelNode = Literal["analyze_requirements", "plan_day"]
+PLANNER_MODEL_NODES: tuple[PlannerModelNode, ...] = (
+    "analyze_requirements",
+    "plan_day",
+)
 
 
 class PlannerSettings(DomainModel):
@@ -52,20 +59,26 @@ class PlannerSettings(DomainModel):
                 f"{MIN_TASK_OUTPUT_TOKENS}, got {provider_max_output_tokens}"
             )
 
-        requested_budgets = {
-            "analysis_max_output_tokens": self.analysis_max_output_tokens,
-            "day_plan_max_output_tokens": self.day_plan_max_output_tokens,
-        }
+        requested_budgets = {node: self.output_token_limit(node) for node in PLANNER_MODEL_NODES}
         invalid_budgets = {
-            field: budget
-            for field, budget in requested_budgets.items()
+            node: budget
+            for node, budget in requested_budgets.items()
             if budget > provider_max_output_tokens
         }
         if invalid_budgets:
-            details = ", ".join(f"{field}={budget}" for field, budget in invalid_budgets.items())
+            details = ", ".join(f"{node}={budget}" for node, budget in invalid_budgets.items())
             raise ValueError(
                 f"{details} exceed provider max_output_tokens={provider_max_output_tokens}"
             )
+
+    def output_token_limit(self, node: PlannerModelNode) -> int:
+        match node:
+            case "analyze_requirements":
+                return self.analysis_max_output_tokens
+            case "plan_day":
+                return self.day_plan_max_output_tokens
+            case _:
+                raise ValueError(f"Unsupported planner model node: {node}")
 
 
 planner_settings = PlannerSettings()

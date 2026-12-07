@@ -105,6 +105,32 @@ def test_settings_accept_gemini_provider_configuration() -> None:
     assert gemini_settings.gemini_max_token == 987
 
 
+def test_create_openai_runtime_uses_responses_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "openai_base_url", "https://openai.example/v1")
+    monkeypatch.setattr(settings, "openai_model", "test-responses-model")
+    monkeypatch.setattr(settings, "openai_max_token", 777)
+
+    captured: dict = {}
+
+    def fake_async_openai(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(llm_dependencies, "AsyncOpenAI", fake_async_openai)
+
+    runtime = llm_dependencies.create_llm_runtime()
+
+    assert runtime is not None
+    assert isinstance(runtime.provider, llm_dependencies.OpenAIResponsesProvider)
+    assert runtime.provider.model == "test-responses-model"
+    assert runtime.provider.max_tokens == 777
+    assert captured["base_url"] == "https://openai.example/v1"
+
+
 @pytest.mark.parametrize(
     ("provider_name", "key_field"),
     [

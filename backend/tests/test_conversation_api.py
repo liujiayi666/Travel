@@ -1468,7 +1468,7 @@ async def test_send_message_returns_only_new_assistant_reply(
     ]
     assert conversations_response.json()[0]["title"] == FIRST_MESSAGE
     assert len(provider.requests) == 2
-    assert text_message_pairs(provider.requests[-1].messages[1:]) == [
+    assert text_message_pairs(provider.requests[-1].items[1:]) == [
         ("user", FIRST_MESSAGE),
         ("assistant", FIRST_REPLY),
         ("user", FOLLOW_UP_CONTENT),
@@ -1509,8 +1509,8 @@ async def test_send_message_executes_weather_tool_and_persists_final_exchange(
     assert len(weather_tool.calls) == 1
     assert provider.requests[0].tools == (WEATHER_DEFINITION,)
     assert provider.requests[1].tools == (WEATHER_DEFINITION,)
-    assert isinstance(provider.requests[1].messages[-2], LlmToolCallsMessage)
-    assert isinstance(provider.requests[1].messages[-1], LlmToolResultMessage)
+    assert isinstance(provider.requests[1].items[-2], LlmToolCallsMessage)
+    assert isinstance(provider.requests[1].items[-1], LlmToolResultMessage)
     assert weather_tool.calls[0].id == "call_weather_1"
     assert [
         (message["role"], message["content"]) for message in message_items(history_response)
@@ -1565,8 +1565,8 @@ async def test_send_message_executes_mcp_tool_and_persists_final_exchange(
         )
     ]
 
-    tool_call_message = provider.requests[1].messages[-2]
-    tool_result_message = provider.requests[1].messages[-1]
+    tool_call_message = provider.requests[1].items[-2]
+    tool_result_message = provider.requests[1].items[-1]
     assert isinstance(tool_call_message, LlmToolCallsMessage)
     assert isinstance(tool_result_message, LlmToolResultMessage)
     assert tool_call_message.tool_calls == (
@@ -1631,7 +1631,7 @@ async def test_mcp_tool_business_error_is_recoverable_by_model(
     assert response.status_code == 200
     assert response.json()["message"]["content"] == MCP_PLACES_DEGRADED_REPLY
     assert len(provider.requests) == 2
-    tool_result_message = provider.requests[1].messages[-1]
+    tool_result_message = provider.requests[1].items[-1]
     assert isinstance(tool_result_message, LlmToolResultMessage)
     assert tool_result_message.tool_result.status == "error"
     assert tool_result_message.tool_result.error_code == "mcp_tool_error"
@@ -1974,7 +1974,7 @@ async def test_recoverable_tool_error_returns_degraded_answer_and_persists_excha
     assert len(provider.requests) == 2
     assert len(weather_tool.calls) == 1
 
-    tool_result_message = provider.requests[1].messages[-1]
+    tool_result_message = provider.requests[1].items[-1]
     assert isinstance(tool_result_message, LlmToolResultMessage)
     assert tool_result_message.tool_result.status == "error"
     assert tool_result_message.tool_result.error_code == "weather_location_not_found"
@@ -2037,7 +2037,7 @@ async def test_tool_result_injection_cannot_execute_second_tool_or_persist_messa
     assert provider.requests[1].tools == (WEATHER_DEFINITION,)
     assert len(weather_tool.calls) == 1
 
-    tool_result_message = provider.requests[1].messages[-1]
+    tool_result_message = provider.requests[1].items[-1]
     assert isinstance(tool_result_message, LlmToolResultMessage)
     tool_data = tool_result_message.tool_result.data
     assert tool_data is not None
@@ -2388,7 +2388,7 @@ async def test_send_message_uses_bounded_recent_history(
         )
 
     assert second_follow_up.status_code == 200
-    assert text_message_pairs(provider.requests[-1].messages[1:]) == [
+    assert text_message_pairs(provider.requests[-1].items[1:]) == [
         ("assistant", FIRST_REPLY),
         ("user", FOLLOW_UP_CONTENT),
         ("assistant", "second reply"),
