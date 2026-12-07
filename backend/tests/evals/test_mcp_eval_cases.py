@@ -146,7 +146,7 @@ def make_factory(
 
 def make_request(question: str) -> LlmRequest:
     return LlmRequest(
-        messages=(
+        items=(
             LlmMessage(
                 role="user",
                 content=question,
@@ -318,7 +318,7 @@ async def test_agent_routes_same_remote_tool_across_two_servers_without_token_le
 
     tool_results = [
         message.tool_result
-        for message in provider.requests[1].messages
+        for message in provider.requests[1].items
         if isinstance(message, LlmToolResultMessage)
     ]
     assert [result.source for result in tool_results] == [
@@ -433,7 +433,7 @@ async def test_agent_recovers_from_mcp_domain_error() -> None:
     ]
     tool_results = [
         message.tool_result
-        for message in provider.requests[1].messages
+        for message in provider.requests[1].items
         if isinstance(message, LlmToolResultMessage)
     ]
     assert [

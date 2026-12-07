@@ -79,6 +79,7 @@
 | 49 | 2026-12-04 | 完成 G2 验收：Planner 本地默认配置、可信 TravelRequest、assumptions/issues 门禁、统一 RequirementGateResult 与完整成功/澄清/失败测试；commit `2ab8dcc` |
 | 50 | 2026-12-04 | 完成 G3 验收：按需求状态条件路由、真实 Provider 生成逐日候选行程与费用分项、自动分配模型调用步骤；commit `c561a9b` |
 | 51 | 2026-12-04 | 完成 G4 验收：逐日规划、Python 组装、单日/全局校验、有限定向修复、Provider 预算预检与显式配置来源；commit `7eeb052` |
+| 52 | 2026-12-07 | 路线确认：采用“手写建立心智模型 → 框架替换通用基础设施 → 永久保留业务与安全边界”；首个候选为隔离验证 LangChain Responses Provider adapter，通过后再逐步替换，不一次性重写 Planner |
 
 ## 易错本
 

@@ -18,28 +18,37 @@ section() {
   printf '\n==> %s\n' "$1"
 }
 
+run_frontend() {
+  if command -v fnm >/dev/null 2>&1 && [ -f frontend/.node-version ]; then
+    fnm exec --using="$(cat frontend/.node-version)" -- "$@"
+  else
+    "$@"
+  fi
+}
+
 section "Git whitespace checks"
 git diff --check
 git diff --cached --check
 
-section "Backend formatting and lint"
+section "Backend formatting, lint, and types"
 (
   cd backend
   uv run --frozen ruff format --check .
   uv run --frozen ruff check .
+  uv run --frozen pyright app tests
 )
 
 section "Frontend lint and unit tests"
 (
   cd frontend
-  npm run lint
-  npm test
+  run_frontend npm run lint
+  run_frontend npm test
 )
 
 section "Frontend production build"
 (
   cd frontend
-  npm run build
+  run_frontend npm run build
 )
 
 if [ "$mode" = "full" ]; then

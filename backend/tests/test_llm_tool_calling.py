@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from openai import AsyncOpenAI
 
-from app.agent.contracts import ToolCall, ToolResult
+from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools.travel.weather import WEATHER_DEFINITION
 from app.llm.contracts import (
     LlmAssistantMessage,
@@ -23,9 +23,38 @@ from app.llm.errors import LlmProviderError
 from app.llm.openai_compatible_provider import (
     OpenAICompatibleProvider,
     to_sdk_message,
+    to_sdk_tool,
 )
 
 DEFAULT_UPSTREAM_USAGE = SimpleNamespace(prompt_tokens=12, completion_tokens=4)
+
+
+def test_chat_tool_maps_strict_function_schema() -> None:
+    tool = ToolDefinition(
+        name="submit_travel_request",
+        description="Submit travel request.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "destination": {
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "null"},
+                    ]
+                }
+            },
+        },
+        strict=True,
+    )
+
+    converted = to_sdk_tool(tool)
+
+    function = converted["function"]
+    assert function.get("strict") is True
+    parameters = function.get("parameters")
+    assert isinstance(parameters, dict)
+    assert parameters["additionalProperties"] is False
+    assert parameters["required"] == ["destination"]
 
 
 def make_streaming_chunk(
@@ -103,7 +132,7 @@ async def test_provider_sends_application_tools_in_chat_completions_shape() -> N
 
     response = await provider.complete(
         LlmRequest(
-            messages=[LlmMessage(role="user", content="杭州天气")],
+            items=[LlmMessage(role="user", content="杭州天气")],
             tools=(WEATHER_DEFINITION,),
         )
     )
@@ -135,7 +164,7 @@ async def test_provider_maps_required_tool_choice_and_temperature() -> None:
 
     await provider.complete(
         LlmRequest(
-            messages=[LlmMessage(role="user", content="提交结构化需求")],
+            items=[LlmMessage(role="user", content="提交结构化需求")],
             tools=(WEATHER_DEFINITION,),
             tool_choice="required",
             temperature=0.0,
@@ -175,7 +204,7 @@ async def test_provider_normalizes_openai_tool_call() -> None:
 
     response = await provider.complete(
         LlmRequest(
-            messages=[LlmMessage(role="user", content="杭州天气")],
+            items=[LlmMessage(role="user", content="杭州天气")],
         )
     )
 
@@ -218,7 +247,7 @@ async def test_provider_preserves_and_replays_gemini_thought_signature() -> None
     provider = make_provider(client)
 
     response = await provider.complete(
-        LlmRequest(messages=[LlmMessage(role="user", content="杭州天气")])
+        LlmRequest(items=[LlmMessage(role="user", content="杭州天气")])
     )
 
     assert len(response.tool_calls) == 1
@@ -260,7 +289,7 @@ async def test_provider_normalizes_multiple_tool_calls_in_order() -> None:
 
     response = await provider.complete(
         LlmRequest(
-            messages=[LlmMessage(role="user", content="天气和地点都查一下")],
+            items=[LlmMessage(role="user", content="天气和地点都查一下")],
         )
     )
 
@@ -302,7 +331,7 @@ async def test_provider_rejects_entire_batch_when_any_tool_call_is_invalid() -> 
     with pytest.raises(LlmProviderError, match="invalid tool call"):
         await provider.complete(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="天气和地点都查一下")],
+                items=[LlmMessage(role="user", content="天气和地点都查一下")],
             )
         )
 
@@ -331,7 +360,7 @@ async def test_provider_rejects_invalid_tool_arguments_json() -> None:
     with pytest.raises(LlmProviderError, match="invalid tool call"):
         await provider.complete(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="杭州天气")],
+                items=[LlmMessage(role="user", content="杭州天气")],
             )
         )
 
@@ -346,7 +375,7 @@ async def test_provider_rejects_missing_usage() -> None:
     with pytest.raises(LlmProviderError, match="no usage"):
         await provider.complete(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="杭州天气")],
+                items=[LlmMessage(role="user", content="杭州天气")],
             )
         )
 
@@ -364,7 +393,7 @@ async def test_provider_rejects_invalid_usage() -> None:
     with pytest.raises(LlmProviderError, match="invalid usage"):
         await provider.complete(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="杭州天气")],
+                items=[LlmMessage(role="user", content="杭州天气")],
             )
         )
 
@@ -497,7 +526,7 @@ async def test_provider_streams_and_reassembles_tool_call_fragments() -> None:
     client, create = make_client(upstream)
     provider = make_provider(client)
     request = LlmRequest(
-        messages=[LlmMessage(role="user", content="杭州天气")],
+        items=[LlmMessage(role="user", content="杭州天气")],
         tools=(WEATHER_DEFINITION,),
         tool_choice="required",
         temperature=0.0,
@@ -579,7 +608,7 @@ async def test_provider_streams_tool_calls_without_index_using_call_ids() -> Non
     events = [
         event
         async for event in provider.stream(
-            LlmRequest(messages=[LlmMessage(role="user", content="北京路线")])
+            LlmRequest(items=[LlmMessage(role="user", content="北京路线")])
         )
     ]
 
@@ -604,7 +633,7 @@ async def test_provider_stream_rejects_missing_usage() -> None:
 
     with pytest.raises(LlmProviderError, match="no usage"):
         async for event in provider.stream(
-            LlmRequest(messages=[LlmMessage(role="user", content="杭州天气")])
+            LlmRequest(items=[LlmMessage(role="user", content="杭州天气")])
         ):
             events.append(event)
 
@@ -639,7 +668,7 @@ async def test_provider_stream_rejects_invalid_tool_arguments() -> None:
     with pytest.raises(LlmProviderError, match="invalid streamed tool arguments"):
         async for _ in provider.stream(
             LlmRequest(
-                messages=[LlmMessage(role="user", content="杭州天气")],
+                items=[LlmMessage(role="user", content="杭州天气")],
                 tools=(WEATHER_DEFINITION,),
             )
         ):

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from app.agent.contracts import ToolCall
+from app.agent.errors import AgentTokenBudgetExceededError
 from app.agent.trace import AgentRunTrace
 from app.llm.contracts import (
     LlmAssistantMessage,
@@ -13,6 +13,7 @@ from app.llm.contracts import (
     LlmProvider,
     LlmRequest,
     LlmResponse,
+    LlmStructuredOutputResult,
     LlmUsage,
 )
 from app.llm.errors import LlmOutputTruncatedError
@@ -27,7 +28,11 @@ from app.planner.models import (
     TravelRequest,
     TravelRequestDraft,
 )
-from app.planner.structured import StructuredOutputError
+from app.planner.structured import (
+    DAY_PLAN_OUTPUT,
+    TRAVEL_REQUEST_OUTPUT,
+    StructuredOutputError,
+)
 
 TEST_USAGE = LlmUsage(input_tokens=20, output_tokens=10)
 DAY_USAGE = LlmUsage(input_tokens=80, output_tokens=40)
@@ -97,12 +102,9 @@ def make_context(
 
 def make_draft_response(arguments: dict[str, object]) -> LlmResponse:
     return LlmResponse(
-        tool_calls=(
-            ToolCall(
-                id="call-requirements",
-                name="submit_travel_request",
-                arguments=arguments,
-            ),
+        structured_output=LlmStructuredOutputResult(
+            name=TRAVEL_REQUEST_OUTPUT.name,
+            data=arguments,
         ),
         usage=TEST_USAGE,
     )
@@ -142,12 +144,9 @@ def make_day_plan_arguments(
 
 def make_day_plan_response(arguments: dict[str, object]) -> LlmResponse:
     return LlmResponse(
-        tool_calls=(
-            ToolCall(
-                id="call-day-plan",
-                name="submit_day_plan",
-                arguments=arguments,
-            ),
+        structured_output=LlmStructuredOutputResult(
+            name=DAY_PLAN_OUTPUT.name,
+            data=arguments,
         ),
         usage=DAY_USAGE,
     )
@@ -226,11 +225,15 @@ async def test_graph_plans_days_sequentially_and_assembles_with_python() -> None
         4096,
         4096,
     ]
-    assert [request.tools[0].name for request in provider.requests] == [
-        "submit_travel_request",
-        "submit_day_plan",
-        "submit_day_plan",
-        "submit_day_plan",
+    output_names: list[str] = []
+    for request in provider.requests:
+        assert request.structured_output is not None
+        output_names.append(request.structured_output.name)
+    assert output_names == [
+        TRAVEL_REQUEST_OUTPUT.name,
+        DAY_PLAN_OUTPUT.name,
+        DAY_PLAN_OUTPUT.name,
+        DAY_PLAN_OUTPUT.name,
     ]
 
 
@@ -298,7 +301,7 @@ async def test_invalid_day_is_repaired_without_regenerating_previous_days() -> N
     assert result["total_planning_attempts"] == 3
     assert len(provider.requests) == 4
 
-    repair_context = provider.requests[2].messages[1]
+    repair_context = provider.requests[2].items[1]
     assert isinstance(repair_context, LlmMessage)
     assert "activity_density_invalid" in repair_context.content
     assert '"current_day_number": 1' in repair_context.content
@@ -365,7 +368,7 @@ async def test_budget_failure_replans_only_the_most_expensive_day() -> None:
     assert result["plan"].estimated_total == 250
     assert result["final_message"]
 
-    repair_context = provider.requests[3].messages[1]
+    repair_context = provider.requests[3].items[1]
     assert isinstance(repair_context, LlmMessage)
     assert '"current_day_number": 2' in repair_context.content
     assert "budget_exceeded" in repair_context.content
@@ -405,7 +408,7 @@ async def test_missing_must_visit_replans_the_last_available_day() -> None:
     assert result["day_planning_attempts"] == (1, 2)
     assert result["plan"].days[1].activities[0].title == "贝伦塔"
 
-    repair_context = provider.requests[3].messages[1]
+    repair_context = provider.requests[3].items[1]
     assert isinstance(repair_context, LlmMessage)
     assert '"current_day_number": 2' in repair_context.content
     assert "must_visit_missing" in repair_context.content
@@ -455,7 +458,7 @@ async def test_graph_rejects_plain_text_instead_of_structured_output() -> None:
 
     with pytest.raises(
         StructuredOutputError,
-        match="exactly one structured tool call",
+        match="Expected structured output travel_request",
     ):
         await travel_planner_graph.ainvoke(
             {"user_message": "帮我规划旅行"},
@@ -466,15 +469,12 @@ async def test_graph_rejects_plain_text_instead_of_structured_output() -> None:
 
 
 @pytest.mark.anyio
-async def test_graph_rejects_unknown_tool_call() -> None:
+async def test_graph_rejects_wrong_structured_output_name() -> None:
     provider = FixedResponseProvider(
         LlmResponse(
-            tool_calls=(
-                ToolCall(
-                    id="call-wrong",
-                    name="create_itinerary",
-                    arguments={},
-                ),
+            structured_output=LlmStructuredOutputResult(
+                name="create_itinerary",
+                data={},
             ),
             usage=TEST_USAGE,
         )
@@ -483,7 +483,7 @@ async def test_graph_rejects_unknown_tool_call() -> None:
 
     with pytest.raises(
         StructuredOutputError,
-        match="Expected tool submit_travel_request",
+        match="received create_itinerary",
     ):
         await travel_planner_graph.ainvoke(
             {"user_message": "上海三天"},
@@ -492,20 +492,12 @@ async def test_graph_rejects_unknown_tool_call() -> None:
 
 
 @pytest.mark.anyio
-async def test_graph_rejects_multiple_tool_calls() -> None:
+async def test_graph_rejects_invalid_structured_output_data() -> None:
     provider = FixedResponseProvider(
         LlmResponse(
-            tool_calls=(
-                ToolCall(
-                    id="call-1",
-                    name="submit_travel_request",
-                    arguments={"destination": "上海"},
-                ),
-                ToolCall(
-                    id="call-2",
-                    name="submit_travel_request",
-                    arguments={"destination": "杭州"},
-                ),
+            structured_output=LlmStructuredOutputResult(
+                name=TRAVEL_REQUEST_OUTPUT.name,
+                data={"days": "many"},
             ),
             usage=TEST_USAGE,
         )
@@ -514,7 +506,7 @@ async def test_graph_rejects_multiple_tool_calls() -> None:
 
     with pytest.raises(
         StructuredOutputError,
-        match="exactly one structured tool call",
+        match="Invalid structured output",
     ):
         await travel_planner_graph.ainvoke(
             {"user_message": "上海或杭州都行"},
@@ -554,7 +546,7 @@ async def test_invalid_day_plan_structure_retries_only_the_current_day() -> None
         (2, "plan_day"),
         (3, "plan_day"),
     ]
-    retry_context = provider.requests[2].messages[1]
+    retry_context = provider.requests[2].items[1]
     assert isinstance(retry_context, LlmMessage)
     assert "day_plan_output_invalid" in retry_context.content
 
@@ -581,7 +573,7 @@ async def test_truncated_day_plan_records_usage_and_retries_the_same_day() -> No
     assert result["day_planning_attempts"] == (2,)
     assert result["plan"].days[0].title == "精简后的计划"
     assert context.trace.usage == LlmUsage(input_tokens=180, output_tokens=90)
-    retry_context = provider.requests[2].messages[1]
+    retry_context = provider.requests[2].items[1]
     assert isinstance(retry_context, LlmMessage)
     assert "day_plan_output_truncated" in retry_context.content
 
@@ -603,7 +595,7 @@ async def test_graph_requests_destination_without_entering_planning() -> None:
     assert {item.code for item in requirements.issues} == {"destination_missing"}
     assert requirements.clarification_question == "请告诉我这次旅行想去哪里？"
     assert len(provider.requests) == 1
-    assert provider.requests[0].tool_choice == "required"
+    assert provider.requests[0].structured_output == TRAVEL_REQUEST_OUTPUT
     assert provider.requests[0].temperature == 0.0
     assert context.trace.steps == 1
 
@@ -794,6 +786,26 @@ def test_context_rejects_task_budgets_above_provider_limit() -> None:
             trace=AgentRunTrace(),
             planner_settings=PlannerSettings(),
         )
+
+
+def test_context_enforces_cumulative_run_token_budget() -> None:
+    context = PlannerContext(
+        provider=FixedResponseProvider(make_draft_response({})),
+        current_time=datetime(2026, 12, 4, 12, 0, tzinfo=UTC),
+        timezone="Asia/Shanghai",
+        trace=AgentRunTrace(),
+        planner_settings=PlannerSettings(),
+        max_total_tokens=20,
+    )
+
+    with pytest.raises(AgentTokenBudgetExceededError) as exc_info:
+        context.record_model_response(
+            node="analyze_requirements",
+            usage=LlmUsage(input_tokens=16, output_tokens=5),
+        )
+
+    assert exc_info.value.max_total_tokens == 20
+    assert context.trace.usage.total_tokens == 21
 
 
 def test_draft_normalizes_optional_fields_and_deduplicates_lists() -> None:

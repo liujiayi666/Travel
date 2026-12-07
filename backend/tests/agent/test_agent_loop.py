@@ -490,7 +490,7 @@ class BlockingProvider:
 
 def make_request() -> LlmRequest:
     return LlmRequest(
-        messages=[
+        items=[
             LlmMessage(role="user", content="杭州 11 月 20 日天气怎么样？"),
         ]
     )
@@ -574,20 +574,20 @@ async def test_agent_loop_executes_two_tools_and_preserves_tool_history() -> Non
     assert result.steps == 3
     assert result.usage == LlmUsage(input_tokens=270, output_tokens=38)
     assert len(provider.requests) == 3
-    assert [len(request.messages) for request in provider.requests] == [1, 3, 5]
+    assert [len(request.items) for request in provider.requests] == [1, 3, 5]
     assert tool.calls == [first_call, second_call]
     assert tool.contexts == [TEST_CONTEXT, TEST_CONTEXT]
 
     for request in provider.requests:
         assert request.tools == (WEATHER_DEFINITION,)
 
-    first_follow_up = provider.requests[1].messages
+    first_follow_up = provider.requests[1].items
     assert isinstance(first_follow_up[-2], LlmToolCallsMessage)
     assert isinstance(first_follow_up[-1], LlmToolResultMessage)
     assert first_follow_up[-2].tool_calls == (first_call,)
     assert first_follow_up[-1].tool_result.call_id == first_call.id
 
-    second_follow_up = provider.requests[2].messages
+    second_follow_up = provider.requests[2].items
     assert isinstance(second_follow_up[-2], LlmToolCallsMessage)
     assert isinstance(second_follow_up[-1], LlmToolResultMessage)
     assert second_follow_up[-2].tool_calls == (second_call,)
@@ -642,14 +642,16 @@ async def test_agent_loop_executes_one_batch_of_tool_calls_in_order() -> None:
     assert result.message.content == "两个工具结果已汇总。"
     assert tool.validations == [first_call, second_call]
     assert tool.calls == [first_call, second_call]
-    assert [len(request.messages) for request in provider.requests] == [1, 4]
+    assert [len(request.items) for request in provider.requests] == [1, 4]
 
-    follow_up = provider.requests[1].messages
+    follow_up = provider.requests[1].items
     assert isinstance(follow_up[-3], LlmToolCallsMessage)
     assert follow_up[-3].tool_calls == (first_call, second_call)
-    assert isinstance(follow_up[-2], LlmToolResultMessage)
-    assert isinstance(follow_up[-1], LlmToolResultMessage)
-    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+    first_result = follow_up[-2]
+    second_result = follow_up[-1]
+    assert isinstance(first_result, LlmToolResultMessage)
+    assert isinstance(second_result, LlmToolResultMessage)
+    assert [first_result.tool_result.call_id, second_result.tool_result.call_id] == [
         first_call.id,
         second_call.id,
     ]
@@ -828,12 +830,14 @@ async def test_parallel_safe_batch_overlaps_and_preserves_result_order() -> None
     )
 
     assert result.message.content == "并行结果已汇总。"
-    follow_up = provider.requests[1].messages
+    follow_up = provider.requests[1].items
     assert isinstance(follow_up[-3], LlmToolCallsMessage)
     assert follow_up[-3].tool_calls == (first_call, second_call)
-    assert isinstance(follow_up[-2], LlmToolResultMessage)
-    assert isinstance(follow_up[-1], LlmToolResultMessage)
-    assert [message.tool_result.call_id for message in follow_up[-2:]] == [
+    first_result = follow_up[-2]
+    second_result = follow_up[-1]
+    assert isinstance(first_result, LlmToolResultMessage)
+    assert isinstance(second_result, LlmToolResultMessage)
+    assert [first_result.tool_result.call_id, second_result.tool_result.call_id] == [
         first_call.id,
         second_call.id,
     ]
@@ -1196,7 +1200,7 @@ async def test_agent_loop_passes_recoverable_tool_error_to_next_model_call() -> 
     assert tool.calls == [call]
     assert len(provider.requests) == 2
 
-    tool_result_message = provider.requests[1].messages[-1]
+    tool_result_message = provider.requests[1].items[-1]
     assert isinstance(tool_result_message, LlmToolResultMessage)
     assert tool_result_message.tool_result.status == "error"
     assert tool_result_message.tool_result.error_code == "weather_location_not_found"

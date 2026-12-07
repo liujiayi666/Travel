@@ -143,7 +143,7 @@ async def test_provider_returns_assistant_message_and_maps_messages_to_sdk() -> 
     client, create = make_client(make_completion("杭州周末可以去西湖。"))
     provider = make_provider(client)
 
-    request = LlmRequest(messages=[make_message("杭州周末去哪玩？")])
+    request = LlmRequest(items=[make_message("杭州周末去哪玩？")])
 
     response = await provider.complete(request)
 
@@ -173,12 +173,14 @@ async def test_provider_uses_request_task_output_budget() -> None:
 
     await provider.complete(
         LlmRequest(
-            messages=[make_message()],
+            items=[make_message()],
             max_output_tokens=256,
         )
     )
 
-    call = create.await_args.kwargs
+    await_args = create.await_args
+    assert await_args is not None
+    call = await_args.kwargs
     assert call["max_tokens"] == 256
 
 
@@ -190,7 +192,7 @@ async def test_provider_rejects_task_budget_above_provider_limit() -> None:
     with pytest.raises(LlmInvalidRequestError, match="exceeds the provider limit"):
         await provider.complete(
             LlmRequest(
-                messages=[make_message()],
+                items=[make_message()],
                 max_output_tokens=MAX_TOKENS + 1,
             )
         )
@@ -209,7 +211,7 @@ async def test_provider_reports_truncated_completion_before_tool_parsing() -> No
     provider = make_provider(client)
 
     with pytest.raises(LlmOutputTruncatedError, match="truncated") as exc_info:
-        await provider.complete(LlmRequest(messages=[make_message()]))
+        await provider.complete(LlmRequest(items=[make_message()]))
 
     assert exc_info.value.usage == LlmUsage(input_tokens=12, output_tokens=4)
 
@@ -224,18 +226,17 @@ async def test_provider_reconciles_reported_total_tokens_into_output_usage() -> 
     )
     provider = make_provider(client, reconcile_output_tokens_with_total=True)
 
-    response = await provider.complete(LlmRequest(messages=[make_message("杭州周末去哪玩？")]))
+    response = await provider.complete(LlmRequest(items=[make_message("杭州周末去哪玩？")]))
 
     assert response.usage == LlmUsage(input_tokens=12, output_tokens=8)
 
 
 @pytest.mark.anyio
-async def test_provider_rejects_empty_messages() -> None:
-    client, create = make_client(make_completion("unused"))
-    provider = make_provider(client)
+async def test_request_rejects_empty_items() -> None:
+    _client, create = make_client(make_completion("unused"))
 
-    with pytest.raises(LlmInvalidRequestError, match="no messages"):
-        await provider.complete(LlmRequest(messages=[]))
+    with pytest.raises(ValueError, match="at least one item"):
+        LlmRequest(items=[])
 
     create.assert_not_awaited()
 
@@ -246,7 +247,7 @@ async def test_provider_rejects_empty_choices() -> None:
     provider = make_provider(client)
 
     with pytest.raises(LlmProviderError, match="no choices"):
-        await provider.complete(LlmRequest(messages=[make_message()]))
+        await provider.complete(LlmRequest(items=[make_message()]))
 
 
 @pytest.mark.anyio
@@ -256,7 +257,7 @@ async def test_provider_rejects_missing_or_blank_text(content: str | None) -> No
     provider = make_provider(client)
 
     with pytest.raises(LlmProviderError, match="no text"):
-        await provider.complete(LlmRequest(messages=[make_message()]))
+        await provider.complete(LlmRequest(items=[make_message()]))
 
 
 @pytest.mark.parametrize("role", ["system", "assistant", "user"])
@@ -283,7 +284,7 @@ async def test_provider_maps_sdk_timeout() -> None:
     provider = make_provider(client)
 
     with pytest.raises(LlmTimeoutError) as exc_info:
-        await provider.complete(LlmRequest(messages=[make_message()]))
+        await provider.complete(LlmRequest(items=[make_message()]))
 
     assert exc_info.value.__cause__ is sdk_error
 
@@ -295,7 +296,7 @@ async def test_provider_maps_sdk_api_error() -> None:
     provider = make_provider(client)
 
     with pytest.raises(LlmProviderError) as exc_info:
-        await provider.complete(LlmRequest(messages=[make_message()]))
+        await provider.complete(LlmRequest(items=[make_message()]))
 
     assert exc_info.value.__cause__ is sdk_error
 
@@ -314,7 +315,7 @@ async def test_provider_streams_non_empty_text_and_closes_upstream() -> None:
     )
     client, create = make_client(upstream)
     provider = make_provider(client)
-    request = LlmRequest(messages=[make_message("杭州玩两天")])
+    request = LlmRequest(items=[make_message("杭州玩两天")])
 
     events = [event async for event in provider.stream(request)]
 
@@ -358,7 +359,7 @@ async def test_provider_reports_truncated_stream() -> None:
 
     with pytest.raises(LlmOutputTruncatedError, match="truncated") as exc_info:
         async for event in provider.stream(
-            LlmRequest(messages=[make_message()]),
+            LlmRequest(items=[make_message()]),
         ):
             if isinstance(event, LlmTextDelta):
                 received.append(event.text)
@@ -382,7 +383,7 @@ async def test_provider_maps_midstream_api_error_and_closes_upstream() -> None:
 
     with pytest.raises(LlmProviderError) as exc_info:
         async for event in provider.stream(
-            LlmRequest(messages=[make_message("杭州玩两天")]),
+            LlmRequest(items=[make_message("杭州玩两天")]),
         ):
             if isinstance(event, LlmTextDelta):
                 received.append(event.text)
@@ -406,7 +407,7 @@ async def test_provider_rejects_stream_without_usable_text() -> None:
 
     with pytest.raises(LlmProviderError, match="no text"):
         async for _ in provider.stream(
-            LlmRequest(messages=[make_message("杭州玩两天")]),
+            LlmRequest(items=[make_message("杭州玩两天")]),
         ):
             pass
 
@@ -424,7 +425,7 @@ async def test_provider_closes_upstream_when_consumer_stops() -> None:
     )
     client, _ = make_client(upstream)
     provider = make_provider(client)
-    stream = provider.stream(LlmRequest(messages=[make_message("杭州玩两天")]))
+    stream = provider.stream(LlmRequest(items=[make_message("杭州玩两天")]))
 
     first_event = await anext(stream)
     await stream.aclose()

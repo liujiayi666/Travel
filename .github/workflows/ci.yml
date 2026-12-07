@@ -103,6 +103,9 @@ jobs:
       - name: Lint
         run: uv run --frozen ruff check .
 
+      - name: Type check
+        run: uv run --frozen pyright app tests
+
       - name: Run database migrations
         run: uv run --frozen alembic upgrade head
 

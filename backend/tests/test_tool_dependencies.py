@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools import dependencies
 from app.agent.tools.mcp.config_loader import BUILTIN_MCP_CONFIG_PATH
-from app.agent.tools.mcp.manager import AnyMcpServerConfig
+from app.agent.tools.mcp.manager import AnyMcpServerConfig, McpServerConfig
 from app.core.config import Settings
 
 
@@ -97,6 +97,7 @@ def test_create_mcp_server_configs_describes_amap_stdio_server() -> None:
 
     assert len(configs) == 1
     config = configs[0]
+    assert isinstance(config, McpServerConfig)
     assert config.server_id == "amap"
     assert config.command == "node"
     assert config.args == (

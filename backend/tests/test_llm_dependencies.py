@@ -81,6 +81,13 @@ def test_create_llm_runtime_uses_selected_provider_config(
     runtime = llm_dependencies.create_llm_runtime()
 
     assert runtime is not None
+    assert isinstance(
+        runtime.provider,
+        (
+            llm_dependencies.OpenAICompatibleProvider,
+            llm_dependencies.OpenAIResponsesProvider,
+        ),
+    )
     assert runtime.provider.model == expected_model
     assert runtime.provider.max_tokens == expected_max_tokens
     assert captured["api_key"] == "test-secret"
@@ -92,7 +99,7 @@ def test_create_llm_runtime_uses_selected_provider_config(
 def test_settings_accept_gemini_provider_configuration() -> None:
     gemini_settings = Settings(
         llm_provider="gemini",
-        gemini_api_key="test-secret",
+        gemini_api_key=SecretStr("test-secret"),
         gemini_base_url="https://gemini.example/v1beta/openai/",
         gemini_model="gemini-test-model",
         gemini_max_token=987,
@@ -103,6 +110,79 @@ def test_settings_accept_gemini_provider_configuration() -> None:
     assert gemini_settings.gemini_base_url == "https://gemini.example/v1beta/openai/"
     assert gemini_settings.gemini_model == "gemini-test-model"
     assert gemini_settings.gemini_max_token == 987
+
+
+@pytest.mark.parametrize(
+    ("provider_name", "credentials", "expected_transport"),
+    [
+        (
+            "deepseek",
+            {"deepseek_api_key": "test-secret"},
+            "responses",
+        ),
+        (
+            "glm",
+            {"glm_api_key": "test-secret"},
+            "responses",
+        ),
+        (
+            "gemini",
+            {"gemini_api_key": "test-secret"},
+            "chat_completions",
+        ),
+        (
+            "openai",
+            {"openai_api_key": "test-secret"},
+            "responses",
+        ),
+    ],
+)
+def test_resolved_provider_transport_mapping(
+    provider_name: str,
+    credentials: dict[str, str],
+    expected_transport: str,
+) -> None:
+    config = Settings.model_validate(
+        {
+            "llm_provider": provider_name,
+            **credentials,
+        }
+    )
+
+    resolved = resolve_llm_config(config)
+
+    assert resolved is not None
+    assert resolved.transport == expected_transport
+
+
+def test_glm_default_base_url_points_to_responses_api() -> None:
+    assert Settings().glm_base_url == "https://open.bigmodel.cn/api/v1"
+
+
+def test_create_openai_runtime_uses_responses_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "openai_base_url", "https://openai.example/v1")
+    monkeypatch.setattr(settings, "openai_model", "test-responses-model")
+    monkeypatch.setattr(settings, "openai_max_token", 777)
+
+    captured: dict = {}
+
+    def fake_async_openai(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(llm_dependencies, "AsyncOpenAI", fake_async_openai)
+
+    runtime = llm_dependencies.create_llm_runtime()
+
+    assert runtime is not None
+    assert isinstance(runtime.provider, llm_dependencies.OpenAIResponsesProvider)
+    assert runtime.provider.model == "test-responses-model"
+    assert runtime.provider.max_tokens == 777
+    assert captured["base_url"] == "https://openai.example/v1"
 
 
 @pytest.mark.parametrize(
@@ -133,7 +213,7 @@ def test_create_llm_runtime_returns_none_without_api_key(
 def test_resolved_llm_config_contains_source_without_secret() -> None:
     config = Settings(
         llm_provider="glm",
-        glm_api_key="test-secret",
+        glm_api_key=SecretStr("test-secret"),
         glm_model="glm-test-model",
         glm_max_token=8192,
     )

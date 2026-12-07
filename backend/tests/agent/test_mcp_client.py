@@ -1,8 +1,9 @@
 import asyncio
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from mcp import Client
 
 from app.agent.tools.errors import (
     McpCallError,
@@ -59,7 +60,7 @@ async def test_list_tools_follows_cursor_and_returns_complete_catalog() -> None:
             SimpleNamespace(tools=[make_tool("second")], next_cursor=None),
         ]
     )
-    client = SdkMcpClient(sdk_client, timeout=1.0)
+    client = SdkMcpClient(cast(Client, sdk_client), timeout=1.0)
 
     descriptors = await client.list_tools()
 
@@ -76,7 +77,7 @@ async def test_list_tools_fails_closed_when_page_limit_is_reached() -> None:
         ]
     )
     client = SdkMcpClient(
-        sdk_client,
+        cast(Client, sdk_client),
         timeout=1.0,
         max_tool_pages=1,
     )
@@ -99,7 +100,7 @@ async def test_list_tools_fails_closed_when_catalog_limit_is_exceeded() -> None:
         ]
     )
     client = SdkMcpClient(
-        sdk_client,
+        cast(Client, sdk_client),
         timeout=1.0,
         max_tools=1,
     )
@@ -122,7 +123,7 @@ class BlockingSdkClient:
 
 @pytest.mark.anyio
 async def test_call_tool_maps_timeout_to_tool_timeout() -> None:
-    client = SdkMcpClient(BlockingSdkClient(), timeout=0.01)
+    client = SdkMcpClient(cast(Client, BlockingSdkClient()), timeout=0.01)
 
     with pytest.raises(ToolTimeoutError) as exc_info:
         await client.call_tool("search_places", {})
@@ -141,7 +142,7 @@ class FailingSdkClient:
 
 @pytest.mark.anyio
 async def test_call_tool_hides_unknown_sdk_failure_behind_call_error() -> None:
-    client = SdkMcpClient(FailingSdkClient(), timeout=1.0)
+    client = SdkMcpClient(cast(Client, FailingSdkClient()), timeout=1.0)
 
     with pytest.raises(McpCallError) as exc_info:
         await client.call_tool("search_places", {})
@@ -161,7 +162,7 @@ class DisconnectedSdkClient:
 
 @pytest.mark.anyio
 async def test_call_tool_maps_known_transport_failure_to_connection_error() -> None:
-    client = SdkMcpClient(DisconnectedSdkClient(), timeout=1.0)
+    client = SdkMcpClient(cast(Client, DisconnectedSdkClient()), timeout=1.0)
 
     with pytest.raises(McpConnectionError) as exc_info:
         await client.call_tool("search_places", {})
@@ -184,7 +185,7 @@ class ResultSdkClient:
 
 @pytest.mark.anyio
 async def test_call_tool_preserves_normalized_result() -> None:
-    client = SdkMcpClient(ResultSdkClient(), timeout=1.0)
+    client = SdkMcpClient(cast(Client, ResultSdkClient()), timeout=1.0)
 
     result = await client.call_tool("search_places", {"destination": "杭州"})
 

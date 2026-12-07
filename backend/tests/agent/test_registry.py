@@ -1,11 +1,14 @@
 import pytest
 
+from app.agent.context import AgentRuntimeContext
 from app.agent.contracts import ToolCall, ToolDefinition, ToolResult
 from app.agent.tools.errors import ToolNotAllowedError
 from app.agent.tools.registry import ToolRegistry
 
 
 class FakeTool:
+    parallel_safe = False
+
     def __init__(self, name: str) -> None:
         self.definition = ToolDefinition(
             name=name,
@@ -14,7 +17,19 @@ class FakeTool:
         )
         self.calls: list[ToolCall] = []
 
-    async def execute(self, call: ToolCall) -> ToolResult:
+    async def validate(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> None:
+        del call, context
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: AgentRuntimeContext,
+    ) -> ToolResult:
+        del context
         self.calls.append(call)
         raise AssertionError("Registry tests do not execute tools")
 

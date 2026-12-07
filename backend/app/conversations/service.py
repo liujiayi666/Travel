@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -111,6 +111,15 @@ class PreparedMessageStream:
     content: str
     lease_token: uuid.UUID
     runtime_context: AgentRuntimeContext
+
+
+@dataclass(frozen=True)
+class PreparedConversationRun:
+    conversation: Conversation
+    content: str
+    lease_token: uuid.UUID
+    runtime_context: AgentRuntimeContext
+    history: tuple[LlmMessage, ...]
 
 
 @dataclass(frozen=True)
@@ -266,7 +275,7 @@ async def _list_recent_messages(
     return list(reversed(messages))
 
 
-def _to_llm_history_message(message: Message) -> LlmMessage:
+def to_llm_history_message(message: Message) -> LlmMessage:
     role: Literal["user", "assistant"]
     if message.role == "user":
         role = "user"
@@ -278,9 +287,31 @@ def _to_llm_history_message(message: Message) -> LlmMessage:
     return LlmMessage(role=role, content=message.content)
 
 
+def bound_llm_history(
+    history: Sequence[LlmMessage],
+    *,
+    max_chars: int,
+) -> tuple[LlmMessage, ...]:
+    if max_chars < 0:
+        raise ValueError("max_chars must not be negative")
+
+    remaining = max_chars
+    selected: list[LlmMessage] = []
+
+    for message in reversed(history):
+        message_cost = len(message.content)
+        if message_cost > remaining:
+            break
+        selected.append(message)
+        remaining -= message_cost
+
+    selected.reverse()
+    return tuple(selected)
+
+
 def build_context(
     *,
-    history: list[Message],
+    history: Sequence[Message | LlmMessage],
     content: str,
     runtime_context: AgentRuntimeContext,
 ) -> list[LlmMessage]:
@@ -291,9 +322,12 @@ def build_context(
     current = LlmMessage(role="user", content=content)
 
     remaining = settings.chat_context_max_chars - len(system.content) - len(current.content)
-    selected: list[Message] = []
+    history_items = [
+        item if isinstance(item, LlmMessage) else to_llm_history_message(item) for item in history
+    ]
+    selected: list[LlmMessage] = []
 
-    for message in reversed(history):
+    for message in reversed(history_items):
         message_cost = len(message.content)
         if message_cost > remaining:
             break
@@ -303,7 +337,7 @@ def build_context(
     selected.reverse()
     return [
         system,
-        *[_to_llm_history_message(message) for message in selected],
+        *selected,
         current,
     ]
 
@@ -403,6 +437,35 @@ async def prepare_message_stream(
     conversation_id: uuid.UUID,
     content: str,
 ) -> PreparedMessageStream:
+    prepared = await prepare_conversation_run(
+        session,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        content=content,
+    )
+
+    return PreparedMessageStream(
+        conversation=prepared.conversation,
+        request=LlmRequest(
+            items=build_context(
+                history=list(prepared.history),
+                content=content,
+                runtime_context=prepared.runtime_context,
+            ),
+        ),
+        content=content,
+        lease_token=prepared.lease_token,
+        runtime_context=prepared.runtime_context,
+    )
+
+
+async def prepare_conversation_run(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    content: str,
+) -> PreparedConversationRun:
     conversation, lease_token = await _claim_conversation_lease(
         session,
         user_id=user_id,
@@ -428,18 +491,12 @@ async def prepare_message_stream(
         timezone=settings.app_timezone,
     )
 
-    return PreparedMessageStream(
+    return PreparedConversationRun(
         conversation=conversation,
-        request=LlmRequest(
-            messages=build_context(
-                history=history,
-                content=content,
-                runtime_context=runtime_context,
-            ),
-        ),
         content=content,
         lease_token=lease_token,
         runtime_context=runtime_context,
+        history=tuple(to_llm_history_message(message) for message in history),
     )
 
 
@@ -777,6 +834,84 @@ def _failure_code(exc: Exception) -> str:
         return exc.code
 
     return "internal_error"
+
+
+def failure_code(exc: Exception) -> str:
+    return _failure_code(exc)
+
+
+async def persist_exchange(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    lease_token: uuid.UUID,
+    content: str,
+    assistant_content: str,
+    agent_run_id: uuid.UUID | None = None,
+    trace: AgentRunTrace | None = None,
+    duration_ms: int | None = None,
+    estimated_cost_usd: Decimal | None = None,
+) -> tuple[Message, Message]:
+    return await _persist_exchange(
+        session,
+        conversation_id=conversation_id,
+        lease_token=lease_token,
+        content=content,
+        assistant_content=assistant_content,
+        agent_run_id=agent_run_id,
+        trace=trace,
+        duration_ms=duration_ms,
+        estimated_cost_usd=estimated_cost_usd,
+    )
+
+
+async def release_conversation_lease_safely(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    lease_token: uuid.UUID,
+) -> None:
+    await _release_conversation_lease_safely(
+        session,
+        conversation_id=conversation_id,
+        lease_token=lease_token,
+    )
+
+
+async def persist_failed_run_safely(
+    session: AsyncSession,
+    *,
+    agent_run_id: uuid.UUID | None,
+    failure_code_value: str,
+    trace: AgentRunTrace,
+    duration_ms: int,
+    estimated_cost_usd: Decimal | None,
+) -> None:
+    await _persist_failed_run_safely(
+        session,
+        agent_run_id=agent_run_id,
+        failure_code=failure_code_value,
+        trace=trace,
+        duration_ms=duration_ms,
+        estimated_cost_usd=estimated_cost_usd,
+    )
+
+
+async def persist_cancelled_run_safely(
+    session: AsyncSession,
+    *,
+    agent_run_id: uuid.UUID | None,
+    trace: AgentRunTrace,
+    duration_ms: int,
+    estimated_cost_usd: Decimal | None,
+) -> None:
+    await _persist_cancelled_run_safely(
+        session,
+        agent_run_id=agent_run_id,
+        trace=trace,
+        duration_ms=duration_ms,
+        estimated_cost_usd=estimated_cost_usd,
+    )
 
 
 async def _persist_failed_run_safely(

@@ -40,6 +40,7 @@ These rules supplement the repository-root `AGENTS.md`. Follow `docs/architectur
 ## Tests and validation
 
 - Add or update pytest coverage for changed behavior. Prefer tests at the service/API boundary that prove observable behavior.
+- Run `uv run pyright app tests` before committing. Pyright covers both application code and tests as a hard gate; do not exclude tests from the project configuration.
 - Cover both success and relevant failure paths: unauthenticated access, cross-user access, invalid input, transaction failure, provider timeout/error, and cancellation where applicable.
 - Use fake providers and isolated test databases for deterministic tests; never run tests against a production database.
 - Respect the repository's test-environment safeguards and existing Ruff configuration (Python 3.12, line length 100, import sorting).

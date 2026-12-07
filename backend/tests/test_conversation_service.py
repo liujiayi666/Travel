@@ -25,6 +25,7 @@ from app.conversations.service import (
     SYSTEM_PROMPT,
     PreparedMessageStream,
     _persist_exchange,
+    bound_llm_history,
     build_context,
     build_conversation_title,
     build_runtime_prompt,
@@ -147,6 +148,18 @@ def test_build_context_keeps_newest_messages_within_character_budget(
         ("assistant", "new1"),
         ("user", "current"),
     ]
+
+
+def test_bound_llm_history_keeps_newest_fitting_messages() -> None:
+    history = (
+        LlmMessage(role="user", content="oldest"),
+        LlmMessage(role="assistant", content="middle"),
+        LlmMessage(role="user", content="newest"),
+    )
+
+    bounded = bound_llm_history(history, max_chars=12)
+
+    assert [message.content for message in bounded] == ["middle", "newest"]
 
 
 def test_settings_reject_non_positive_context_limits() -> None:
@@ -621,7 +634,7 @@ async def test_stream_message_closes_provider_when_consumer_stops() -> None:
     conversation = Conversation(user_id=user_id, title="Stopped stream")
     prepared = PreparedMessageStream(
         conversation=conversation,
-        request=LlmRequest(messages=[LlmMessage(role="user", content="杭州玩两天")]),
+        request=LlmRequest(items=[LlmMessage(role="user", content="杭州玩两天")]),
         content="杭州玩两天",
         lease_token=uuid.uuid4(),
         runtime_context=AgentRuntimeContext(

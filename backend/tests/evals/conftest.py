@@ -52,7 +52,10 @@ def pytest_runtest_makereport(
             "duration_ms": 0,
         },
     )
-    result["duration_ms"] = int(result["duration_ms"]) + round(test_report.duration * 1_000)
+    current_duration = result["duration_ms"]
+    if not isinstance(current_duration, int):
+        raise TypeError("Eval duration must be an integer")
+    result["duration_ms"] = current_duration + round(test_report.duration * 1_000)
 
     if test_report.failed:
         result["status"] = "failed"
@@ -66,14 +69,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if raw_path is None:
         return
 
-    records = [
-        report.EvalTestRecord(
-            nodeid=nodeid,
-            status=cast(report.EvalStatus, result["status"]),
-            duration_ms=int(result["duration_ms"]),
+    records: list[report.EvalTestRecord] = []
+    for nodeid, result in _results.items():
+        duration_ms = result["duration_ms"]
+        if not isinstance(duration_ms, int):
+            raise TypeError("Eval duration must be an integer")
+        records.append(
+            report.EvalTestRecord(
+                nodeid=nodeid,
+                status=cast(report.EvalStatus, result["status"]),
+                duration_ms=duration_ms,
+            )
         )
-        for nodeid, result in _results.items()
-    ]
     output_path = Path(raw_path)
     report_data = report.write_report(output_path, records)
     summary = report_data["summary"]

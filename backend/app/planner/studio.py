@@ -35,6 +35,7 @@ async def execute_travel_planner(state: TravelState) -> dict[str, object]:
         timezone=settings.app_timezone,
         trace=AgentRunTrace(),
         planner_settings=planner_settings,
+        max_total_tokens=settings.agent_max_total_tokens,
     )
 
     try:

@@ -206,7 +206,7 @@ async def run_eval_case(case: EvalCase) -> EvalObservation:
             provider,
             registry,
             LlmRequest(
-                messages=(
+                items=(
                     LlmMessage(
                         role="user",
                         content=case.question,

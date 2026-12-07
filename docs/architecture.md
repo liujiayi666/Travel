@@ -13,6 +13,7 @@
 3. 第一版采用模块化单体，不拆微服务。
 4. 所有性能优化都要有指标、测量结果和明确瓶颈，不追求抽象的“性能最佳”。
 5. AI Provider、文件存储等外部系统通过稳定的内部接口隔离，避免业务代码与供应商 API 紧耦合。
+6. 学习路径采用“手写建立心智模型 → 框架替换通用基础设施 → 保留业务与安全边界”；框架是降低长期维护成本的工具，不是最终目标，也不因已投入实现而拒绝替换。
 
 ## 2. 用户与核心场景
 
@@ -67,7 +68,7 @@
 - SQLAlchemy 2：数据访问
 - Alembic：数据库迁移
 - PostgreSQL：业务数据
-- OpenAI-compatible Python SDK：LLM 调用；DeepSeek 默认，GLM / Gemini 可切换（base_url + model 从环境变量读取）
+- OpenAI Python SDK：LLM 调用；DeepSeek、GLM、OpenAI 走 Responses API，Gemini 走 Chat Completions（base_url + model 从环境变量读取）
 - LangGraph：Travel Planner V1 的工作流编排与执行状态，已安装，自 G1 开始使用；不替代 Provider、Tool/MCP、业务数据库或 SSE 协议
 - pytest：后端测试
 
@@ -155,8 +156,12 @@ app/
   planner/              Travel Planner V1：State、Node、Graph 与领域规则
   llm/
     contracts.py        应用自己的 LLM 请求/响应协议
+    structured_schema.py
+                        JSON Schema 的 strict 兼容转换
     openai_compatible_provider.py
-                        DeepSeek / GLM / Gemini 适配层
+                        Gemini Chat Completions 适配层，也兼容其他 Chat endpoint
+    openai_responses_provider.py
+                        DeepSeek / GLM / OpenAI Responses Item、工具与结构化输出适配层
 ```
 
 API 层负责 HTTP；Service 层负责业务规则、所有权、并发租约和最终消息持久化；Repository 或数据访问层负责数据库；Provider 层负责外部模型服务；LangGraph 只负责一次规划任务内的编排和执行状态。不要把所有逻辑放进 FastAPI route function，也不要把 LangGraph State 当作业务数据库。
@@ -538,6 +543,18 @@ Agent V1（LangGraph）
 
 过渡期间，Conversation Service 可以先继续调用旧 Agent；G5/G6 完成 `/api/v1` 验收后切换为 Agent V1。过渡状态不是长期目标。
 
+#### 8.8.0 手写学习与框架替换原则
+
+项目采用 bottom-up 学习路径，但手写实现不是永久架构：
+
+- 手写 Agent Loop、ToolCall 配对、预算、取消和 Trace 的目的，是先理解 Agent 的状态转换、失败边界和信任边界。
+- 心智模型建立并通过测试后，通用能力应逐步替换为 LangGraph、LangChain 或其生态实现，避免重复维护 Provider、middleware、callback、retriever、checkpoint 等轮子。
+- 每个替换必须先作为隔离 spike 验证，再小步接入主链路；不得一次性推倒并重写整个 Planner。
+- 替换的验收同时要求原有 deterministic tests、Eval、取消、timeout、usage、授权和资源关闭行为不退化。
+- 首个优先候选是 LangChain Responses Provider adapter：保持 `LlmProvider` 作为应用端口，验证 Responses typed Items、structured output、tool call 回填、usage、streaming、cancellation 以及 DeepSeek/GLM/OpenAI 兼容性；验证通过后再替换现有 Provider 内部实现。
+- Conversation ownership、lease/fencing、Message/AgentRun 事务、Tool/MCP allowlist、凭证隔离、业务审计 Trace、应用 SSE 协议和业务 Eval 始终由应用拥有，不交给框架。
+- 不继续扩展即将由成熟框架替代的通用运行时；只有业务规则、安全策略和应用协议继续在仓库内演进。
+
 边界规则：
 
 - `TravelState` 只保存一次规划任务的工作数据，不等于数据库中的 `Conversation` 或 `Message`。
@@ -602,7 +619,7 @@ G1：需求提取
 START → analyze_requirements → END
 ```
 
-`analyze_requirements` 真实调用 Provider，通过结构化 ToolCall 得到 `TravelRequestDraft`。本步只增加 `user_message` 和 `request_draft`，不接工具、不接 API。`langgraph.json` 同时暴露生产拓扑 `travel_planner` 和开发执行入口 `travel_planner_studio`；后者只创建真实 Provider 与 Context 并调用同一个编译 Graph，不复制业务 Node/Edge 拓扑。
+`analyze_requirements` 真实调用 Provider，通过 native structured output 得到 `TravelRequestDraft`。本步只增加 `user_message` 和 `request_draft`，不接工具、不接 API。`langgraph.json` 同时暴露生产拓扑 `travel_planner` 和开发执行入口 `travel_planner_studio`；后者只创建真实 Provider 与 Context 并调用同一个编译 Graph，不复制业务 Node/Edge 拓扑。
 
 G2：确定性需求门禁
 
@@ -630,7 +647,7 @@ validate_requirements
                   assemble_itinerary → END
 ```
 
-`plan_day` 每次只调用 Provider 生成当前一天，通过 `submit_day_plan` ToolCall 得到活动、当天费用估算和规划说明。模型不返回 `day_number`、日期、计划标题、总币种或总费用；这些信息由 Python 在组装阶段产生。State 增加 `current_day_number`、`current_day_plan`、`day_plans`、`day_planning_attempts` 和 `total_planning_attempts`。
+`plan_day` 每次只调用 Provider 生成当前一天，通过 native structured output 得到活动、当天费用估算和规划说明。模型不返回 `day_number`、日期、计划标题、总币种或总费用；这些信息由 Python 在组装阶段产生。State 增加 `current_day_number`、`current_day_plan`、`day_plans`、`day_planning_attempts` 和 `total_planning_attempts`。
 
 单日请求包含可信 `TravelRequest`、当前天数、剩余天数、尚未覆盖的必去景点、已经通过的日期摘要，以及上一次单日校验问题。这样既限制单次输出规模，又避免每天完全孤立生成。`validate_day` 只校验当前天的活动密度；`advance_day` 仅在通过后追加或替换该天，前序已通过内容不会因后一天失败而被清空。
 
@@ -714,6 +731,24 @@ LLM 运行配置必须只有一个明确来源，不能把 IDE、旧 shell、根
 
 API 和 LangGraph Studio 使用同一个 `ResolvedLlmConfig` 解析函数。API 在 lifespan 启动时、Studio 在 Graph 模块加载时输出脱敏启动日志，至少包含服务名、Provider、model、单次输出上限、配置来源和 `.env` 路径，并单独记录 `api_key_configured`。日志不得包含 API Key 或完整 `.env` 内容。这样每个 API/Studio 进程都能直接证明自己实际使用哪套配置。
 
+#### 8.8.3.2 Responses、Strict Function Calling 与 Structured Output
+
+Provider 使用两条明确协议路径，不能把二者混成同一种结果：
+
+- Responses Provider：DeepSeek、GLM、OpenAI 使用应用自有 Item 输入、`store=false` 和 run-local reasoning continuation；GLM base URL 为 `https://open.bigmodel.cn/api/v1`。
+- Chat Completions Provider：Gemini 继续使用 messages + function calling。
+
+工具与结构化结果分别遵循：
+
+- MCP 和可执行工具进入 `ToolDefinition`，模型仍返回应用 `ToolCall`；后端 Registry、allowlist、Schema 复验、执行、Trace 和取消逻辑不变。
+- Planner 的需求提取与逐日规划使用 `LlmStructuredOutputSpec`：Responses 映射为 `text.format.json_schema`，Chat Completions 映射为 `json_object` + 应用生成的 Schema 指令，最终都返回 `LlmStructuredOutputResult`。
+- 所有模型节点共享 `planner_node_profile()`：prompt、temperature 和 `max_output_tokens` 集中定义；`PlannerSettings.output_token_limit(node)` 是 token 分配的唯一入口。
+- Pydantic 普通 JSON Schema 在发送前由 `structured_schema.py` 转成 strict-compatible Schema：对象字段全部 required、`additionalProperties=false`、移除 `default`。
+- strict 是生成约束，不是信任边界。模型参数和结构化 JSON 进入业务层前仍必须经过 Pydantic 校验。
+- Chat Completions 的 `json_object` 只保证 JSON 语法，不保证满足 Schema；返回值仍必须经过 Pydantic 校验，非法结构进入 `StructuredOutputError`。
+
+Responses 流只向应用层暴露文本增量和完整终态。reasoning、工具参数原始 delta 和供应商 SSE 类型不得进入前端协议；结构化输出模式下也不得把半截 JSON 当作 `text.delta` 推给客户端。
+
 #### 8.8.4 V1 接入与旧 Agent 删除规则
 
 - `G1` 到 `G4` 使用 `graph.ainvoke()`、`astream()` 和 fake 依赖验证 Graph，不接管现有 Chat。
@@ -729,9 +764,9 @@ API 和 LangGraph Studio 使用同一个 `ResolvedLlmConfig` 解析函数。API 
 
 | 阶段 | 目标 | 可运行验收 | 可观察证据 |
 | --- | --- | --- | --- |
-| G1 需求提取 Graph | 真实 LLM 结构化需求分析、Context 与最小 State | `START → analyze_requirements → END` 可运行；任意城市不依赖白名单 | ToolCall、draft、Provider usage、Studio 图 |
+| G1 需求提取 Graph | 真实 LLM 结构化需求分析、Context 与最小 State | `START → analyze_requirements → END` 可运行；任意城市不依赖白名单 | structured output、draft、Provider usage、Studio 图 |
 | G2 需求门禁 | 默认值、假设、澄清、确定性请求校验 | 合法需求产出 `TravelRequest`；缺失目的地不进入后续 | assumptions、issues、clarification、节点分支 |
-| G3 逐日规划 | 真实 LLM 每次生成一个结构合法的 DayPlan，Python 负责组装 | 需求可信后按天循环生成；第 N 天只使用已通过的前序上下文 | `submit_day_plan` ToolCall、逐日 usage、单日模型调用预算 |
+| G3 逐日规划 | 真实 LLM 每次生成一个结构合法的 DayPlan，Python 负责组装 | 需求可信后按天循环生成；第 N 天只使用已通过的前序上下文 | native structured output、逐日 usage、单日模型调用预算 |
 | G4 计划校验与修复 | Python 校验单日和最终计划，条件边执行局部与全局有限修复 | 单日失败只重试当天；全局预算/覆盖失败只替换目标日；超限后 warnings 终止 | 校验 code、逐日 attempts、plan repair attempts、预算总和、终止证据 |
 | G5 V1 JSON API | 完整 `/api/v1/conversations` 路由与持久化 | 列表、创建、历史、发送消息均可用；成功/澄清/失败事务正确 | HTTP 契约、Message/AgentRun、lease 测试 |
 | G6 V1 SSE | 阶段事件、取消和断连清理 | `/messages/stream` 可观察分析、规划、修复进度 | 事件序列、取消终态、无半轮 Message |

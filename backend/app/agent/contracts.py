@@ -14,6 +14,7 @@ class ToolDefinition(BaseModel):
     )
     description: str = Field(min_length=1, max_length=1000)
     parameters: dict[str, Any]
+    strict: bool = False
 
     @model_validator(mode="after")
     def require_object_schema(self) -> Self:

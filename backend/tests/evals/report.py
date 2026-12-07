@@ -105,7 +105,7 @@ def _build_report(records: list[EvalTestRecord]) -> dict[str, object]:
     passed = sum(case["status"] == "passed" for case in cases)
     failed = sum(case["status"] == "failed" for case in cases)
     skipped = sum(case["status"] == "skipped" for case in cases)
-    durations = sorted(int(case["duration_ms"]) for case in cases)
+    durations = sorted(_integer_metric(case["duration_ms"]) for case in cases)
     total_duration_ms = sum(durations)
 
     return {
@@ -118,15 +118,15 @@ def _build_report(records: list[EvalTestRecord]) -> dict[str, object]:
             "failed": failed,
             "skipped": skipped,
             "pass_rate": _rate(passed, len(executed)),
-            "tokens": sum(int(case["tokens"]) for case in cases),
+            "tokens": sum(_integer_metric(case["tokens"]) for case in cases),
             "estimated_cost_usd": str(
                 sum(
                     (Decimal(str(case["estimated_cost_usd"])) for case in cases),
                     start=Decimal(0),
                 )
             ),
-            "provider_calls": sum(int(case["provider_calls"]) for case in cases),
-            "tool_calls": sum(int(case["tool_calls"]) for case in cases),
+            "provider_calls": sum(_integer_metric(case["provider_calls"]) for case in cases),
+            "tool_calls": sum(_integer_metric(case["tool_calls"]) for case in cases),
             "duration_ms_total": total_duration_ms,
             "duration_ms_average": round(total_duration_ms / len(cases)) if cases else 0,
             "duration_ms_p95": _percentile_95(durations),
@@ -134,6 +134,14 @@ def _build_report(records: list[EvalTestRecord]) -> dict[str, object]:
         "categories": _category_summaries(cases),
         "cases": cases,
     }
+
+
+def _integer_metric(value: object) -> int:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        return int(value)
+    raise TypeError("Eval metric must be an integer or numeric string")
 
 
 def _category_summaries(

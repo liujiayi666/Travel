@@ -30,7 +30,7 @@ TEST_CONTEXT = AgentRuntimeContext(
     timezone="Asia/Shanghai",
 )
 TEST_REQUEST = LlmRequest(
-    messages=(
+    items=(
         LlmMessage(
             role="user",
             content="生成一个行程。",

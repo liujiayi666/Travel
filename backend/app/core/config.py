@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     frontend_origin: str = "http://localhost:5173"
 
-    llm_provider: Literal["deepseek", "glm", "gemini"] = "deepseek"
+    llm_provider: Literal["deepseek", "glm", "gemini", "openai"] = "deepseek"
     llm_timeout: float = Field(default=30.0, gt=0)
     llm_max_retries: int = 0
     chat_context_max_messages: int = Field(default=40, gt=0)
@@ -53,11 +53,13 @@ class Settings(BaseSettings):
     deepseek_max_token: int = 8192
 
     openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-6-astra"
+    openai_max_token: int = 8192
 
     glm_api_key: SecretStr | None = None
     glm_model: str = "glm-5.3-flash"
-    glm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    glm_base_url: str = "https://open.bigmodel.cn/api/v1"
     glm_max_token: int = 8192
 
     gemini_api_key: SecretStr | None = None

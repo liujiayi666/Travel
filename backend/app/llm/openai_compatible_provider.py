@@ -11,12 +11,14 @@ from pydantic import ValidationError
 from app.agent.contracts import ToolCall, ToolDefinition
 from app.llm.contracts import (
     LlmAssistantMessage,
-    LlmContextMessage,
+    LlmContextItem,
     LlmMessage,
     LlmModelResponseCompleted,
+    LlmReasoningItem,
     LlmRequest,
     LlmResponse,
     LlmStreamEvent,
+    LlmStructuredOutputResult,
     LlmTextDelta,
     LlmToolCallsMessage,
     LlmToolResultMessage,
@@ -28,6 +30,7 @@ from app.llm.errors import (
     LlmProviderError,
     LlmTimeoutError,
 )
+from app.llm.structured_schema import to_strict_json_schema
 
 
 class OpenAICompatibleProvider:
@@ -45,15 +48,17 @@ class OpenAICompatibleProvider:
         self._reconcile_output_tokens_with_total = reconcile_output_tokens_with_total
 
     async def complete(self, request: LlmRequest) -> LlmResponse:
-        if not request.messages:
-            raise LlmInvalidRequestError("Language model request has no messages")
-        messages = [to_sdk_message(message) for message in request.messages]
+        if not request.items:
+            raise LlmInvalidRequestError("Language model request has no items")
+        messages = _prepare_messages(request)
         arguments: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "max_tokens": self._resolve_max_tokens(request),
         }
-        if request.tools:
+        if request.structured_output is not None:
+            arguments["response_format"] = {"type": "json_object"}
+        elif request.tools:
             arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
             arguments["tool_choice"] = request.tool_choice
         if request.temperature is not None:
@@ -80,28 +85,42 @@ class OpenAICompatibleProvider:
         upstream_message = completion.choices[0].message
         upstream_tool_calls = getattr(upstream_message, "tool_calls", None) or []
         if upstream_tool_calls:
+            if request.structured_output is not None:
+                raise LlmProviderError("Expected structured output but received tool calls")
             tool_calls = tuple(
                 to_application_tool_call(upstream_call) for upstream_call in upstream_tool_calls
             )
             return LlmResponse(
                 tool_calls=tool_calls,
+                output_items=(LlmToolCallsMessage(tool_calls=tool_calls),),
                 usage=usage,
             )
 
         if content is None or not content.strip():
             raise LlmProviderError("Language model returned no text")
+        if request.structured_output is not None:
+            return LlmResponse(
+                structured_output=_parse_structured_content(
+                    content,
+                    request,
+                ),
+                output_items=(LlmMessage(role="assistant", content=content),),
+                usage=usage,
+            )
         return LlmResponse(
-            message=LlmAssistantMessage(role="assistant", content=content), usage=usage
+            message=LlmAssistantMessage(role="assistant", content=content),
+            output_items=(LlmMessage(role="assistant", content=content),),
+            usage=usage,
         )
 
     async def stream(
         self,
         request: LlmRequest,
     ) -> AsyncGenerator[LlmStreamEvent, None]:
-        if not request.messages:
-            raise LlmInvalidRequestError("Language model request has no messages")
+        if not request.items:
+            raise LlmInvalidRequestError("Language model request has no items")
 
-        messages = [to_sdk_message(message) for message in request.messages]
+        messages = _prepare_messages(request)
         arguments: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -109,7 +128,9 @@ class OpenAICompatibleProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        if request.tools:
+        if request.structured_output is not None:
+            arguments["response_format"] = {"type": "json_object"}
+        elif request.tools:
             arguments["tools"] = [to_sdk_tool(tool) for tool in request.tools]
             arguments["tool_choice"] = request.tool_choice
         if request.temperature is not None:
@@ -148,7 +169,8 @@ class OpenAICompatibleProvider:
                 content = delta.content
                 if content:
                     text_parts.append(content)
-                    yield LlmTextDelta(text=content)
+                    if request.structured_output is None:
+                        yield LlmTextDelta(text=content)
 
                 for upstream_call in getattr(delta, "tool_calls", None) or []:
                     index = getattr(
@@ -182,6 +204,8 @@ class OpenAICompatibleProvider:
                 )
 
             if tool_call_accumulators:
+                if request.structured_output is not None:
+                    raise LlmProviderError("Expected structured output but received tool calls")
                 if text_parts:
                     raise LlmProviderError(
                         "Language model stream returned both text and tool calls"
@@ -200,6 +224,7 @@ class OpenAICompatibleProvider:
                 yield LlmModelResponseCompleted(
                     response=LlmResponse(
                         tool_calls=tool_calls,
+                        output_items=(LlmToolCallsMessage(tool_calls=tool_calls),),
                         usage=usage,
                     )
                 )
@@ -208,11 +233,31 @@ class OpenAICompatibleProvider:
             if not text_parts:
                 raise LlmProviderError("Language model returned no text or tool calls")
 
+            content = "".join(text_parts)
+            if request.structured_output is not None:
+                yield LlmModelResponseCompleted(
+                    response=LlmResponse(
+                        structured_output=_parse_structured_content(
+                            content,
+                            request,
+                        ),
+                        output_items=(LlmMessage(role="assistant", content=content),),
+                        usage=usage,
+                    )
+                )
+                return
+
             yield LlmModelResponseCompleted(
                 response=LlmResponse(
                     message=LlmAssistantMessage(
                         role="assistant",
-                        content="".join(text_parts),
+                        content=content,
+                    ),
+                    output_items=(
+                        LlmMessage(
+                            role="assistant",
+                            content=content,
+                        ),
                     ),
                     usage=usage,
                 )
@@ -234,19 +279,24 @@ class OpenAICompatibleProvider:
         return request.max_output_tokens
 
 
-def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:
-    if isinstance(message, LlmToolCallsMessage):
+def to_sdk_message(item: LlmContextItem) -> ChatCompletionMessageParam:
+    if isinstance(item, LlmReasoningItem):
+        raise LlmInvalidRequestError(
+            "Chat Completions provider cannot replay provider reasoning items"
+        )
+
+    if isinstance(item, LlmToolCallsMessage):
         return cast(
             ChatCompletionMessageParam,
             {
                 "role": "assistant",
                 "content": None,
-                "tool_calls": to_sdk_tool_calls(message.tool_calls),
+                "tool_calls": to_sdk_tool_calls(item.tool_calls),
             },
         )
 
-    if isinstance(message, LlmToolResultMessage):
-        result = message.tool_result
+    if isinstance(item, LlmToolResultMessage):
+        result = item.tool_result
 
         return cast(
             ChatCompletionMessageParam,
@@ -260,29 +310,83 @@ def to_sdk_message(message: LlmContextMessage) -> ChatCompletionMessageParam:
             },
         )
 
-    assert isinstance(message, LlmMessage)
-    if message.role not in ("system", "user", "assistant"):
-        raise LlmInvalidRequestError(f"Unsupported message role: {message.role}")
+    assert isinstance(item, LlmMessage)
+    if item.role not in ("system", "user", "assistant"):
+        raise LlmInvalidRequestError(f"Unsupported message role: {item.role}")
 
     return cast(
         ChatCompletionMessageParam,
         {
-            "role": message.role,
-            "content": message.content,
+            "role": item.role,
+            "content": item.content,
         },
     )
 
 
+def _prepare_messages(request: LlmRequest) -> list[ChatCompletionMessageParam]:
+    messages = [to_sdk_message(item) for item in request.items]
+    if request.structured_output is None:
+        return messages
+
+    schema = json.dumps(
+        to_strict_json_schema(request.structured_output.json_schema),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    instruction = cast(
+        ChatCompletionMessageParam,
+        {
+            "role": "system",
+            "content": (
+                "Return only one valid JSON object and no Markdown. "
+                "It must match this JSON Schema:\n"
+                f"{schema}"
+            ),
+        },
+    )
+    insert_at = 1 if messages and messages[0].get("role") == "system" else 0
+    messages.insert(insert_at, instruction)
+    return messages
+
+
+def _parse_structured_content(
+    content: str,
+    request: LlmRequest,
+) -> LlmStructuredOutputResult:
+    structured_output = request.structured_output
+    if structured_output is None:
+        raise LlmInvalidRequestError("Structured output specification is required")
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise LlmProviderError(
+            "Language model returned invalid JSON for structured output"
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise LlmProviderError("Structured output must be a JSON object")
+
+    return LlmStructuredOutputResult(
+        name=structured_output.name,
+        data=data,
+    )
+
+
 def to_sdk_tool(tool: ToolDefinition) -> ChatCompletionToolParam:
+    function: dict[str, Any] = {
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": (to_strict_json_schema(tool.parameters) if tool.strict else tool.parameters),
+    }
+    if tool.strict:
+        function["strict"] = True
+
     return cast(
         ChatCompletionToolParam,
         {
             "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            },
+            "function": function,
         },
     )
 
