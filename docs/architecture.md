@@ -13,6 +13,7 @@
 3. 第一版采用模块化单体，不拆微服务。
 4. 所有性能优化都要有指标、测量结果和明确瓶颈，不追求抽象的“性能最佳”。
 5. AI Provider、文件存储等外部系统通过稳定的内部接口隔离，避免业务代码与供应商 API 紧耦合。
+6. 学习路径采用“手写建立心智模型 → 框架替换通用基础设施 → 保留业务与安全边界”；框架是降低长期维护成本的工具，不是最终目标，也不因已投入实现而拒绝替换。
 
 ## 2. 用户与核心场景
 
@@ -541,6 +542,18 @@ Agent V1（LangGraph）
 ```
 
 过渡期间，Conversation Service 可以先继续调用旧 Agent；G5/G6 完成 `/api/v1` 验收后切换为 Agent V1。过渡状态不是长期目标。
+
+#### 8.8.0 手写学习与框架替换原则
+
+项目采用 bottom-up 学习路径，但手写实现不是永久架构：
+
+- 手写 Agent Loop、ToolCall 配对、预算、取消和 Trace 的目的，是先理解 Agent 的状态转换、失败边界和信任边界。
+- 心智模型建立并通过测试后，通用能力应逐步替换为 LangGraph、LangChain 或其生态实现，避免重复维护 Provider、middleware、callback、retriever、checkpoint 等轮子。
+- 每个替换必须先作为隔离 spike 验证，再小步接入主链路；不得一次性推倒并重写整个 Planner。
+- 替换的验收同时要求原有 deterministic tests、Eval、取消、timeout、usage、授权和资源关闭行为不退化。
+- 首个优先候选是 LangChain Responses Provider adapter：保持 `LlmProvider` 作为应用端口，验证 Responses typed Items、structured output、tool call 回填、usage、streaming、cancellation 以及 DeepSeek/GLM/OpenAI 兼容性；验证通过后再替换现有 Provider 内部实现。
+- Conversation ownership、lease/fencing、Message/AgentRun 事务、Tool/MCP allowlist、凭证隔离、业务审计 Trace、应用 SSE 协议和业务 Eval 始终由应用拥有，不交给框架。
+- 不继续扩展即将由成熟框架替代的通用运行时；只有业务规则、安全策略和应用协议继续在仓库内演进。
 
 边界规则：
 
