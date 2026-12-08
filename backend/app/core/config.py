@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     frontend_origin: str = "http://localhost:5173"
 
-    llm_provider: Literal["deepseek", "glm", "gemini", "openai"] = "glm"
+    llm_provider: Literal["deepseek", "glm", "gemini", "openai"] = "deepseek"
     llm_fallback_provider: Literal["deepseek", "glm", "gemini", "openai"] | None = None
     llm_timeout: float = Field(default=30.0, gt=0)
     llm_max_retries: int = Field(default=0, ge=0, le=5)

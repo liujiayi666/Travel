@@ -15,6 +15,7 @@ async def test_studio_graph_builds_runtime_context_and_closes_client(
     chat_runtime = SimpleNamespace(
         provider="deepseek",
         model=chat_model,
+        max_output_tokens=8192,
         aclose=AsyncMock(),
     )
     production_graph = SimpleNamespace(

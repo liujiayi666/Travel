@@ -24,6 +24,7 @@ class ProviderConfig:
     model: str
     base_url: str
     api_key: SecretStr
+    max_output_tokens: int
 
 
 def _configured_api_key(value: SecretStr | None) -> SecretStr | None:
@@ -56,6 +57,7 @@ def structured_output_config(
 class ChatRuntime:
     provider: LangChainProvider
     model: ChatOpenAI
+    max_output_tokens: int
     http_async_client: httpx.AsyncClient
 
     async def aclose(self) -> None:
@@ -79,6 +81,7 @@ def resolve_provider_config(
                 model=config.deepseek_model,
                 base_url=config.deepseek_base_url,
                 api_key=api_key,
+                max_output_tokens=config.deepseek_max_token,
             )
 
         case "glm":
@@ -91,6 +94,7 @@ def resolve_provider_config(
                 model=config.glm_model,
                 base_url=config.glm_base_url,
                 api_key=api_key,
+                max_output_tokens=config.glm_max_token,
             )
 
         case _:
@@ -133,5 +137,6 @@ async def create_chat_runtime(
     return ChatRuntime(
         provider=provider_config.provider,
         model=model,
+        max_output_tokens=provider_config.max_output_tokens,
         http_async_client=http_async_client,
     )

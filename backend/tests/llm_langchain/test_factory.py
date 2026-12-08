@@ -70,6 +70,9 @@ async def test_create_chat_runtime_uses_supported_provider_configuration(
     assert runtime is not None
     assert runtime.provider == provider
     assert runtime.model is model
+    assert runtime.max_output_tokens == (
+        settings.deepseek_max_token if provider == "deepseek" else settings.glm_max_token
+    )
     assert captured["model"] == expected_model
     assert captured["base_url"] == expected_base_url
     assert captured["timeout"] == 12.5

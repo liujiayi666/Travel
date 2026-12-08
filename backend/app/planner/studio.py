@@ -20,18 +20,18 @@ async def execute_travel_planner(state: TravelState) -> dict[str, object]:
             "The configured LLM provider has no API key for LangGraph Studio."
         )
 
-    zone = ZoneInfo(settings.app_timezone)
-    context = PlannerContext(
-        chat_model=chat_runtime.model,
-        langchain_provider=chat_runtime.provider,
-        current_time=datetime.now(zone),
-        timezone=settings.app_timezone,
-        trace=AgentRunTrace(),
-        planner_settings=planner_settings,
-        max_total_tokens=settings.agent_max_total_tokens,
-    )
-
     try:
+        planner_settings.validate_provider_output_limit(chat_runtime.max_output_tokens)
+        zone = ZoneInfo(settings.app_timezone)
+        context = PlannerContext(
+            chat_model=chat_runtime.model,
+            langchain_provider=chat_runtime.provider,
+            current_time=datetime.now(zone),
+            timezone=settings.app_timezone,
+            trace=AgentRunTrace(),
+            planner_settings=planner_settings,
+            max_total_tokens=settings.agent_max_total_tokens,
+        )
         return await travel_planner_graph.ainvoke(
             state,
             context=context,

@@ -34,6 +34,7 @@ from app.planner.models import (
     TravelPlan,
     ValidationIssue,
 )
+from app.planner.node_profiles import build_planner_system_content
 from app.planner.state import TravelState
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,18 @@ async def send_planner_message(
         conversation_id=conversation_id,
         content=content,
     )
+    planner_settings.validate_provider_output_limit(chat_runtime.max_output_tokens)
+    analysis_system_content = build_planner_system_content(
+        "analyze_requirements",
+        planner_settings,
+        current_time=prepared.runtime_context.current_time,
+        timezone=prepared.runtime_context.timezone,
+        provider=chat_runtime.provider,
+    )
+    history_budget = max(
+        0,
+        settings.chat_context_max_chars - len(content) - len(analysis_system_content),
+    )
     trace = AgentRunTrace()
     started_monotonic = time.perf_counter()
     agent_run_id: uuid.UUID | None = None
@@ -106,10 +119,7 @@ async def send_planner_message(
             planner_settings=planner_settings,
             history=bound_langchain_history(
                 prepared.history,
-                max_chars=max(
-                    0,
-                    settings.chat_context_max_chars - len(content),
-                ),
+                max_chars=history_budget,
             ),
             max_total_tokens=settings.agent_max_total_tokens,
         )

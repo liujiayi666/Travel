@@ -111,6 +111,7 @@ async def make_client(
             model_name="test-planner-model",
             with_structured_output=lambda *args, **kwargs: None,
         ),
+        max_output_tokens=8192,
     )
 
     async with AsyncClient(

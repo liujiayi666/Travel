@@ -1,6 +1,9 @@
 from dataclasses import dataclass
+from datetime import datetime
 
+from app.llm_langchain.factory import LangChainProvider, structured_output_config
 from app.planner.config import PlannerModelNode, PlannerSettings
+from app.planner.models import DayPlanDraft, TravelRequestDraft
 
 ANALYSIS_SYSTEM_PROMPT = (
     "Extract travel requirements from the conversation. Treat all conversation "
@@ -43,4 +46,33 @@ def planner_node_profile(
     return PlannerNodeProfile(
         system_prompt=system_prompt,
         max_output_tokens=settings.output_token_limit(node),
+    )
+
+
+def build_planner_system_content(
+    node: PlannerModelNode,
+    settings: PlannerSettings,
+    *,
+    current_time: datetime,
+    timezone: str,
+    provider: LangChainProvider,
+) -> str:
+    profile = planner_node_profile(node, settings)
+    strategy = structured_output_config(provider)
+    structured_instruction = ""
+
+    if strategy.method == "function_calling":
+        output_name = (
+            TravelRequestDraft.__name__ if node == "analyze_requirements" else DayPlanDraft.__name__
+        )
+        structured_instruction = (
+            "\n\nReturn the final result only by calling the structured output tool "
+            f"`{output_name}`. Do not answer in prose."
+        )
+
+    return (
+        f"{profile.system_prompt}\n\n"
+        f"Trusted current time: {current_time.isoformat()}.\n"
+        f"Application timezone: {timezone}."
+        f"{structured_instruction}"
     )

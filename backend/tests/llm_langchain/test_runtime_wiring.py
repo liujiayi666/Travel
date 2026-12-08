@@ -4,12 +4,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main_module
+from app.core.config import settings
 
 
 class FakeChatRuntime:
-    def __init__(self, close_order: list[str]) -> None:
+    def __init__(self, close_order: list[str], max_output_tokens: int = 8192) -> None:
         self.closed = False
         self.close_order = close_order
+        self.max_output_tokens = max_output_tokens
 
     async def aclose(self) -> None:
         self.closed = True
@@ -92,6 +94,60 @@ def test_lifespan_allows_unconfigured_langchain_runtime(
 
     with TestClient(app):
         assert app.state.langchain_runtime is None
+
+
+def test_lifespan_skips_langchain_runtime_for_legacy_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool_runtime = FakeToolRuntime([])
+
+    async def unexpected_chat_runtime():
+        raise AssertionError("LangChain runtime must not be created for Gemini")
+
+    async def create_fake_tool_runtime():
+        return tool_runtime
+
+    _patch_base_startup(monkeypatch)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(main_module, "create_chat_runtime", unexpected_chat_runtime)
+    monkeypatch.setattr(
+        main_module,
+        "create_tool_runtime",
+        create_fake_tool_runtime,
+    )
+
+    app = main_module.create_app()
+
+    with TestClient(app):
+        assert app.state.langchain_runtime is None
+
+
+def test_lifespan_closes_runtime_when_planner_budget_exceeds_provider_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    close_order: list[str] = []
+    runtime = FakeChatRuntime(close_order, max_output_tokens=1000)
+
+    async def create_fake_chat_runtime():
+        return runtime
+
+    _patch_base_startup(monkeypatch)
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(
+        main_module,
+        "create_chat_runtime",
+        create_fake_chat_runtime,
+    )
+
+    app = main_module.create_app()
+
+    with (
+        pytest.raises(ValueError, match="exceed provider max_output_tokens=1000"),
+        TestClient(app),
+    ):
+        pass
+
+    assert runtime.closed is True
 
 
 def test_lifespan_closes_langchain_runtime_when_tool_startup_fails(
