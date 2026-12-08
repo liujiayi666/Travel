@@ -551,7 +551,7 @@ Agent V1（LangGraph）
 - 心智模型建立并通过测试后，通用能力应逐步替换为 LangGraph、LangChain 或其生态实现，避免重复维护 Provider、middleware、callback、retriever、checkpoint 等轮子。
 - 每个替换必须先作为隔离 spike 验证，再小步接入主链路；不得一次性推倒并重写整个 Planner。
 - 替换的验收同时要求原有 deterministic tests、Eval、取消、timeout、usage、授权和资源关闭行为不退化。
-- 首个优先候选是 LangChain Responses Provider adapter：保持 `LlmProvider` 作为应用端口，验证 Responses typed Items、structured output、tool call 回填、usage、streaming、cancellation 以及 DeepSeek/GLM/OpenAI 兼容性；验证通过后再替换现有 Provider 内部实现。
+- 首个优先候选是独立 `app/llm_langchain/` adapter，直接建立在 LangChain `BaseChatModel` 上，不要求兼容旧 `app/llm/` 的请求、响应或 Provider 类型；按“基础文本 `ainvoke` 与 DeepSeek → ToolCall/结构化输出 → `astream`/取消 → 多 Provider/超时/重试/预算/降级”四阶段扩展。验证通过后再决定主链路迁移方式，旧主链路在 adapter 阶段保持可运行。
 - Conversation ownership、lease/fencing、Message/AgentRun 事务、Tool/MCP allowlist、凭证隔离、业务审计 Trace、应用 SSE 协议和业务 Eval 始终由应用拥有，不交给框架。
 - 不继续扩展即将由成熟框架替代的通用运行时；只有业务规则、安全策略和应用协议继续在仓库内演进。
 
