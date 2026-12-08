@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain_core.messages import AIMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.runnables import RunnableLambda
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -20,6 +23,7 @@ from app.llm.errors import LlmProviderError
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.main import create_app
 from app.planner.models import (
+    PlannerScopeDecision,
     RequestAssumption,
     RequirementGateResult,
     ValidationIssue,
@@ -71,6 +75,30 @@ def clarification_state(message: str) -> dict[str, object]:
     }
 
 
+class FakePlannerChatModel:
+    model_name = "test-planner-model"
+
+    def with_structured_output(self, schema, **kwargs):
+        del schema, kwargs
+
+        async def respond(messages, **invoke_kwargs):
+            del messages, invoke_kwargs
+            return {
+                "raw": AIMessage(
+                    content="",
+                    usage_metadata=UsageMetadata(
+                        input_tokens=2,
+                        output_tokens=1,
+                        total_tokens=3,
+                    ),
+                ),
+                "parsed": PlannerScopeDecision(is_travel_planning=True),
+                "parsing_error": None,
+            }
+
+        return RunnableLambda(respond)
+
+
 @pytest.fixture
 async def session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -107,10 +135,7 @@ async def make_client(
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=user_id)
     app.dependency_overrides[get_chat_runtime] = lambda: SimpleNamespace(
         provider="deepseek",
-        model=SimpleNamespace(
-            model_name="test-planner-model",
-            with_structured_output=lambda *args, **kwargs: None,
-        ),
+        model=FakePlannerChatModel(),
         max_output_tokens=8192,
     )
 
@@ -193,7 +218,7 @@ async def test_planner_api_persists_success_and_returns_structured_metadata(
     assert body["message"]["content"] == "完整旅行计划"
     assert body["assumptions"][0]["code"] == "days_defaulted"
     assert body["warnings"] == []
-    assert body["usage"] == {"input_tokens": 0, "output_tokens": 0}
+    assert body["usage"] == {"input_tokens": 2, "output_tokens": 1}
 
     async with session_factory() as session:
         messages = list(
@@ -213,6 +238,46 @@ async def test_planner_api_persists_success_and_returns_structured_metadata(
     assert run is not None
     assert run.status == "completed"
     assert run.assistant_message_id == messages[1].id
+
+
+@pytest.mark.anyio
+async def test_planner_api_skips_graph_for_non_planning_message(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.planner import service as planner_service
+
+    graph_ainvoke = AsyncMock()
+    monkeypatch.setattr(
+        planner_service.travel_planner_graph,
+        "ainvoke",
+        graph_ainvoke,
+    )
+    monkeypatch.setattr(
+        planner_service,
+        "classify_planner_scope",
+        AsyncMock(return_value=PlannerScopeDecision(is_travel_planning=False)),
+    )
+
+    async with session_factory() as session:
+        user = make_user()
+        conversation = Conversation(user_id=user.id, title="问候")
+        session.add_all([user, conversation])
+        await session.commit()
+
+    async with make_client(session_factory, user_id=user.id) as client:
+        response = await client.post(
+            f"/api/v1/conversations/{conversation.id}/messages",
+            json={"content": "你好，今天心情怎么样？"},
+            headers={"origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["message"]["content"] == planner_service.OUT_OF_SCOPE_MESSAGE
+    assert body["plan"] is None
+    graph_ainvoke.assert_not_awaited()
 
 
 @pytest.mark.anyio

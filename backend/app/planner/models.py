@@ -114,6 +114,10 @@ class TravelRequestDraft(DomainModel):
         return tuple(dict.fromkeys(item for item in normalized if item))
 
 
+class PlannerScopeDecision(DomainModel):
+    is_travel_planning: bool
+
+
 class RequestAssumption(DomainModel):
     code: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=500)
