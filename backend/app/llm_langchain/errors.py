@@ -26,3 +26,18 @@ class LangChainResponseError(LangChainProviderError):
 
 class LangChainInvalidRequestError(Exception):
     """应用自身构造了非法模型请求。"""
+
+
+class LangChainNotConfiguredError(Exception):
+    """LangChain Agent runtime is not configured."""
+
+
+class LangChainStructuredOutputError(LangChainResponseError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: UsageMetadata | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.usage = usage

@@ -22,6 +22,7 @@ from app.llm_langchain.errors import (
     LangChainOutputTruncatedError,
     LangChainProviderError,
     LangChainResponseError,
+    LangChainStructuredOutputError,
     LangChainTimeoutError,
 )
 
@@ -105,19 +106,27 @@ def require_structured_output[ModelT: BaseModel](
     if not isinstance(payload, Mapping):
         raise LangChainResponseError("structured output wrapper returned an invalid payload")
 
-    parsing_error = payload.get("parsing_error")
-    if parsing_error is not None:
-        raise LangChainResponseError("model returned invalid structured output") from parsing_error
-
     raw = payload.get("raw")
-    parsed = payload.get("parsed")
     if not isinstance(raw, AIMessage):
         raise LangChainResponseError("structured output did not preserve the raw AIMessage")
-    if not isinstance(parsed, model_type):
-        raise LangChainResponseError("structured output parser returned the wrong model type")
 
     completed = require_completed_message(raw)
-    require_usage(completed)
+    usage = require_usage(completed)
+
+    parsing_error = payload.get("parsing_error")
+    if parsing_error is not None:
+        raise LangChainStructuredOutputError(
+            "model returned invalid structured output",
+            usage=usage,
+        ) from parsing_error
+
+    parsed = payload.get("parsed")
+    if not isinstance(parsed, model_type):
+        raise LangChainStructuredOutputError(
+            "structured output parser returned the wrong model type",
+            usage=usage,
+        )
+
     return parsed, completed
 
 

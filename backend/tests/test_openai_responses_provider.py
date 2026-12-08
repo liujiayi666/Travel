@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from app.agent.contracts import ToolDefinition
 from app.llm.contracts import (
@@ -12,8 +13,6 @@ from app.llm.contracts import (
     LlmModelResponseCompleted,
     LlmReasoningItem,
     LlmRequest,
-    LlmResponse,
-    LlmStructuredOutputResult,
     LlmStructuredOutputSpec,
     LlmTextDelta,
     LlmToolCallsMessage,
@@ -29,10 +28,6 @@ from app.llm.openai_responses_provider import (
     to_sdk_tool,
 )
 from app.planner.models import DayPlanDraft, TravelRequestDraft
-from app.planner.structured import (
-    StructuredOutputError,
-    parse_structured_output,
-)
 
 TEST_USAGE = SimpleNamespace(
     input_tokens=12,
@@ -530,17 +525,5 @@ def test_non_strict_tool_keeps_schema_unchanged() -> None:
 
 
 def test_native_structured_output_is_validated_by_pydantic() -> None:
-    response = LlmResponse(
-        structured_output=LlmStructuredOutputResult(
-            name="travel_request",
-            data={"destination": "杭州", "unexpected": "injected"},
-        ),
-        usage=LlmUsage(input_tokens=1, output_tokens=1),
-    )
-
-    with pytest.raises(StructuredOutputError, match="Invalid structured output"):
-        parse_structured_output(
-            response,
-            expected_name="travel_request",
-            model_type=TravelRequestDraft,
-        )
+    with pytest.raises(ValidationError):
+        TravelRequestDraft.model_validate({"destination": "杭州", "unexpected": "injected"})

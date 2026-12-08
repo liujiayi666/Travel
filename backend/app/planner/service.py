@@ -13,7 +13,6 @@ from app.agent.trace import AgentRunTrace
 from app.agent.trace_service import create_agent_run
 from app.conversations.models import Message
 from app.conversations.service import (
-    bound_llm_history,
     failure_code,
     persist_cancelled_run_safely,
     persist_exchange,
@@ -22,11 +21,13 @@ from app.conversations.service import (
     release_conversation_lease_safely,
 )
 from app.core.config import settings
-from app.llm.contracts import LlmAssistantMessage, LlmPricing, LlmProvider, LlmUsage
+from app.llm.contracts import LlmAssistantMessage, LlmPricing, LlmUsage
 from app.llm.errors import LlmTimeoutError
+from app.llm_langchain.factory import ChatRuntime
 from app.planner.config import planner_settings
 from app.planner.context import PlannerContext
 from app.planner.graph import travel_planner_graph
+from app.planner.messages import bound_langchain_history
 from app.planner.models import (
     RequestAssumption,
     RequirementGateResult,
@@ -58,8 +59,8 @@ class PlannerRunResult:
 
 async def send_planner_message(
     session: AsyncSession,
-    provider: LlmProvider,
     *,
+    chat_runtime: ChatRuntime,
     user_id: uuid.UUID,
     conversation_id: uuid.UUID,
     content: str,
@@ -80,8 +81,8 @@ async def send_planner_message(
             session,
             user_id=user_id,
             conversation_id=conversation_id,
-            provider_name=settings.llm_provider,
-            model=provider.model,
+            provider_name=chat_runtime.provider,
+            model=chat_runtime.model.model_name,
         )
         agent_run_id = agent_run.id
 
@@ -91,18 +92,19 @@ async def send_planner_message(
                 "run_id": agent_run_id,
                 "conversation_id": conversation_id,
                 "user_id": user_id,
-                "provider": settings.llm_provider,
-                "model": provider.model,
+                "provider": chat_runtime.provider,
+                "model": chat_runtime.model.model_name,
             },
         )
 
         context = PlannerContext(
-            provider=provider,
+            chat_model=chat_runtime.model,
+            langchain_provider=chat_runtime.provider,
             current_time=prepared.runtime_context.current_time,
             timezone=prepared.runtime_context.timezone,
             trace=trace,
             planner_settings=planner_settings,
-            history=bound_llm_history(
+            history=bound_langchain_history(
                 prepared.history,
                 max_chars=max(
                     0,

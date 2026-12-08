@@ -155,7 +155,12 @@ def test_resolved_provider_transport_mapping(
     assert resolved.transport == expected_transport
 
 
-def test_glm_default_base_url_points_to_responses_api() -> None:
+def test_glm_default_base_url_points_to_responses_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GLM_BASE_URL", raising=False)
+    monkeypatch.delenv("glm_base_url", raising=False)
+
     assert Settings().glm_base_url == "https://open.bigmodel.cn/api/v1"
 
 

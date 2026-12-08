@@ -7,6 +7,18 @@ import app.main as main_module
 from app.llm.contracts import LlmAssistantMessage, LlmRequest, LlmResponse, LlmUsage
 
 
+@pytest.fixture(autouse=True)
+def stub_langchain_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def create_no_chat_runtime():
+        return None
+
+    monkeypatch.setattr(
+        main_module,
+        "create_chat_runtime",
+        create_no_chat_runtime,
+    )
+
+
 class FakeProvider:
     model = "test-model"
 
