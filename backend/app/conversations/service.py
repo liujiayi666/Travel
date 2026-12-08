@@ -57,6 +57,12 @@ from app.llm.contracts import (
     LlmRequest,
 )
 from app.llm.errors import LlmInvalidRequestError, LlmProviderError, LlmTimeoutError
+from app.llm_langchain.errors import (
+    LangChainOutputTruncatedError,
+    LangChainProviderError,
+    LangChainResponseError,
+    LangChainTimeoutError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -812,6 +818,18 @@ def _elapsed_ms(started_monotonic: float) -> int:
 
 
 def _failure_code(exc: Exception) -> str:
+    if isinstance(exc, LangChainTimeoutError):
+        return "llm_timeout"
+
+    if isinstance(
+        exc,
+        (
+            LangChainProviderError,
+            LangChainResponseError,
+            LangChainOutputTruncatedError,
+        ),
+    ):
+        return "llm_provider_error"
     if isinstance(exc, AgentTokenBudgetExceededError):
         return exc.code
 

@@ -156,7 +156,10 @@ def test_load_builtin_config_rejects_missing_stdio_env(
 
 def test_load_builtin_config_resolves_stdio_env_from_dotenv(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("AMAP_MAPS_API_KEY", raising=False)
+
     write_node_entrypoint(tmp_path)
     (tmp_path / ".env").write_text(
         "AMAP_MAPS_API_KEY=dotenv-secret\n",

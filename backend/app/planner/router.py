@@ -16,8 +16,8 @@ from app.conversations.schemas import (
 )
 from app.conversations.service import create_conversation
 from app.core.db import get_db
-from app.llm.contracts import LlmProvider
-from app.llm.dependencies import get_llm_provider
+from app.llm_langchain.dependencies import get_chat_runtime
+from app.llm_langchain.factory import ChatRuntime
 from app.planner.schemas import PlannerSendMessageResponse
 from app.planner.service import send_planner_message
 
@@ -88,11 +88,11 @@ async def send_planner_conversation_message(
     conversation_id: uuid.UUID,
     user: Annotated[User, Depends(get_current_user)],
     payload: SendMessageRequest,
-    provider: Annotated[LlmProvider, Depends(get_llm_provider)],
+    chat_runtime: Annotated[ChatRuntime, Depends(get_chat_runtime)],
 ):
     result = await send_planner_message(
         session,
-        provider,
+        chat_runtime=chat_runtime,
         user_id=user.id,
         conversation_id=conversation_id,
         content=payload.content,

@@ -16,25 +16,14 @@ from app.auth.models import User
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
 from app.core.db import get_db
-from app.llm.contracts import LlmRequest, LlmResponse
-from app.llm.dependencies import get_llm_provider
 from app.llm.errors import LlmProviderError
+from app.llm_langchain.dependencies import get_chat_runtime
 from app.main import create_app
 from app.planner.models import (
     RequestAssumption,
     RequirementGateResult,
     ValidationIssue,
 )
-
-
-class FakePlannerProvider:
-    model = "test-planner-model"
-
-    async def complete(self, request: LlmRequest) -> LlmResponse:
-        raise AssertionError("Patched graph must not call the provider directly")
-
-    def stream(self, request: LlmRequest):
-        raise AssertionError("Patched graph must not stream")
 
 
 def completed_state(
@@ -116,7 +105,14 @@ async def make_client(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=user_id)
-    app.dependency_overrides[get_llm_provider] = lambda: FakePlannerProvider()
+    app.dependency_overrides[get_chat_runtime] = lambda: SimpleNamespace(
+        provider="deepseek",
+        model=SimpleNamespace(
+            model_name="test-planner-model",
+            with_structured_output=lambda *args, **kwargs: None,
+        ),
+        max_output_tokens=8192,
+    )
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

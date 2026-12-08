@@ -33,6 +33,7 @@ class Settings(BaseSettings):
         env_file=BACKEND_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
+        env_ignore_empty=True,
     )
 
     app_name: str = "Travel Copilot"
@@ -43,8 +44,9 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:5173"
 
     llm_provider: Literal["deepseek", "glm", "gemini", "openai"] = "deepseek"
+    llm_fallback_provider: Literal["deepseek", "glm", "gemini", "openai"] | None = None
     llm_timeout: float = Field(default=30.0, gt=0)
-    llm_max_retries: int = 0
+    llm_max_retries: int = Field(default=0, ge=0, le=5)
     chat_context_max_messages: int = Field(default=40, gt=0)
     chat_context_max_chars: int = Field(default=16_000, gt=0)
     deepseek_api_key: SecretStr | None = None
@@ -94,6 +96,15 @@ class Settings(BaseSettings):
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
+
+    @model_validator(mode="after")
+    def validate_llm_fallback(self) -> Self:
+        if (
+            self.llm_fallback_provider is not None
+            and self.llm_provider == self.llm_fallback_provider
+        ):
+            raise ValueError("llm_fallback_provider must differ from llm_provider")
+        return self
 
     @classmethod
     def settings_customise_sources(

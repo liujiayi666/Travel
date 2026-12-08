@@ -9,6 +9,8 @@ from app.core.config import settings
 from app.core.db import check_database
 from app.core.exception_handler import register_exception_handlers
 from app.llm.dependencies import create_llm_runtime
+from app.llm_langchain.factory import create_chat_runtime
+from app.planner.config import planner_settings
 
 
 @asynccontextmanager
@@ -19,11 +21,19 @@ async def lifespan(app: FastAPI):
         if llm_runtime is not None:
             stack.push_async_callback(llm_runtime.client.close)
 
+        langchain_runtime = (
+            await create_chat_runtime() if settings.llm_provider in {"deepseek", "glm"} else None
+        )
+        if langchain_runtime is not None:
+            stack.push_async_callback(langchain_runtime.aclose)
+            planner_settings.validate_provider_output_limit(langchain_runtime.max_output_tokens)
+
         tool_runtime = await create_tool_runtime()
         stack.push_async_callback(tool_runtime.client.aclose)
         stack.push_async_callback(tool_runtime.mcp_manager.aclose)
 
         app.state.llm_runtime = llm_runtime
+        app.state.langchain_runtime = langchain_runtime
         app.state.tool_runtime = tool_runtime
 
         if llm_runtime is not None:
@@ -38,6 +48,7 @@ def create_app() -> FastAPI:
     app.state.llm_runtime = None
     app.state.llm_provider = None
     app.state.llm_client = None
+    app.state.langchain_runtime = None
     app.state.tool_runtime = None
 
     register_exception_handlers(app)

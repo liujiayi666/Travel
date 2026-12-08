@@ -12,6 +12,7 @@ def make_settings_for_file(env_file: Path) -> Settings:
             env_file=env_file,
             env_file_encoding="utf-8",
             extra="ignore",
+            env_ignore_empty=True,
         )
 
     return FileSettings()
@@ -68,6 +69,19 @@ def test_backend_dotenv_path_is_independent_of_current_working_directory() -> No
     assert BACKEND_ENV_FILE.is_absolute()
     assert BACKEND_ENV_FILE.name == ".env"
     assert BACKEND_ENV_FILE.parent.name == "backend"
+
+
+def test_empty_fallback_provider_in_dotenv_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_FALLBACK_PROVIDER=\n", encoding="utf-8")
+    monkeypatch.setenv("CONFIG_SOURCE", "dotenv")
+
+    config = make_settings_for_file(env_file)
+
+    assert config.llm_fallback_provider is None
 
 
 def test_invalid_explicit_configuration_source_is_rejected(
