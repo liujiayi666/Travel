@@ -149,6 +149,7 @@ async def test_create_chat_runtime_closes_client_when_model_creation_fails(
     with pytest.raises(RuntimeError, match="model setup failed"):
         await factory_module.create_chat_runtime(
             Settings(
+                llm_provider="deepseek",
                 deepseek_api_key=SecretStr("test-secret"),
                 llm_timeout=12.5,
             )

@@ -220,11 +220,34 @@ def test_require_structured_output_rejects_parsing_error() -> None:
 
 
 def test_require_structured_output_rejects_wrong_model_type() -> None:
-    with pytest.raises(LangChainResponseError, match="wrong model type"):
+    with pytest.raises(LangChainResponseError, match="expected TravelRequestDraft"):
         require_structured_output(
             {
                 "raw": AIMessage(content="", usage_metadata=_usage()),
                 "parsed": {"destination": "里斯本"},
+                "parsing_error": None,
+            },
+            model_type=TravelRequestDraft,
+        )
+
+
+def test_require_structured_output_reports_missing_structured_tool_call() -> None:
+    with pytest.raises(LangChainResponseError, match=r"tool_calls=\('OtherTool',\)"):
+        require_structured_output(
+            {
+                "raw": AIMessage(
+                    content="",
+                    usage_metadata=_usage(),
+                    tool_calls=[
+                        {
+                            "name": "OtherTool",
+                            "args": {},
+                            "id": "call_other",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                "parsed": None,
                 "parsing_error": None,
             },
             model_type=TravelRequestDraft,

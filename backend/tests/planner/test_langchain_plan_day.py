@@ -146,6 +146,13 @@ async def test_plan_day_uses_langchain_structured_output(
             "include_raw": True,
         }
     ]
+    assert chat_model.messages is not None
+    system_message = chat_model.messages[0]
+    assert isinstance(system_message.content, str)
+    if expected_method == "function_calling":
+        assert "calling the structured output tool `DayPlanDraft`" in system_message.content
+    else:
+        assert "calling the structured output tool" not in system_message.content
     assert trace.steps == 1
     assert trace.usage.input_tokens == 20
     assert trace.usage.output_tokens == 10

@@ -121,9 +121,24 @@ def require_structured_output[ModelT: BaseModel](
         ) from parsing_error
 
     parsed = payload.get("parsed")
+    if parsed is None:
+        tool_names = tuple(
+            call["name"] for call in completed.tool_calls if isinstance(call.get("name"), str)
+        )
+        raise LangChainStructuredOutputError(
+            (
+                f"model did not return {model_type.__name__} structured output; "
+                f"tool_calls={tool_names!r}"
+            ),
+            usage=usage,
+        )
+
     if not isinstance(parsed, model_type):
         raise LangChainStructuredOutputError(
-            "structured output parser returned the wrong model type",
+            (
+                f"structured output parser returned {type(parsed).__name__}; "
+                f"expected {model_type.__name__}"
+            ),
             usage=usage,
         )
 

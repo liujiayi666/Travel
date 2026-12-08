@@ -110,6 +110,12 @@ async def test_analyze_requirements_uses_langchain_structured_output(
         "human",
     ]
     assert chat_model.messages[-1].content == "去里斯本玩 5 天"
+    system_message = chat_model.messages[0]
+    assert isinstance(system_message.content, str)
+    if expected_method == "function_calling":
+        assert "calling the structured output tool `TravelRequestDraft`" in system_message.content
+    else:
+        assert "calling the structured output tool" not in system_message.content
     assert chat_model.invoke_kwargs == {
         "max_tokens": 2048,
         "temperature": 0.0,
