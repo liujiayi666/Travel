@@ -80,6 +80,7 @@
 | 50 | 2026-12-04 | 完成 G3 验收：按需求状态条件路由、真实 Provider 生成逐日候选行程与费用分项、自动分配模型调用步骤；commit `c561a9b` |
 | 51 | 2026-12-04 | 完成 G4 验收：逐日规划、Python 组装、单日/全局校验、有限定向修复、Provider 预算预检与显式配置来源；commit `7eeb052` |
 | 52 | 2026-12-07 | 路线确认：采用“手写建立心智模型 → 框架替换通用基础设施 → 永久保留业务与安全边界”；首个候选为隔离验证 LangChain Responses Provider adapter，通过后再逐步替换，不一次性重写 Planner |
+| 53 | 2026-12-08 | 完成 G4.5 验收：LangChain-native Responses/工具/结构化/流式、DeepSeek/GLM 双 smoke、安全流式重试、预算与配置回归；commit `f0ffa24` |
 
 ## 易错本
 
@@ -232,6 +233,11 @@
 - 设计系统改动即使不触碰业务状态机，也要跑 build；对比度需要用计算证据验证，不能只凭肉眼判断灰色是否足够清楚
 - 触控尺寸和视觉尺寸不是同一个概念：头像、品牌标记可以小于 44px，但承载点击的按钮或导航项必须检查实际可点击区域
 - LangChain 已有能力不要重写：结构化输出用 `with_structured_output(..., include_raw=True)`，可执行工具才用 `bind_tools()`；adapter 只做应用 DTO、错误分类、usage 校验、取消和资源生命周期映射
+- LangChain `AIMessage` 已提供 `text`、`tool_calls`、`usage_metadata` 和原生 chunk；不要为了兼容旧 Provider 再创建 `ChatRequest`、`ChatResult`、`ChatUsage` 或自定义 ToolCall DTO
+- GLM Responses 默认 `json_schema` 结构化路径会超时；当前能力矩阵必须使用 `function_calling` + `strict=False`，DeepSeek 才使用默认 `json_schema`
+- 流式重试只能在“一个 chunk 都还没有返回”时发生；一旦向前端返回任意 chunk，后续错误必须立即上抛，由前端显式重发，禁止缓存整段或自动重放
+- `Runnable.astream()` 的公开类型是 `AsyncIterator`，不保证有 `aclose()`；关闭链必须运行时检查 `aclose`，不能只判断 `AsyncGenerator`
+- Pydantic Settings 的可选枚举环境变量在示例中留空时，需要 `env_ignore_empty=True`；否则空字符串会在模块导入阶段造成应用启动失败
 
 ## Phase 0 — 项目骨架（重写参考骨架）
 
@@ -1001,47 +1007,49 @@ validate_requirements
 - 面试向：我把逐日 LLM 生成与 Python 的预算、覆盖和活动密度校验结合成有限修复图，通过单日局部重试、全局定向替换和 warnings 终态控制成本与失败收敛；同时用显式配置来源和启动预检消除 Provider/预算漂移。
 - 明确不做：G5 `/api/v1` 持久化、G6 SSE 阶段事件、G7 Research、严格 MsgPack checkpoint 模块注册和跨供应商真实质量对比。
 
-### G4.5 LangChain LLM Adapter — 分阶段进行中
+### G4.5 LangChain LLM Adapter — ✓ 2026-12-08（commit `f0ffa24`）
 
-总范围：在 `backend/app/llm_langchain/` 建立不依赖旧 `app/llm/` 类型的新 adapter。LangChain 负责消息、模型调用、tool binding、usage metadata 和 async stream；应用继续负责配置上限、错误归一、ToolCall 转换、取消和后续业务集成。旧主链路保持可运行，四个阶段全部通过后再决定迁移方式。
+总范围：在 `backend/app/llm_langchain/` 建立不依赖旧 `app/llm/` 类型的新 adapter。LangChain 负责消息、模型调用、tool binding、usage metadata 和 async stream；应用继续负责配置、错误归一、预算、取消和业务安全边界。旧主链路保持可运行。
 
-#### G4.5.1 基础 LLM 接口 — 当前
+#### G4.5.1 基础 LLM 接口 — ✓
 
 - 不定义平行的 `ChatRequest`、`ChatResult`、`ChatUsage` 或 `ChatModel` Protocol；直接消费 LangChain `AIMessage`、`usage_metadata`、原生调用参数和 `BaseChatModel`。
 - `results.py` 只提供应用 glue：验证完成状态、提取最终文本、要求成功响应必须带 usage、归一基础 Provider 错误；不包装 `ainvoke()`，也不隐藏 `bind_tools()`、`with_structured_output()` 或 `astream()`。
 - Node/Service 直接使用 LangChain 能力：文本 `ainvoke()`、工具 `bind_tools()`、结构化输出 `with_structured_output()`、流式 `astream()`，后续重试/降级使用 LangChain Runnable 能力或最小应用策略。
-- `factory.py` 先只构造 DeepSeek `ChatOpenAI`，固定模型身份、凭证、base URL、transport 和资源生命周期；本阶段使用项目既定的 Responses API（`use_responses_api=True`、`output_version="responses/v1"`、`store=False`），不引入多 Provider 抽象。`max_tokens`/temperature 等单次策略只在调用时传入。
+- `factory.py` 构造 DeepSeek/GLM 的 `ChatOpenAI`，固定模型身份、凭证、base URL、Responses transport 和资源生命周期；不定义自定义模型 wrapper。`max_tokens`/temperature 等单次策略只在调用时传入。
 - Happy path：fake model 与真实 DeepSeek 各完成一次短回答，保留 provider/model、usage 和耗时，不记录 API Key 或完整 prompt。
 - 失败路径：空回答、缺 usage、Provider API 错误和超时均映射为新 adapter 的稳定错误，不返回伪成功。
 - 可运行证据：`tests/llm_langchain/test_results.py` 与 `test_factory.py` 通过；一个真实 DeepSeek smoke 成功；`rg "from app\\.llm(\\.| import)" app/llm_langchain` 无结果。
 
-#### G4.5.2 工具调用与结构化输出 — 后续
+#### G4.5.2 工具调用与结构化输出 — ✓
 
 - Node 直接从 LangChain model 获得 `bind_tools(...)` 或 `with_structured_output(..., include_raw=True)` 后的 Runnable，不在应用层重新定义 tools/structured_output/tool_choice 输入 DTO。
 - ToolCall 路径直接消费 LangChain `AIMessage.tool_calls`，工具定义为 LangChain `BaseTool` / `StructuredTool`；执行时直接调用 `tool.ainvoke(tool_call)`，由 LangChain 校验 args schema 并生成 `ToolMessage`。不转换为旧 `app.agent.contracts.ToolCall`。
 - 不创建 `StructuredOutputSpec` 或 `StructuredOutputResult` 中间层；静态输出契约直接把 Pydantic 模型类传给 `with_structured_output()`。需要动态 schema 时也可直接传 JSON Schema，仍不维护平行 DTO。
-- DeepSeek Responses 路径先使用 LangChain 默认 `method="json_schema"`；只有真实 smoke 证明兼容端点不支持时，才在调用点切换到 `method="function_calling"`，不能在代码中预先重写解析器。
+- Provider capability 由真实 smoke 固化：DeepSeek 使用默认 `json_schema`；GLM 使用 `function_calling` + `strict=False`。能力差异集中在小型策略映射中，解析仍完全交给 LangChain。
 - 新 Agent 工具体系直接使用 LangChain Tool；旧 Weather/MCP 工具以后通过独立 adapter 迁移，不让旧 Tool 合同决定 V1 结构。
 - Happy path：直接 `bind_tools().ainvoke()` 得到可执行 ToolCall；直接 `with_structured_output(include_raw=True).ainvoke()` 得到 `raw + parsed`；原始 `AIMessage` 可回填下一轮。
 - 失败路径：结构化工具名不符、多个结构化调用、文本与工具结果并存、非法 JSON 参数、重复 call ID、空响应均 fail closed。
 - 可观察证据：三类响应各有测试；结构化数据再由对应 Pydantic 模型校验；至少一次 DeepSeek 结构化输出 smoke。
 
-#### G4.5.3 流式处理 — 后续
+#### G4.5.3 流式处理 — ✓
 
 - 直接使用 LangChain `astream()` 与原生 `AIMessageChunk`，不创建 `TextDelta` / `ResponseCompleted` 等平行事件 DTO；应用 SSE 事件在 API 集成阶段定义。
 - 用 LangChain chunk 加法聚合 `AIMessageChunk`、usage metadata 和 ToolCall fragments；结构化输出不向业务层泄漏中间 JSON 文本。
 - 消费端提前关闭或任务取消时必须关闭上游异步流，不能只停止迭代。
+- 重试只允许发生在没有任何 chunk 返回时；已返回任意 chunk 后的错误立即上抛给前端，不缓存、不重放、不重复计费。
 - Happy path：文本流产生有序 deltas 和唯一完成事件；工具流只产生最终 ToolCall 完成事件。
 - 失败路径：空流、残缺 ToolCall、无 usage、流中 Provider 错误和取消关闭均有确定性测试。
 - 可观察证据：事件序列快照与 fake upstream 的 `aclose()` 记录；本阶段只建立 adapter 事件，不改造现有 `/api` SSE；Agent/SSE 业务映射在后续 API 集成步骤完成。
 
-#### G4.5.4 工程化 — 后续
+#### G4.5.4 工程化 — ✓
 
-- 再加入多 Provider、DeepSeek/GLM/Gemini/OpenAI 配置映射、模型切换与能力差异。
-- 建立显式超时、有限重试、token 预算和可观察故障降级；重试只允许在明确安全边界内启用。
-- 评估 Responses API typed items、reasoning continuation 和跨 Provider ToolCall 差异，不把工程能力提前塞进基础接口。
-- 可观察证据：Provider 配置矩阵、timeout/retry 假时钟测试、预算超限前置失败、故障分类和真实双 Provider smoke。
-- 明确不做：在 G4.5.4 前增加多 Provider 自动路由、无限重试、隐式降级或把业务 lease/授权交给 LangChain。
+- 只支持 DeepSeek/GLM；两种 Provider 都固定走 Responses API，不提供 Chat Completions 回退或隐式 Provider 路由。
+- 超时、瞬时错误有限重试、显式 fallback、累计 token 预算和安全流式重试分别建模；业务错误、解析错误、认证错误与取消不自动重试/降级。
+- 空 Provider 环境变量安全归一为 `None`，全局 Provider 类型保留旧 Gemini/OpenAI 兼容；新 LangChain runtime 自己限制为 DeepSeek/GLM。
+- 可复查证据：`tests/llm_langchain` 44 passed，完整 backend 491 passed，frontend 130 passed；Ruff、format、Pyright 和 production build 通过。
+- 真实 smoke：DeepSeek 文本/ToolCall/结构化/流式通过；GLM 文本、ToolCall、`function_calling` 结构化、21-chunk 流式通过，usage 可读取。
+- 明确不做：把 AgentRun ownership、lease、授权、业务 Trace 或 SSE 协议交给 LangChain；这些仍属于应用 Runtime/Service。
 
 ### A11 RAG 知识检索工具 — 后续
 
@@ -1077,9 +1085,7 @@ validate_requirements
 
 ## 下一步
 
-下一步先完成 G4.5.1：只实现文本 `ainvoke` 和 LangChain + DeepSeek 基础接口，不同时加入 ToolCall、结构化输出、流式或多 Provider。通过真实 smoke 后依次进入 G4.5.2、G4.5.3、G4.5.4。
-
-G4.5 全部通过后进入 G5：建立完整 `/api/v1/conversations` JSON API，把 Graph 结果接入 Conversation ownership、lease、AgentRun Trace、Message 持久化和事务边界。Graph 成功、澄清与失败必须有稳定的 HTTP/业务响应契约，不能把 Studio 依赖直接泄漏给客户端。
+下一步进入 G5.1：把 primary/fallback `ChatRuntime` 接入 FastAPI lifespan 和依赖注入，验证启动失败回滚与逆序关闭；随后再建立 `/api/v1/conversations` JSON API，把 Graph 结果接入 Conversation ownership、lease、AgentRun Trace、Message 持久化和事务边界。
 
 后续顺序：
 
@@ -1101,11 +1107,11 @@ G4.5 全部通过后进入 G5：建立完整 `/api/v1/conversations` JSON API，
 16. G2：确定性需求门禁与澄清 — ✓
 17. G3：可信需求后的基础行程生成与条件路由 — ✓
 18. G4：确定性计划校验与有限修复 — ✓
-19. G4.5.1：LangChain 基础 LLM 接口与 DeepSeek — 当前
-20. G4.5.2：ToolCall 与结构化输出 — 后续
-21. G4.5.3：流式事件与取消 — 后续
-22. G4.5.4：多 Provider 与运行时工程化 — 后续
-23. G5：`/api/v1` Conversation JSON API 与 Graph 持久化 — 后续
+19. G4.5.1：LangChain 基础 LLM 接口与 DeepSeek — ✓
+20. G4.5.2：ToolCall 与结构化输出 — ✓
+21. G4.5.3：流式事件与取消 — ✓
+22. G4.5.4：DeepSeek/GLM 与运行时工程化 — ✓
+23. G5：`/api/v1` Conversation JSON API 与 Graph 持久化 — 下一步
 24. A10.9—A10.11：用户级凭证、MCP OAuth 与 Run 暂停恢复 — 暂停
 25. A10.12：用户自定义 MCP 与 SSRF 防护 — 暂停
 26. A7.4.1：Runtime 一致性收尾 — 暂缓

@@ -50,6 +50,18 @@
 
   <div id="list">
     <article class="cp">
+      <header><span class="id">f0ffa24</span><time>2026-12-08</time><h2>G4.5 LangChain Agent Foundation</h2></header>
+      <ul>
+        <li>新 <code>app/llm_langchain</code> 直接暴露 LangChain <code>ChatOpenAI</code>，不创建 <code>ChatRequest/ChatResult/ChatUsage</code> 或自定义 ToolCall 平行体系；文本、ToolCall、结构化结果和 usage 均消费 LangChain 原生对象</li>
+        <li>可执行工具使用 <code>bind_tools()</code> → <code>AIMessage.tool_calls</code> → <code>BaseTool.ainvoke()</code> → <code>ToolMessage</code>；隐藏式旧 Tool 合同不决定 V1 结构，旧工具后续通过独立 adapter 迁移</li>
+        <li>结构化输出直接使用 <code>with_structured_output(include_raw=True)</code>；真实 smoke 固化 Provider capability：DeepSeek 使用 <code>json_schema</code>，GLM 使用 <code>function_calling + strict=False</code></li>
+        <li>流式使用原生 <code>astream()</code>/<code>AIMessageChunk</code>；只有未返回任何 chunk 时允许有限重试，已返回 chunk 后立即把错误交给前端，禁止缓存整段、重复文本和重复计费</li>
+        <li>运行时加入瞬时错误重试、显式 fallback、累计 token 预算、空环境变量归一和资源关闭；取消不重试，<code>AsyncIterator</code> 有 <code>aclose()</code> 时可靠关闭</li>
+        <li>证据：<code>tests/llm_langchain</code> 44 passed、完整 backend 491 passed、frontend 130 passed；Ruff、Pyright、production build 通过；DeepSeek/GLM 文本、工具、结构化与流式真实 smoke 通过</li>
+      </ul>
+      <blockquote>框架替换的核心不是把 LangChain 塞进旧 Provider 接口，而是删除重复的通用基础设施，只保留应用真正拥有的边界：Provider capability、错误分类、预算、取消、资源生命周期和业务安全。</blockquote>
+    </article>
+    <article class="cp">
       <header><span class="id">78e2af9</span><time>2026-10-15</time><h2>P0-0 参考骨架入库</h2></header>
       <ul>
         <li><code>git init</code> 生成 <code>.git/</code> —— 本地仓库数据库，分支、历史、HEAD 都在这一个目录里</li>
