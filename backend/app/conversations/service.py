@@ -126,6 +126,7 @@ class PreparedConversationRun:
     lease_token: uuid.UUID
     runtime_context: AgentRuntimeContext
     history: tuple[LlmMessage, ...]
+    history_messages: tuple[Message, ...]
 
 
 @dataclass(frozen=True)
@@ -503,6 +504,7 @@ async def prepare_conversation_run(
         lease_token=lease_token,
         runtime_context=runtime_context,
         history=tuple(to_llm_history_message(message) for message in history),
+        history_messages=tuple(history),
     )
 
 

@@ -28,6 +28,7 @@ async def create_agent_run(
     model: str,
 ) -> AgentRun:
     agent_run = AgentRun(
+        id=uuid.uuid4(),
         user_id=user_id,
         conversation_id=conversation_id,
         provider_name=provider_name,

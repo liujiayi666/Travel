@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   conversationMessagesResponse,
   sendMessageResponse,
-  streamRunCompletedSchema,
 } from "./schemas";
 
 describe("sendMessageResponse", () => {
@@ -65,29 +64,5 @@ describe("conversation message pagination", () => {
         next_cursor: null,
       }),
     ).toThrow("next_cursor must be present");
-  });
-});
-
-describe("streamRunCompletedSchema", () => {
-  it("rejects completed messages with the wrong roles", () => {
-    expect(() =>
-      streamRunCompletedSchema.parse({
-        runId: "run-1",
-        userMessage: {
-          id: "message-1",
-          conversation_id: "conversation-1",
-          role: "assistant",
-          content: "Wrong role",
-          created_at: "2026-12-03T00:00:00Z",
-        },
-        assistantMessage: {
-          id: "message-2",
-          conversation_id: "conversation-1",
-          role: "assistant",
-          content: "Reply",
-          created_at: "2026-12-03T00:00:01Z",
-        },
-      }),
-    ).toThrow();
   });
 });

@@ -1,7 +1,12 @@
 import uuid
+from contextlib import aclosing
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from ag_ui.core import RunAgentInput
+from ag_ui.encoder import EventEncoder
+from ag_ui_langgraph import LangGraphAgent
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user, require_trusted_origin
@@ -14,12 +19,18 @@ from app.conversations.schemas import (
     MessagePageResponse,
     SendMessageRequest,
 )
-from app.conversations.service import create_conversation
+from app.conversations.service import create_conversation, prepare_conversation_run
 from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.factory import ChatRuntime
+from app.planner.ag_ui_service import (
+    latest_ag_ui_user_content,
+    stream_planner_chat_ag_ui,
+)
+from app.planner.dependencies import get_planner_chat_agent
 from app.planner.schemas import PlannerSendMessageResponse
 from app.planner.service import send_planner_message
+from app.planner.streaming import cancel_on_close
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["planner"])
 
@@ -108,4 +119,69 @@ async def send_planner_conversation_message(
         assumptions=list(result.assumptions),
         warnings=list(result.warnings),
         usage=result.usage,
+    )
+
+
+@router.post(
+    "/{conversation_id}/messages/stream",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_trusted_origin)],
+)
+async def stream_planner_conversation_message(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    conversation_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    payload: RunAgentInput,
+    request: Request,
+    agent: Annotated[LangGraphAgent, Depends(get_planner_chat_agent)],
+    chat_runtime: Annotated[ChatRuntime, Depends(get_chat_runtime)],
+):
+    if payload.thread_id != str(conversation_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="threadId must match the conversation ID.",
+        )
+
+    protocol_run_id = payload.run_id.strip()
+    if not protocol_run_id or len(protocol_run_id) > 200:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="runId must be between 1 and 200 characters.",
+        )
+
+    try:
+        content = latest_ag_ui_user_content(payload)
+    except (ValueError, AttributeError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid AG-UI run input.",
+        ) from None
+
+    prepared = await prepare_conversation_run(
+        session,
+        user_id=user.id,
+        conversation_id=conversation_id,
+        content=content,
+    )
+    encoder = EventEncoder(accept=request.headers.get("accept", "text/event-stream"))
+
+    async def event_stream():
+        async with aclosing(
+            cancel_on_close(
+                stream_planner_chat_ag_ui(
+                    session,
+                    agent,
+                    prepared=prepared,
+                    protocol_run_id=protocol_run_id,
+                    provider_name=chat_runtime.provider,
+                    model_name=chat_runtime.model.model_name,
+                )
+            )
+        ) as events:
+            async for event in events:
+                yield encoder.encode(event)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type=encoder.get_content_type(),
     )

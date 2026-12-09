@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Annotated
 
@@ -45,6 +46,7 @@ from app.core.db import get_db
 from app.llm.contracts import LlmProvider, LlmTextDelta
 from app.llm.dependencies import get_llm_provider
 from app.llm.errors import LlmProviderError, LlmTimeoutError
+from app.llm_langchain.errors import LangChainProviderError, LangChainTimeoutError
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 logger = logging.getLogger(__name__)
@@ -173,143 +175,152 @@ async def stream_conversation_message(
         content=payload.content,
     )
 
-    async def event_stream():
-        run_id: str | None = None
-
-        try:
-            async with aclosing(
-                stream_agent_message(
-                    session,
-                    provider,
-                    prepared_message_stream=prepared,
-                    tool_registry=tool_registry,
-                )
-            ) as message_stream:
-                async for event in message_stream:
-                    if isinstance(event, AgentRunStartedEvent):
-                        if run_id is not None:
-                            raise LlmProviderError("Agent run started more than once")
-
-                        run_id = str(event.run_id)
-                        yield encode_sse_event(
-                            "run.started",
-                            {
-                                "runId": run_id,
-                                "conversationId": str(conversation_id),
-                            },
-                        )
-                        continue
-
-                    if run_id is None:
-                        raise LlmProviderError("Agent event arrived before run start")
-
-                    if isinstance(event, LlmTextDelta):
-                        yield encode_sse_event(
-                            "text.delta",
-                            {
-                                "runId": run_id,
-                                "delta": event.text,
-                            },
-                        )
-                        continue
-
-                    if isinstance(event, MessageExchangeCompleted):
-                        yield encode_sse_event(
-                            "run.completed",
-                            {
-                                "runId": run_id,
-                                "userMessage": MessageResponse.model_validate(
-                                    event.user_message
-                                ).model_dump(mode="json"),
-                                "assistantMessage": MessageResponse.model_validate(
-                                    event.assistant_message
-                                ).model_dump(mode="json"),
-                            },
-                        )
-                        continue
-
-                    event_name, payload = encode_agent_sse_event(
-                        run_id,
-                        event,
-                    )
-                    yield encode_sse_event(event_name, payload)
-
-        except LlmTimeoutError:
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": "provider_timeout",
-                    "message": "The language model request timed out.",
-                },
-            )
-        except ConversationBusyError:
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": "conversation_busy",
-                    "message": "The conversation changed while generating.",
-                },
-            )
-        except LlmProviderError as exc:
-            cause = exc.__cause__
-            logger.warning(
-                "LLM stream failed run_id=%s error_type=%s status_code=%s error=%s",
-                run_id,
-                type(cause).__name__ if cause is not None else type(exc).__name__,
-                getattr(cause, "status_code", None),
-                str(exc),
-            )
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": "provider_error",
-                    "message": "The language model could not finish the response.",
-                },
-            )
-        except ToolError as exc:
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": exc.code,
-                    "message": "A required tool could not finish.",
-                },
-            )
-        except AgentRunError as exc:
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": exc.code,
-                    "message": "The agent could not complete the response.",
-                },
-            )
-        except Exception as exc:  # noqa: BLE001 - SSE cannot change HTTP status after it starts
-            logger.error(
-                "Streaming conversation message failed run_id=%s error_type=%s",
-                run_id,
-                type(exc).__name__,
-            )
-            yield encode_sse_event(
-                "run.failed",
-                {
-                    "runId": run_id,
-                    "code": "internal_error",
-                    "message": "The response could not be completed.",
-                },
-            )
-
     return StreamingResponse(
-        event_stream(),
+        _encode_message_stream(
+            stream_agent_message(
+                session,
+                provider,
+                prepared_message_stream=prepared,
+                tool_registry=tool_registry,
+            ),
+            conversation_id=conversation_id,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
     )
+
+
+async def _encode_message_stream(
+    message_stream: AsyncGenerator[
+        AgentEvent | AgentRunStartedEvent | LlmTextDelta | MessageExchangeCompleted,
+        None,
+    ],
+    *,
+    conversation_id: uuid.UUID,
+) -> AsyncGenerator[str, None]:
+    run_id: str | None = None
+
+    try:
+        async with aclosing(message_stream) as stream:
+            async for event in stream:
+                if isinstance(event, AgentRunStartedEvent):
+                    if run_id is not None:
+                        raise LlmProviderError("Agent run started more than once")
+
+                    run_id = str(event.run_id)
+                    yield encode_sse_event(
+                        "run.started",
+                        {
+                            "runId": run_id,
+                            "conversationId": str(conversation_id),
+                        },
+                    )
+                    continue
+
+                if run_id is None:
+                    raise LlmProviderError("Agent event arrived before run start")
+
+                if isinstance(event, LlmTextDelta):
+                    yield encode_sse_event(
+                        "text.delta",
+                        {
+                            "runId": run_id,
+                            "delta": event.text,
+                        },
+                    )
+                    continue
+
+                if isinstance(event, MessageExchangeCompleted):
+                    yield encode_sse_event(
+                        "run.completed",
+                        {
+                            "runId": run_id,
+                            "userMessage": MessageResponse.model_validate(
+                                event.user_message
+                            ).model_dump(mode="json"),
+                            "assistantMessage": MessageResponse.model_validate(
+                                event.assistant_message
+                            ).model_dump(mode="json"),
+                        },
+                    )
+                    continue
+
+                event_name, payload = encode_agent_sse_event(
+                    run_id,
+                    event,
+                )
+                yield encode_sse_event(event_name, payload)
+
+    except (LlmTimeoutError, LangChainTimeoutError):
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": "provider_timeout",
+                "message": "The language model request timed out.",
+            },
+        )
+    except ConversationBusyError:
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": "conversation_busy",
+                "message": "The conversation changed while generating.",
+            },
+        )
+    except (LlmProviderError, LangChainProviderError) as exc:
+        cause = exc.__cause__
+        logger.warning(
+            "LLM stream failed run_id=%s error_type=%s status_code=%s error=%s",
+            run_id,
+            type(cause).__name__ if cause is not None else type(exc).__name__,
+            getattr(cause, "status_code", None),
+            str(exc),
+        )
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": "provider_error",
+                "message": "The language model could not finish the response.",
+            },
+        )
+    except ToolError as exc:
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": exc.code,
+                "message": "A required tool could not finish.",
+            },
+        )
+    except AgentRunError as exc:
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": exc.code,
+                "message": "The agent could not complete the response.",
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - SSE cannot change HTTP status after it starts
+        logger.error(
+            "Streaming conversation message failed run_id=%s error_type=%s",
+            run_id,
+            type(exc).__name__,
+        )
+        yield encode_sse_event(
+            "run.failed",
+            {
+                "runId": run_id,
+                "code": "internal_error",
+                "message": "The response could not be completed.",
+            },
+        )
 
 
 def encode_agent_sse_event(

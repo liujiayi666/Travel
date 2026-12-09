@@ -1,4 +1,14 @@
 import { useEffect, useEffectEvent, useRef } from "react";
+import type {
+  BaseEvent,
+  Message as AGUIMessage,
+  MessagesSnapshotEvent,
+  RunErrorEvent,
+  RunStartedEvent,
+  TextMessageContentEvent,
+  ToolCallResultEvent,
+  ToolCallStartEvent,
+} from "@ag-ui/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 
@@ -9,8 +19,7 @@ import {
   mergeCompletedExchange,
   type MessageHistoryCache,
   useCreateConversationMutation,
-  type MessageStreamEvent,
-  MessageStreamEventType,
+  type ConversationMessageResponse,
 } from "@/data-provider/Conversations";
 import { useChatRuntimeStore, type ChatRun } from "@/store/chat";
 import { ApiError } from "@/shared/api/client";
@@ -25,6 +34,16 @@ import { createStreamingTextBuffer } from "./streamingTextBuffer";
 
 const isActivePhase = (run: ChatRun) => run.phase !== "failed" && run.phase !== "cancelled";
 
+const AgUiEventType = {
+  RUN_STARTED: "RUN_STARTED",
+  TEXT_MESSAGE_CONTENT: "TEXT_MESSAGE_CONTENT",
+  TOOL_CALL_START: "TOOL_CALL_START",
+  TOOL_CALL_RESULT: "TOOL_CALL_RESULT",
+  MESSAGES_SNAPSHOT: "MESSAGES_SNAPSHOT",
+  RUN_FINISHED: "RUN_FINISHED",
+  RUN_ERROR: "RUN_ERROR",
+} as const;
+
 const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
 
 const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404;
@@ -36,6 +55,32 @@ const findRunForConversation = (runs: Record<string, ChatRun>, conversationId: s
   const matchingRuns = Object.values(runs).filter((run) => run.conversationId === conversationId);
 
   return matchingRuns.find(isActivePhase) ?? matchingRuns.at(-1);
+};
+
+const toConversationMessage = (
+  message: AGUIMessage,
+): ConversationMessageResponse | null => {
+  if (
+    (message.role !== "user" && message.role !== "assistant") ||
+    typeof message.content !== "string"
+  ) {
+    return null;
+  }
+
+  const conversationId = message.metadata?.conversationId;
+  const createdAt = message.metadata?.createdAt;
+
+  if (typeof conversationId !== "string" || typeof createdAt !== "string") {
+    return null;
+  }
+
+  return {
+    id: message.id,
+    conversationId,
+    role: message.role,
+    content: message.content,
+    createdAt,
+  };
 };
 
 export type HistoryState =
@@ -68,22 +113,19 @@ export const useChatRuntime = (
 
   const applyCompletedExchange = async (
     pendingRun: ChatRun,
-    completedEvent: Extract<
-      MessageStreamEvent,
-      { type: typeof MessageStreamEventType.RunCompleted }
-    >,
+    completedMessages: readonly [
+      ConversationMessageResponse,
+      ConversationMessageResponse,
+    ],
   ) => {
     if (!pendingRun.conversationId) {
       return;
     }
 
-    const completedMessages =
-      completedEvent.userMessage.conversationId === pendingRun.conversationId &&
-      completedEvent.assistantMessage.conversationId === pendingRun.conversationId
-        ? ([completedEvent.userMessage, completedEvent.assistantMessage] as const)
-        : null;
-
-    if (completedMessages === null) {
+    if (
+      completedMessages[0].conversationId !== pendingRun.conversationId ||
+      completedMessages[1].conversationId !== pendingRun.conversationId
+    ) {
       useChatRuntimeStore
         .getState()
         .markSyncFailed(
@@ -182,16 +224,28 @@ export const useChatRuntime = (
       return;
     }
 
+    const activeConversationId = pendingRun.conversationId;
+
     await queryClient.cancelQueries({
       queryKey: conversationKeys.messages(
         userId ?? "anonymous",
-        pendingRun.conversationId,
+        activeConversationId,
       ),
     });
 
-    let serverRunId: string | null = null;
-    let terminalEvent: MessageStreamEvent | null = null;
-    let streamError: unknown = null;
+    const streamState: {
+      serverRunId: string | null;
+      terminalEvent: BaseEvent | null;
+      completedMessages:
+        | readonly [ConversationMessageResponse, ConversationMessageResponse]
+        | null;
+      streamError: unknown;
+    } = {
+      serverRunId: null,
+      terminalEvent: null,
+      completedMessages: null,
+      streamError: null,
+    };
     const streamingTextBuffer = createStreamingTextBuffer((text) => {
       const currentRun = useChatRuntimeStore.getState().runsById[pendingRun.id];
       if (currentRun?.phase === "sending") {
@@ -201,89 +255,134 @@ export const useChatRuntime = (
     const controller = createRunStreamController(pendingRun.id, streamingTextBuffer.flush);
 
     try {
-      for await (const event of streamMessage(
-        {
-          content: pendingRun.content,
-        },
-        pendingRun.conversationId,
-        {
-          signal: controller.signal,
-        },
-      )) {
-        const store = useChatRuntimeStore.getState();
-        const currentRun = store.runsById[pendingRun.id];
-        if (!currentRun || currentRun.phase !== "sending") return;
-
-        switch (event.type) {
-          case MessageStreamEventType.RunStarted:
-            if (event.conversationId !== pendingRun.conversationId) {
-              store.markFailed(pendingRun.id, "The stream returned an unexpected conversation.");
+      await new Promise<void>((resolve) => {
+        streamMessage(
+          {
+            content: pendingRun.content,
+          },
+          activeConversationId,
+          {
+            signal: controller.signal,
+          },
+        ).subscribe({
+          next(event) {
+            if (streamState.terminalEvent !== null) {
               return;
             }
 
-            serverRunId = event.runId;
-            break;
-
-          case MessageStreamEventType.TextDelta:
-            if (serverRunId !== event.runId) {
-              break;
-            }
-
-            streamingTextBuffer.push(event.delta);
-            break;
-          case MessageStreamEventType.ToolStarted:
-          case MessageStreamEventType.ToolCompleted:
-          case MessageStreamEventType.ToolFailed:
-            if (serverRunId !== event.runId) {
-              break;
-            }
-
-            store.upsertToolActivity(pendingRun.id, {
-              callId: event.callId,
-              step: event.step,
-              toolName: event.toolName,
-              status:
-                event.type === MessageStreamEventType.ToolStarted
-                  ? "started"
-                  : event.type === MessageStreamEventType.ToolCompleted
-                    ? event.status
-                    : "failed",
-              errorCode:
-                event.type === MessageStreamEventType.ToolStarted
-                  ? null
-                  : event.errorCode,
-              durationMs:
-                event.type === MessageStreamEventType.ToolStarted
-                  ? undefined
-                  : event.durationMs,
-              phase:
-                event.type === MessageStreamEventType.ToolFailed
-                  ? event.phase
-                  : undefined,
-            });
-            break;
-          case MessageStreamEventType.RunCompleted:
-            if (serverRunId !== event.runId) {
+            const store = useChatRuntimeStore.getState();
+            const currentRun = store.runsById[pendingRun.id];
+            if (!currentRun || currentRun.phase !== "sending") {
               return;
             }
 
-            terminalEvent = event;
-            break;
-          case MessageStreamEventType.RunFailed:
-            if (serverRunId !== event.runId) {
-              return;
+            switch (event.type) {
+              case AgUiEventType.RUN_STARTED:
+                if (
+                  (event as RunStartedEvent).threadId !==
+                  activeConversationId
+                ) {
+                  store.markFailed(
+                    pendingRun.id,
+                    "The stream returned an unexpected conversation.",
+                  );
+                  return;
+                }
+
+                streamState.serverRunId = (event as RunStartedEvent).runId;
+                break;
+
+              case AgUiEventType.TEXT_MESSAGE_CONTENT:
+                streamingTextBuffer.push(
+                  (event as TextMessageContentEvent).delta,
+                );
+                break;
+
+              case AgUiEventType.TOOL_CALL_START: {
+                const toolEvent = event as ToolCallStartEvent;
+                const metadata = toolEvent.metadata ?? {};
+                store.upsertToolActivity(pendingRun.id, {
+                  callId: toolEvent.toolCallId,
+                  step: typeof metadata.step === "number" ? metadata.step : 0,
+                  toolName: toolEvent.toolCallName,
+                  status: "started",
+                  errorCode: null,
+                });
+                break;
+              }
+
+              case AgUiEventType.TOOL_CALL_RESULT: {
+                const toolEvent = event as ToolCallResultEvent;
+                const metadata = toolEvent.metadata ?? {};
+                const failed = metadata.status === "error";
+                store.upsertToolActivity(pendingRun.id, {
+                  callId: toolEvent.toolCallId,
+                  step: typeof metadata.step === "number" ? metadata.step : 0,
+                  toolName:
+                    typeof metadata.toolName === "string"
+                      ? metadata.toolName
+                      : "tool",
+                  status: failed ? "failed" : "success",
+                  errorCode:
+                    failed && typeof metadata.errorCode === "string"
+                      ? metadata.errorCode
+                      : null,
+                  durationMs:
+                    typeof metadata.durationMs === "number"
+                      ? metadata.durationMs
+                      : undefined,
+                  phase: failed ? "execution" : undefined,
+                });
+                break;
+              }
+
+              case AgUiEventType.MESSAGES_SNAPSHOT: {
+                const snapshotEvent = event as MessagesSnapshotEvent;
+                if (snapshotEvent.metadata?.source !== "conversation-service") {
+                  break;
+                }
+
+                const messages = snapshotEvent.messages
+                  .map(toConversationMessage)
+                  .filter(
+                    (message): message is ConversationMessageResponse =>
+                      message !== null,
+                  );
+                const userMessage = messages.at(-2);
+                const assistantMessage = messages.at(-1);
+
+                if (
+                  userMessage?.role === "user" &&
+                  assistantMessage?.role === "assistant"
+                ) {
+                  streamState.completedMessages = [
+                    userMessage,
+                    assistantMessage,
+                  ] as const;
+                }
+                break;
+              }
+
+              case AgUiEventType.RUN_FINISHED:
+              case AgUiEventType.RUN_ERROR:
+                streamState.terminalEvent = event;
+                break;
+
+              default:
+                break;
             }
-
-            terminalEvent = event;
-            break;
-        }
-
-        if (terminalEvent !== null) {
-          break;
-        }
-      }
+          },
+          error(error) {
+            streamState.streamError = error;
+            resolve();
+          },
+          complete() {
+            resolve();
+          },
+        });
+      });
     } catch (error) {
-      streamError = error;
+      streamState.streamError = error;
     } finally {
       streamingTextBuffer.flush();
       releaseRunStreamController(pendingRun.id, controller);
@@ -295,19 +394,31 @@ export const useChatRuntime = (
       return;
     }
 
-    if (terminalEvent?.type === MessageStreamEventType.RunCompleted) {
+    const terminalEvent = streamState.terminalEvent;
+    const completedMessages = streamState.completedMessages;
+    const streamError = streamState.streamError;
+    const serverRunId = streamState.serverRunId;
+
+    if (terminalEvent?.type === AgUiEventType.RUN_FINISHED) {
       if (serverRunId === null) {
         store.markFailed(pendingRun.id, "The response completed before streaming started.");
         return;
       }
 
       store.markSyncing(pendingRun.id);
-      await applyCompletedExchange(pendingRun, terminalEvent);
+      if (completedMessages) {
+        await applyCompletedExchange(pendingRun, completedMessages);
+      } else {
+        await synchronizePendingRun(pendingRun);
+      }
       return;
     }
 
-    if (terminalEvent?.type === "run.failed") {
-      store.markFailed(pendingRun.id, terminalEvent.message);
+    if (terminalEvent?.type === AgUiEventType.RUN_ERROR) {
+      store.markFailed(
+        pendingRun.id,
+        (terminalEvent as RunErrorEvent).message,
+      );
       return;
     }
 
