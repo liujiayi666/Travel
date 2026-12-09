@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import app.main as main_module
 from app.core.config import settings
@@ -12,6 +13,7 @@ class FakeChatRuntime:
         self.closed = False
         self.close_order = close_order
         self.max_output_tokens = max_output_tokens
+        self.model = FakeListChatModel(responses=["ok"])
 
     async def aclose(self) -> None:
         self.closed = True

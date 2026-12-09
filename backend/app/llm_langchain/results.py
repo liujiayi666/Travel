@@ -1,5 +1,5 @@
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Literal, cast
 
 import httpx
@@ -145,8 +145,12 @@ def require_structured_output[ModelT: BaseModel](
     return parsed, completed
 
 
+def translate_provider_errors() -> AbstractContextManager[None]:
+    return _translate_provider_errors()
+
+
 @contextmanager
-def translate_provider_errors() -> Iterator[None]:
+def _translate_provider_errors() -> Iterator[None]:
     try:
         yield
     except (

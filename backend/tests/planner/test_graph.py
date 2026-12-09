@@ -438,7 +438,6 @@ async def test_day_repair_exhaustion_returns_partial_warning_result() -> None:
             make_draft_response({"destination": "里斯本", "days": 1}),
             make_day_plan_response(invalid_day),
             make_day_plan_response(invalid_day),
-            make_day_plan_response(invalid_day),
         ]
     )
     context = make_context(provider)
@@ -450,9 +449,9 @@ async def test_day_repair_exhaustion_returns_partial_warning_result() -> None:
 
     assert "plan" not in result
     assert result["day_plans"] == ()
-    assert result["day_planning_attempts"] == (3,)
-    assert result["total_planning_attempts"] == 3
-    assert len(provider.requests) == 4
+    assert result["day_planning_attempts"] == (2,)
+    assert result["total_planning_attempts"] == 2
+    assert len(provider.requests) == 3
     assert "第 1 天未能生成合格计划" in result["final_message"]
     assert "activity_density_invalid" in result["final_message"]
 
@@ -537,7 +536,7 @@ async def test_missing_must_visit_replans_the_last_available_day() -> None:
 
 
 @pytest.mark.anyio
-async def test_global_budget_repairs_exhaust_after_two_targeted_attempts() -> None:
+async def test_global_budget_repairs_exhaust_after_one_targeted_attempt() -> None:
     provider = SequenceProvider(
         [
             make_draft_response(
@@ -550,7 +549,6 @@ async def test_global_budget_repairs_exhaust_after_two_targeted_attempts() -> No
             ),
             make_day_plan_response(make_day_plan_arguments(amount=600)),
             make_day_plan_response(make_day_plan_arguments(amount=600)),
-            make_day_plan_response(make_day_plan_arguments(amount=600)),
         ]
     )
     context = make_context(provider)
@@ -560,10 +558,10 @@ async def test_global_budget_repairs_exhaust_after_two_targeted_attempts() -> No
         context=context,
     )
 
-    assert result["plan_repair_attempts"] == 2
-    assert result["day_planning_attempts"] == (3,)
+    assert result["plan_repair_attempts"] == 1
+    assert result["day_planning_attempts"] == (2,)
     assert {issue.code for issue in result["plan_issues"]} == {"budget_exceeded"}
-    assert len(provider.requests) == 4
+    assert len(provider.requests) == 3
     assert "budget_exceeded" in result["final_message"]
     assert "降级结果" in result["final_message"]
 

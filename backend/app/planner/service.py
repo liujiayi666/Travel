@@ -35,6 +35,7 @@ from app.planner.models import (
     ValidationIssue,
 )
 from app.planner.node_profiles import build_planner_system_content
+from app.planner.scope import classify_planner_scope
 from app.planner.state import TravelState
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,10 @@ type PlanningStatus = Literal[
     "completed_with_warnings",
     "needs_clarification",
 ]
+OUT_OF_SCOPE_MESSAGE = (
+    "我是旅行规划助手，目前只处理与旅行规划相关的问题。"
+    "请告诉我目的地、出行天数、预算或想安排的活动，我会继续帮你规划行程。"
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,7 @@ async def send_planner_message(
     started_monotonic = time.perf_counter()
     agent_run_id: uuid.UUID | None = None
     pricing = _current_pricing()
+    planner_scope = "unclassified"
 
     try:
         agent_run = await create_agent_run(
@@ -125,15 +131,24 @@ async def send_planner_message(
         )
 
         async with asyncio.timeout(settings.agent_run_timeout):
-            raw_state = await travel_planner_graph.ainvoke(
-                {"user_message": content},
-                context=context,
-            )
-        if not isinstance(raw_state, dict):
-            raise TypeError("Planner graph returned an invalid state container")
-        state = cast(TravelState, raw_state)
-
-        status, message, plan, assumptions, warnings = _map_terminal_state(state)
+            scope = await classify_planner_scope(context, user_message=content)
+            if scope.is_travel_planning:
+                planner_scope = "travel_planning"
+                raw_state = await travel_planner_graph.ainvoke(
+                    {"user_message": content},
+                    context=context,
+                )
+                if not isinstance(raw_state, dict):
+                    raise TypeError("Planner graph returned an invalid state container")
+                state = cast(TravelState, raw_state)
+                status, message, plan, assumptions, warnings = _map_terminal_state(state)
+            else:
+                planner_scope = "out_of_scope"
+                status = "completed"
+                message = LlmAssistantMessage(role="assistant", content=OUT_OF_SCOPE_MESSAGE)
+                plan = None
+                assumptions = ()
+                warnings = ()
         duration_ms = _elapsed_ms(started_monotonic)
         estimated_cost = pricing.estimate_cost(trace.usage) if pricing is not None else None
 
@@ -156,6 +171,7 @@ async def send_planner_message(
                 "conversation_id": conversation_id,
                 "user_id": user_id,
                 "status": status,
+                "planner_scope": planner_scope,
                 "steps": trace.steps,
                 "input_tokens": trace.usage.input_tokens,
                 "output_tokens": trace.usage.output_tokens,

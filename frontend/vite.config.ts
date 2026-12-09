@@ -28,7 +28,8 @@ export default defineConfig({
           ? dependencies.filter(
               (dependency) =>
                 !dependency.includes("vendor-markdown-") &&
-                !dependency.includes("AssistantMarkdown-"),
+                !dependency.includes("AssistantMarkdown-") &&
+                !dependency.includes("vendor-ag-ui-"),
             )
           : dependencies,
     },
@@ -55,6 +56,12 @@ export default defineConfig({
               name: "vendor-react",
               test: /node_modules[\\/](?:@remix-run[\\/]|cookie-es[\\/]|react(?:-dom|-router)?[\\/]|scheduler[\\/])/,
               priority: 30,
+              minSize: 0,
+            },
+            {
+              name: "vendor-ag-ui",
+              test: /node_modules[\\/](?:@ag-ui[\\/]|rxjs[\\/]|uuid[\\/]|fast-json-patch[\\/]|untruncate-json[\\/]|compare-versions[\\/])/,
+              priority: 25,
               minSize: 0,
             },
             {

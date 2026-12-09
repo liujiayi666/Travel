@@ -15,6 +15,8 @@
 5. AI Provider、文件存储等外部系统通过稳定的内部接口隔离，避免业务代码与供应商 API 紧耦合。
 6. 学习路径采用“手写建立心智模型 → 框架替换通用基础设施 → 保留业务与安全边界”；框架是降低长期维护成本的工具，不是最终目标，也不因已投入实现而拒绝替换。
 
+Planner 入口先做轻量的旅行规划意图判定。只有明确询问或继续补充行程规划时才执行 LangGraph 规划图；问候、无关问题或简单确认只返回简短能力说明，不触发需求提取和逐日生成。该门禁输出单个布尔结果，是服务入口而不是 Graph State 字段，避免把非规划会话扩散到业务图。
+
 ## 2. 用户与核心场景
 
 目标用户是希望规划一次旅行的个人或同行小组。
@@ -672,9 +674,9 @@ validate_requirements
                                   └─ 达到上限 → finalize_with_warnings → END
 ```
 
-Python 校验每日活动密度、最终天数、必去景点覆盖、费用分项求和、币种和预算上限。每一天首次生成后最多修复两次；全部日期齐备后，全局预算或必去景点问题最多再触发两次定向修复，并优先选择最昂贵或最适合补足覆盖的一天。每次定向修复只替换目标日期，不重新生成全部计划。
+Python 校验每日活动密度、最终天数、必去景点覆盖、费用分项求和、币种和预算上限。每一天总尝试上限默认是两次（首次生成加一次修复）；全部日期齐备后，全局预算或必去景点问题默认最多再触发一次定向修复，并优先选择最昂贵或最适合补足覆盖的一天。每次定向修复只替换目标日期，不重新生成全部计划。更少的默认尝试次数用于限制失败路径的连续模型调用和 wall-clock 长尾。
 
-State 增加 `current_day_issues`、`repair_mode`、`plan_repair_attempts`、`plan`、`plan_issues` 和 `final_message`。单日连续三次仍不合格时返回包含已完成日期和失败原因的降级结果；全局问题达到修复上限时返回最后组装计划、费用总额和未解决 issue。
+State 增加 `current_day_issues`、`repair_mode`、`plan_repair_attempts`、`plan`、`plan_issues` 和 `final_message`。单日达到尝试上限仍不合格时返回包含已完成日期和失败原因的降级结果；全局问题达到修复上限时返回最后组装计划、费用总额和未解决 issue。
 
 Provider 请求新增任务级 `max_output_tokens`。需求分析、单日规划分别使用独立预算，Provider 实例上的 token 数是硬上限，不是所有任务共用的任务预算。创建 `PlannerContext` 和加载 Studio Graph 时必须先校验所有任务预算不超过当前 Provider 输出上限，配置矛盾应在发出模型请求前失败。上游 `finish_reason=length` 必须映射为明确的输出截断错误并保留已发生的 usage；该错误以及单日结构化输出错误都进入当天有限重试，不得把半截 JSON 当作普通非法 ToolCall，也不得自动补全缺失数据。需求分析阶段仍 fail closed。
 
@@ -752,7 +754,7 @@ Responses 流只向应用层暴露文本增量和完整终态。reasoning、工�
 #### 8.8.4 V1 接入与旧 Agent 删除规则
 
 - `G1` 到 `G4` 使用 `graph.ainvoke()`、`astream()` 和 fake 依赖验证 Graph，不接管现有 Chat。
-- `G5` 建立完整 `/api/v1/conversations` JSON API，接入 Conversation ownership、lease、Message 持久化和 AgentRun Trace。
+- `G5` 建立完整 `/api/v1/conversations` JSON API，接入 Conversation ownership、lease、Message 持久化和 AgentRun Trace。发送消息时先用最小结构化输出判定最新消息是否属于旅行规划；非规划消息保存为完成 exchange，`plan=null`，但不调用 Planner Graph。
 - `G6` 增加 `/api/v1/conversations/{id}/messages/stream`；前端只消费应用阶段事件，不解析 LangGraph 内部事件。
 - 集成期间只保留一个最小、临时的代码切换点；不建设 `PlannerRuntime` 协议、工厂、Legacy adapter 或永久双 Runtime 测试矩阵。
 - V1 至少完成一次真实旅行规划，并覆盖成功、澄清、工具失败、预算超限、取消和 Conversation 隔离后，才允许切换默认 Agent。

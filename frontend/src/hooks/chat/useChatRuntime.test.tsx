@@ -1,5 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EventType } from "@ag-ui/core";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  concat,
+  defer,
+  from,
+  mergeMap,
+  Subject,
+  throwError,
+  type Observable,
+} from "rxjs";
 import {
   StrictMode,
   useLayoutEffect,
@@ -61,93 +71,110 @@ const assistantMessage = {
 function eventStream(
   events: MessageStreamEvent[],
   error?: unknown,
-): AsyncGenerator<MessageStreamEvent> {
-  return (async function* () {
-    for (const event of events) {
-      yield event;
-    }
-    if (error !== undefined) {
-      throw error;
-    }
-  })();
+): Observable<MessageStreamEvent> {
+  const source = from(events);
+
+  return error === undefined
+    ? source
+    : concat(source, throwError(() => error));
 }
 
-function successfulStream(): AsyncGenerator<MessageStreamEvent> {
+const runStartedEvent = {
+  type: EventType.RUN_STARTED,
+  threadId: conversationId,
+  runId: "server-run-1",
+} satisfies MessageStreamEvent;
+
+const textDeltaEvent = (delta: string) =>
+  ({
+    type: EventType.TEXT_MESSAGE_CONTENT,
+    messageId: "assistant-stream-message",
+    delta,
+  }) satisfies MessageStreamEvent;
+
+const canonicalSnapshotEvent = {
+  type: EventType.MESSAGES_SNAPSHOT,
+  metadata: {
+    source: "conversation-service",
+  },
+  messages: [
+    {
+      id: userMessage.id,
+      role: "user",
+      content: userMessage.content,
+      metadata: {
+        conversationId,
+        createdAt: userMessage.createdAt,
+      },
+    },
+    {
+      id: assistantMessage.id,
+      role: "assistant",
+      content: assistantMessage.content,
+      metadata: {
+        conversationId,
+        createdAt: assistantMessage.createdAt,
+      },
+    },
+  ],
+} satisfies MessageStreamEvent;
+
+const runFinishedEvent = {
+  type: EventType.RUN_FINISHED,
+  threadId: conversationId,
+  runId: "server-run-1",
+} satisfies MessageStreamEvent;
+
+function successfulStream(): Observable<MessageStreamEvent> {
   return eventStream([
-    {
-      type: "run.started",
-      runId: "server-run-1",
-      conversationId,
-    },
-    {
-      type: "text.delta",
-      runId: "server-run-1",
-      delta: "先去西湖。",
-    },
-    {
-      type: "run.completed",
-      runId: "server-run-1",
-      userMessage,
-      assistantMessage,
-    },
+    runStartedEvent,
+    textDeltaEvent("先去西湖。"),
+    canonicalSnapshotEvent,
+    runFinishedEvent,
   ]);
 }
 
-function failedEventStream(): AsyncGenerator<MessageStreamEvent> {
+function failedEventStream(): Observable<MessageStreamEvent> {
   return eventStream([
+    runStartedEvent,
+    textDeltaEvent("先去"),
     {
-      type: "run.started",
-      runId: "server-run-1",
-      conversationId,
-    },
-    {
-      type: "text.delta",
-      runId: "server-run-1",
-      delta: "先去",
-    },
-    {
-      type: "run.failed",
-      runId: "server-run-1",
+      type: EventType.RUN_ERROR,
       code: "provider_error",
       message: "generation failed",
-    },
+    } satisfies MessageStreamEvent,
   ]);
 }
 
-function preRunFailedStream(): AsyncGenerator<MessageStreamEvent> {
+function preRunFailedStream(): Observable<MessageStreamEvent> {
   return eventStream([
     {
-      type: "run.failed",
-      runId: null,
+      type: EventType.RUN_ERROR,
       code: "internal_error",
       message: "The response could not be completed.",
-    },
+    } satisfies MessageStreamEvent,
   ]);
 }
 
 function failingStream(
   error: unknown,
-): AsyncGenerator<MessageStreamEvent> {
+): Observable<MessageStreamEvent> {
   return eventStream([], error);
 }
 
 function gatedSuccessfulStream(
   gate: Promise<void>,
-): AsyncGenerator<MessageStreamEvent> {
-  return (async function* () {
-    await gate;
-    yield* successfulStream();
-  })();
+): Observable<MessageStreamEvent> {
+  return defer(() => from(gate).pipe(mergeMap(() => successfulStream())));
 }
 
 function gatedFailingStream(
   gate: Promise<void>,
   error: unknown,
-): AsyncGenerator<MessageStreamEvent> {
-  return (async function* () {
-    await gate;
-    yield* eventStream([], error);
-  })();
+): Observable<MessageStreamEvent> {
+  return defer(() =>
+    from(gate).pipe(mergeMap(() => eventStream([], error))),
+  );
 }
 
 const createWrapper = () => {
@@ -486,7 +513,7 @@ describe("useChatRuntime", () => {
     );
   });
 
-  it("keeps partial text and skips history sync on run.failed", async () => {
+  it("keeps partial text and skips history sync on RUN_ERROR", async () => {
     streamMessageMock.mockImplementation(failedEventStream);
     const runId = useChatRuntimeStore
       .getState()
@@ -535,10 +562,7 @@ describe("useChatRuntime", () => {
   });
 
   it("stops an active stream without syncing history or applying late events", async () => {
-    let releaseStream!: () => void;
-    const streamGate = new Promise<void>((resolve) => {
-      releaseStream = resolve;
-    });
+    const streamEvents = new Subject<MessageStreamEvent>();
     let capturedSignal: AbortSignal | undefined;
 
     streamMessageMock.mockImplementation(
@@ -548,25 +572,7 @@ describe("useChatRuntime", () => {
         options: { signal?: AbortSignal },
       ) => {
         capturedSignal = options.signal;
-        return (async function* () {
-          yield {
-            type: "run.started",
-            runId: "server-run-1",
-            conversationId,
-          } satisfies MessageStreamEvent;
-          yield {
-            type: "text.delta",
-            runId: "server-run-1",
-            delta: "先去",
-          } satisfies MessageStreamEvent;
-          await streamGate;
-          yield {
-            type: "run.completed",
-            runId: "server-run-1",
-            userMessage,
-            assistantMessage,
-          } satisfies MessageStreamEvent;
-        })();
+        return streamEvents.asObservable();
       },
     );
 
@@ -580,8 +586,14 @@ describe("useChatRuntime", () => {
       { wrapper: Wrapper },
     );
 
+    await waitFor(() => expect(capturedSignal).toBeDefined());
+
+    act(() => {
+      streamEvents.next(runStartedEvent);
+      streamEvents.next(textDeltaEvent("先去"));
+    });
+
     await waitFor(() => {
-      expect(capturedSignal).toBeDefined();
       expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
         phase: "sending",
         streamingText: "先去",
@@ -598,9 +610,10 @@ describe("useChatRuntime", () => {
       streamingText: "先去",
     });
 
-    releaseStream();
-    await act(async () => {
-      await Promise.resolve();
+    act(() => {
+      streamEvents.next(canonicalSnapshotEvent);
+      streamEvents.next(runFinishedEvent);
+      streamEvents.complete();
     });
 
     expect(useChatRuntimeStore.getState().runsById[runId]?.phase).toBe(

@@ -11,12 +11,13 @@ from app.planner.models import (
     TravelStyle,
 )
 
-MAX_PLANNING_ATTEMPTS = 3
-MAX_PLAN_REPAIRS = 2
+MAX_PLANNING_ATTEMPTS = 2
+MAX_PLAN_REPAIRS = 1
 MIN_TASK_OUTPUT_TOKENS = 256
 MAX_TASK_OUTPUT_TOKENS = 8192
-type PlannerModelNode = Literal["analyze_requirements", "plan_day"]
+type PlannerModelNode = Literal["classify_scope", "analyze_requirements", "plan_day"]
 PLANNER_MODEL_NODES: tuple[PlannerModelNode, ...] = (
+    "classify_scope",
     "analyze_requirements",
     "plan_day",
 )
@@ -31,6 +32,11 @@ class PlannerSettings(DomainModel):
     )
     default_travel_style: TravelStyle = "balanced"
     default_currency: str = Field(default="CNY", pattern=r"^[A-Z]{3}$")
+    scope_max_output_tokens: int = Field(
+        default=256,
+        ge=MIN_TASK_OUTPUT_TOKENS,
+        le=MAX_TASK_OUTPUT_TOKENS,
+    )
     analysis_max_output_tokens: int = Field(
         default=2048,
         ge=MIN_TASK_OUTPUT_TOKENS,
@@ -73,6 +79,8 @@ class PlannerSettings(DomainModel):
 
     def output_token_limit(self, node: PlannerModelNode) -> int:
         match node:
+            case "classify_scope":
+                return self.scope_max_output_tokens
             case "analyze_requirements":
                 return self.analysis_max_output_tokens
             case "plan_day":
