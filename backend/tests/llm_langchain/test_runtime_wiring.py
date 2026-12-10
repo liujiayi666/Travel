@@ -45,10 +45,6 @@ async def _record(label: str, close_order: list[str]) -> None:
     close_order.append(label)
 
 
-def _patch_base_startup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(main_module, "create_llm_runtime", lambda: None)
-
-
 def test_lifespan_exposes_and_closes_primary_langchain_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -62,7 +58,6 @@ def test_lifespan_exposes_and_closes_primary_langchain_runtime(
     async def create_fake_tool_runtime():
         return tool_runtime
 
-    _patch_base_startup(monkeypatch)
     monkeypatch.setattr(
         main_module,
         "create_chat_runtime",
@@ -95,38 +90,11 @@ def test_lifespan_allows_unconfigured_langchain_runtime(
     async def create_fake_tool_runtime():
         return tool_runtime
 
-    _patch_base_startup(monkeypatch)
     monkeypatch.setattr(
         main_module,
         "create_chat_runtime",
         create_no_chat_runtime,
     )
-    monkeypatch.setattr(
-        main_module,
-        "create_tool_runtime",
-        create_fake_tool_runtime,
-    )
-
-    app = main_module.create_app()
-
-    with TestClient(app):
-        assert app.state.langchain_runtime is None
-
-
-def test_lifespan_skips_langchain_runtime_for_legacy_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tool_runtime = FakeToolRuntime([])
-
-    async def unexpected_chat_runtime():
-        raise AssertionError("LangChain runtime must not be created for Gemini")
-
-    async def create_fake_tool_runtime():
-        return tool_runtime
-
-    _patch_base_startup(monkeypatch)
-    monkeypatch.setattr(settings, "llm_provider", "gemini")
-    monkeypatch.setattr(main_module, "create_chat_runtime", unexpected_chat_runtime)
     monkeypatch.setattr(
         main_module,
         "create_tool_runtime",
@@ -148,7 +116,6 @@ def test_lifespan_closes_runtime_when_planner_budget_exceeds_provider_limit(
     async def create_fake_chat_runtime():
         return runtime
 
-    _patch_base_startup(monkeypatch)
     monkeypatch.setattr(settings, "llm_provider", "deepseek")
     monkeypatch.setattr(
         main_module,
@@ -179,7 +146,6 @@ def test_lifespan_closes_langchain_runtime_when_tool_startup_fails(
     async def fail_tool_runtime():
         raise RuntimeError("tool startup failed")
 
-    _patch_base_startup(monkeypatch)
     monkeypatch.setattr(
         main_module,
         "create_chat_runtime",

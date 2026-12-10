@@ -7,7 +7,7 @@ These rules apply to `backend/app/llm_langchain/` and supplement the root and ba
 - Do not reimplement capabilities LangChain already provides. Inspect the installed LangChain API and use its native abstractions before writing adapter code.
 - For structured output, use `BaseChatModel.with_structured_output(..., include_raw=True)`. Do not manually recreate schema binding, tool-call extraction, and parsing with `bind_tools()` plus a custom parser.
 - Pass an existing Pydantic model or JSON Schema directly to `with_structured_output()`. Do not add a parallel schema-spec DTO unless schemas are genuinely selected dynamically at runtime and LangChain's native inputs cannot represent the need.
-- For executable tools, define LangChain `BaseTool` / `StructuredTool` instances, bind them directly, and invoke each `AIMessage.tool_calls` entry with `tool.ainvoke(tool_call)`. Do not convert through the legacy `app.agent.contracts.ToolCall` or hand-build `ToolMessage`.
+- When Planner starts binding executable tools, define LangChain `BaseTool` / `StructuredTool` instances, bind them directly, and invoke each `AIMessage.tool_calls` entry with `tool.ainvoke(tool_call)`. Reuse the server-owned Tool/MCP registry instead of moving authorization into prompts.
 - For non-streaming calls, use `ainvoke()`. For streaming calls, use `astream()` and LangChain message aggregation utilities rather than parsing provider events manually.
 - Use LangChain message classes and conversion utilities rather than maintaining a parallel message model.
 - Before adding retries, callbacks, token metadata extraction, or provider construction helpers, check whether LangChain or its provider package already exposes the behavior.

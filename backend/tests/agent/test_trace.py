@@ -1,5 +1,5 @@
 from app.agent.trace import AgentRunTrace
-from app.llm.contracts import LlmUsage
+from app.llm_langchain.usage import LlmUsage
 
 
 def test_trace_allocates_model_response_steps_and_accumulates_usage() -> None:

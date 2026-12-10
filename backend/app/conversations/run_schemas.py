@@ -1,3 +1,5 @@
+"""Public schemas for owner-scoped AgentRun diagnostics."""
+
 import uuid
 from datetime import datetime
 from decimal import Decimal

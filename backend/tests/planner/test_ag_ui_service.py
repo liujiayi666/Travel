@@ -1,7 +1,7 @@
 import pytest
 from ag_ui.core import RunAgentInput, UserMessage
 
-from app.planner.ag_ui_service import latest_ag_ui_user_content
+from app.conversations.ag_ui_service import latest_ag_ui_user_content
 
 
 def test_latest_ag_ui_user_content_returns_latest_trimmed_user_message() -> None:

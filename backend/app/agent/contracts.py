@@ -29,7 +29,7 @@ class ToolCall(BaseModel):
     id: str = Field(min_length=1, max_length=200)
     name: str = Field(min_length=1, max_length=64)
     arguments: dict[str, Any]
-    # Opaque provider continuation data, such as Gemini thought signatures.
+    # Opaque provider continuation data retained only within one run.
     provider_metadata: dict[str, Any] | None = None
 
 

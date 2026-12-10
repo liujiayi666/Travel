@@ -1,8 +1,8 @@
 # Travel Copilot MVP 架构与学习计划
 
-> 版本：0.5
+> 版本：0.6
 >
-> 目标：通过一个可实际运行的 AI 旅行助手转向 AI Agent 工程。下一步直接建设 LangGraph Travel Planner Agent V1；现有手写 Agent 只作为短期回退路径，V1 完成主链路切换后删除。
+> 目标：通过一个可实际运行的 AI 旅行助手转向 AI Agent 工程。LangGraph Planner 是唯一默认 Agent Runtime；手写 Agent Loop 与自定义 LLM Provider 已清退。
 
 ## 1. 项目定位
 
@@ -70,7 +70,7 @@ Planner 入口先做轻量的旅行规划意图判定。只有明确询问或继
 - SQLAlchemy 2：数据访问
 - Alembic：数据库迁移
 - PostgreSQL：业务数据
-- OpenAI Python SDK：LLM 调用；DeepSeek、GLM、OpenAI 走 Responses API，Gemini 走 Chat Completions（base_url + model 从环境变量读取）
+- LangChain + `langchain-openai`：统一 LLM 调用边界；DeepSeek、GLM 使用 Responses API，base_url 与 model 从环境变量读取
 - LangGraph：Travel Planner V1 的工作流编排与执行状态，已安装，自 G1 开始使用；不替代 Provider、Tool/MCP、业务数据库或 SSE 协议
 - pytest：后端测试
 
@@ -91,7 +91,7 @@ flowchart LR
     DB[(PostgreSQL)]
     Storage[MinIO / S3]
     Agent[Agent V1<br/>LangGraph]
-    LLM[DeepSeek / GLM / Gemini API]
+    LLM[DeepSeek / GLM API]
     Tools[Weather / Places / Itinerary Tools]
 
     Browser -->|REST| API
@@ -147,26 +147,21 @@ app/
   auth/                 用户、密码、Session
   trips/                旅行与成员权限
   conversations/        对话、消息和 Agent Run
+                         Planner use case、AG-UI 适配与公开 Run 查询
   itinerary/            结构化行程
   attachments/          文件元数据和对象存储
   collaboration/        WebSocket 房间
   agent/
-    orchestrator.py     现有 Agent Loop，仅短期回退，切换后删除
     context.py          可信请求级运行上下文
-    events.py           应用内部 Agent 事件
-    tools/              Weather、Places、Save Itinerary
-  planner/              Travel Planner V1：State、Node、Graph 与领域规则
-  llm/
-    contracts.py        应用自己的 LLM 请求/响应协议
-    structured_schema.py
-                        JSON Schema 的 strict 兼容转换
-    openai_compatible_provider.py
-                        Gemini Chat Completions 适配层，也兼容其他 Chat endpoint
-    openai_responses_provider.py
-                        DeepSeek / GLM / OpenAI Responses Item、工具与结构化输出适配层
+    contracts.py        ToolCall / ToolDefinition / ToolResult 服务端契约
+    trace.py            AgentRun 观测收集器
+    trace_service.py    AgentRun 持久化生命周期
+    tools/              Weather、MCP 与 ToolRegistry
+  planner/              Graph、Node、状态与旅行领域规则
+  llm_langchain/        LangChain Provider、结构化输出、错误与 usage 边界
 ```
 
-API 层负责 HTTP；Service 层负责业务规则、所有权、并发租约和最终消息持久化；Repository 或数据访问层负责数据库；Provider 层负责外部模型服务；LangGraph 只负责一次规划任务内的编排和执行状态。不要把所有逻辑放进 FastAPI route function，也不要把 LangGraph State 当作业务数据库。
+API 层负责 HTTP；`conversations` Service 负责业务规则、所有权、并发租约、最终消息持久化、Planner use case 与传输适配；`llm_langchain` 负责外部模型服务；LangGraph 只负责一次规划任务内的编排和执行状态。不要把所有逻辑放进 FastAPI route function，也不要把 LangGraph State 当作业务数据库。
 
 `backend/langgraph.json` 是 LangGraph CLI 的本地图形调试入口，不属于 Python 应用包。
 
@@ -225,7 +220,7 @@ A8 学习级 baseline 的 Stop 语义是“客户端冻结、服务端丢弃”�
 - 服务端只在完整生成成功后持久化本轮 user/assistant 消息；中途取消或断开不会保存半轮 exchange。
 - 取消后的临时文本属于当前客户端 ChatRun，刷新页面后消失；再次发送新消息时也会被新 run 替换。
 
-后续需要“完整刷新后仍保留 stopped exchange”时，再引入显式取消握手：Message 增加 completed/cancelled 状态，SSE 增加 `run.cancelled`，新增 `POST /api/runs/{runId}/cancel` 和活跃 Run registry，由服务端原子保存 user 与 partial assistant。该优化不属于当前 A8 baseline。
+后续需要“完整刷新后仍保留 stopped exchange”时，再引入显式取消握手：Message 增加 completed/cancelled 状态，SSE 增加 `run.cancelled`，新增 `POST /api/v1/conversations/{id}/runs/{runId}/cancel` 和活跃 Run registry，由服务端原子保存 user 与 partial assistant。该优化不属于当前 A8 baseline。
 
 A7.4.1 的正常完成路径直接消费 `run.completed` 中持久化的 user/assistant Message，并按 ID 合并到 infinite query 缓存；streaming 文本仍只属于 ChatRun，确认 `run.completed` 后才进入服务端状态缓存。正常发送不重新 GET 完整历史；仅缓存应用失败时保留同步失败提示，并通过显式重试重新读取服务端历史。
 
@@ -277,13 +272,15 @@ Agent 运行必须限制最大步骤数、总时长、token 和成本。LLM API 
 供应商隔离建议：
 
 ```python
-class LlmProvider(Protocol):
-    async def complete(self, request: LlmRequest) -> LlmResponse: ...
+class BackendLlmBoundary:
+    chat_model: BaseChatModel
 ```
 
-第一阶段先使用非流式 `complete()`；需要流式输出时再增加 `stream()`。业务层消费自己的请求、响应与 Agent 事件，而不是直接依赖任一供应商的原始 event 类型。DeepSeek、GLM 与 Gemini 的差异收敛在 Provider 适配层。
+当前使用 LangChain `BaseChatModel` 作为统一边界，DeepSeek 与 GLM 的配置差异收敛在 `llm_langchain`；业务层不依赖供应商原始 event 类型。
 
 ### 8.1 A9.1 单工具闭环架构
+
+> A9/A10 章节记录手写 Runtime 的学习过程。2026-12 清退后，这些 Orchestrator 与自定义 LLM DTO 不再是运行代码；当前执行入口见 8.8 LangGraph Planner V1。Tool/MCP、AgentRun Trace 和预算原则继续保留。
 
 A9.1 只实现一个有边界的单工具闭环，不提前引入通用 Agent loop。分层为：
 
@@ -294,10 +291,10 @@ Conversation Service
 Agent Orchestrator
   负责至多 1 次工具提议、1 次工具执行和 2 次 LLM 调用
         ↓
-LlmProvider                    ToolRegistry / Tool
-  供应商协议归一化               参数 Schema、执行、timeout、结构化结果
+LangChain ChatModel            ToolRegistry / Tool
+  模型调用与结构化输出           参数 Schema、执行、timeout、结构化结果
         ↓                              ↓
-DeepSeek / GLM / Gemini        Open-Meteo（测试中替换为 fake client）
+DeepSeek / GLM                  Open-Meteo（测试中替换为 fake client）
 ```
 
 推荐文件边界：
@@ -306,20 +303,17 @@ DeepSeek / GLM / Gemini        Open-Meteo（测试中替换为 fake client）
 app/
   agent/
     contracts.py            ToolDefinition、ToolCall、ToolResult
-    orchestrator.py         单工具闭环，不依赖供应商 SDK
     tools/
       base.py               Tool Protocol 与只读工具边界
       registry.py           工具白名单
       weather.py            天气输入 Schema、结构化结果和 Open-Meteo adapter
-  llm/
-    contracts.py            LLM 消息/请求/响应，消费应用自己的 tool DTO
-    openai_compatible_provider.py
-                            OpenAI-compatible tools 编解码与错误归一化
+  llm_langchain/
+    results.py              LangChain 结果、usage 与错误归一化
 ```
 
 首次调用携带工具定义，模型只能返回直接文本或一个应用 `ToolCall`。Orchestrator 从 Registry 获取白名单工具，工具重新验证参数并执行；第二次调用携带 assistant tool call 与 `ToolResult`，且不再提供工具，只允许生成最终文本。两次模型调用和工具执行共享同一个 Conversation lease 与总 deadline；lease 必须长于总 deadline。
 
-A9.1 先接入 `POST /api/conversations/{id}/messages` 的非流式路径。工具调用状态 SSE 事件、并行工具、未知工具/非法参数故障矩阵和工具结果 Prompt Injection 分别由后续步骤处理，避免单步同时扩大传输协议、错误系统与安全面。
+A9.1 的历史入口是 `POST /api/v1/conversations/{id}/messages`。工具调用状态 SSE 事件、并行工具、未知工具/非法参数故障矩阵和工具结果 Prompt Injection 分别由后续步骤处理，避免单步同时扩大传输协议、错误系统与安全面。
 
 目录按实际能力增长，不提前建立空层：
 
@@ -327,7 +321,7 @@ A9.1 先接入 `POST /api/conversations/{id}/messages` 的非流式路径。工�
 - 暂不增加 Repository；现有 Service 的查询没有跨用例复用证据。
 - `agent/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
 - `agent/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
-- `llm/providers/` 在出现真正不同的适配器时再拆；DeepSeek、GLM 与 Gemini 当前共用 OpenAI-compatible adapter。
+- `llm_langchain/` 当前只实现 DeepSeek 与 GLM；新增真实 Provider 差异时再扩展配置与能力矩阵。
 - 新测试先放 `tests/agent/`；已有扁平测试不需要为目录美观整体迁移。
 
 ### 8.2 A10 受控 Agent Loop
@@ -341,8 +335,8 @@ Conversation Service
 Agent Orchestrator
   LLM decision → allowlist/tool → ToolResult → LLM decision → terminal state
         ↓
-LlmProvider                         ToolRegistry
-  provider-neutral LLM DTO            validated tool execution
+LangChain ChatModel                 ToolRegistry
+  model decision                     validated tool execution
 ```
 
 循环控制规则：
@@ -384,7 +378,7 @@ Provider 返回 response + usage
 
 ### 8.4 A10.3 AgentRun Trace 与查询边界
 
-非流式消息成功响应除 assistant message 外返回 `run_id`。`GET /api/runs/{runId}` 是登录用户可调用的只读诊断接口，必须同时校验 AgentRun 所属 Conversation 的 owner；不存在与非 owner 统一返回 404。
+非流式消息成功响应除 assistant message 外返回 `run_id`。`GET /api/v1/conversations/{conversationId}/runs/{runId}` 是登录用户可调用的只读诊断接口，必须同时校验 AgentRun 所属 Conversation 的 owner；不存在、跨 Conversation 与非 owner 统一返回 404。
 
 返回内容仅包含 Run 白名单元数据和已执行 ToolCall 摘要：状态、provider/model、时间/耗时、steps、token、成本、稳定失败码及工具名/状态/错误码。不得返回 Prompt、Message 正文、工具参数/结果正文、Session token 或 Conversation lease。
 
@@ -452,7 +446,7 @@ A10.4 的 `travel_places` 确定性 Server 已退出产品配置；协议测试 
 - A10.8：先固定静态多 MCP 的 Eval 场景，包括两个 Server 正常、同名工具映射、重复 server ID、单 Server 失败回滚、认证失败、重定向、token 泄漏、工具总数上限和取消。
 - A10.9：引入 `McpCredentialProvider`，按服务端认证上下文中的 `user_id + server_id` 解析用户凭证。用户 token 不能作为工具参数，不能由模型提供，也不能在全局固定-header 连接中缓存。第一版用 fake/in-memory credential store 验证两个用户交错调用时不串用；用户隔离优先于连接池优化。
 - A10.10：接入 MCP OAuth 连接、Callback、state + PKCE、Access Token / Refresh Token 交换与刷新。Token 必须使用成熟加密方案存储，密钥不进入 DB；刷新需要并发保护，授权撤销和过期要有明确行为。建议先用本地 fake OAuth Server，避免第三方网络把协议和安全边界混在一起。
-- A10.11：实现 `WAITING_FOR_AUTHORIZATION`、可恢复 checkpoint、授权事件、`POST /api/runs/{runId}/resume` 和 owner/state 校验。暂停时必须释放 Conversation lease；恢复时重新获取 lease 与 fencing token。checkpoint 只保存恢复所需的最小 pending ToolCall 和上下文，不能保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
+- A10.11：实现 `WAITING_FOR_AUTHORIZATION`、可恢复 checkpoint、授权事件、`POST /api/v1/conversations/{id}/runs/{runId}/resume` 和 owner/state 校验。暂停时必须释放 Conversation lease；恢复时重新获取 lease 与 fencing token。checkpoint 只保存恢复所需的最小 pending ToolCall 和上下文，不能保存 Cookie、token 或完整聊天历史；未知执行结果不能自动重放。
 - A10.12：用户自定义 MCP 必须限制为远程 Streamable HTTP，禁止任意 stdio command、loopback/私网/云元数据地址、DNS rebinding 和跨安全边界重定向，并施加请求大小、超时、工具数量与每用户配额。删除 Server 时同步撤销凭证。
 - A10.13：不再等待 A10.11，也不再只是可选对照实验。2026-12-04 起由 Phase 4L 的 LangGraph Travel Planner V1 主线取代；旧 Agent 仅作短期回退，不继续扩展新的 Planner 能力，V1 切换后删除。
 
@@ -488,14 +482,12 @@ HTTP 消息
 
 Graph 要逐步长大，而不是先写一个依赖固定城市或固定返回结果的演示。每一个增量都必须对应真实业务数据流的一步，并且可以独立测试。
 
-过渡规则：
+当前运行规则：
 
-- V1 的开发入口是顶层 `app/planner/`，与旧 `app/agent/` 物理隔离，不再建设通用双 Runtime 抽象。
-- V1 在 `G1` 到 `G4` 使用真实 Graph 测试入口，不接管现有 Chat。
-- `G5` 建立完整 `/api/v1` Conversation JSON API，`G6` 增加 SSE。
-- 切换完成后删除旧 `orchestrator.py`、旧专用测试和临时开关，不保留永久 Legacy 分支。
-- Provider、Tool Registry、MCP、AgentRun Trace、Conversation Service 和 SSE 是共享基础设施，不随旧 Agent 删除。
-- `app/planner/` 不得导入 `app.agent.orchestrator` 或复制旧 Agent Loop；需要复用基础设施时，只依赖 Registry、Context、Trace 和事件等明确接口。
+- `app/planner/` 是唯一 Agent 领域实现；Conversation use case、AG-UI 适配与公开 API 位于 `app/conversations/`。
+- `/api/v1/conversations` 是唯一 Conversation API；旧 `/api/conversations` 与 `/api/runs` 已删除。
+- 手写 Orchestrator、应用自定义 LLM Request/Response 与供应商适配器已删除，不保留 Legacy 开关或双 Runtime。
+- Tool Registry、MCP、AgentRun Trace、Conversation Service 和 AG-UI SSE 继续由应用拥有。
 
 目标能力：
 
@@ -539,11 +531,11 @@ Agent V1（LangGraph）
        └─ finalize
           ↓
 现有基础设施
-  LlmProvider、ToolRegistry、MCP Client/Adapter、AgentRuntimeContext、
-  AgentRunTrace、PostgreSQL、应用 Agent 事件与 SSE 编码
+  LangChain ChatModel、ToolRegistry、MCP Client/Adapter、AgentRuntimeContext、
+  AgentRunTrace、PostgreSQL、AG-UI 事件与 SSE 编码
 ```
 
-过渡期间，Conversation Service 可以先继续调用旧 Agent；G5/G6 完成 `/api/v1` 验收后切换为 Agent V1。过渡状态不是长期目标。
+Conversation Service 直接调用 Planner Graph；不再保留旧 Agent 回退路径。
 
 #### 8.8.0 手写学习与框架替换原则
 
@@ -553,7 +545,7 @@ Agent V1（LangGraph）
 - 心智模型建立并通过测试后，通用能力应逐步替换为 LangGraph、LangChain 或其生态实现，避免重复维护 Provider、middleware、callback、retriever、checkpoint 等轮子。
 - 每个替换必须先作为隔离 spike 验证，再小步接入主链路；不得一次性推倒并重写整个 Planner。
 - 替换的验收同时要求原有 deterministic tests、Eval、取消、timeout、usage、授权和资源关闭行为不退化。
-- 首个优先候选是独立 `app/llm_langchain/` adapter，直接建立在 LangChain `BaseChatModel` 上，不要求兼容旧 `app/llm/` 的请求、响应或 Provider 类型；按“基础文本 `ainvoke` 与 DeepSeek → ToolCall/结构化输出 → `astream`/取消 → 多 Provider/超时/重试/预算/降级”四阶段扩展。验证通过后再决定主链路迁移方式，旧主链路在 adapter 阶段保持可运行。
+- `app/llm_langchain/` 已建立在 LangChain `BaseChatModel` 上，支持 DeepSeek 与 GLM；旧 `app/llm/` 请求、响应和 Provider 类型已删除。
 - Conversation ownership、lease/fencing、Message/AgentRun 事务、Tool/MCP allowlist、凭证隔离、业务审计 Trace、应用 SSE 协议和业务 Eval 始终由应用拥有，不交给框架。
 - 不继续扩展即将由成熟框架替代的通用运行时；只有业务规则、安全策略和应用协议继续在仓库内演进。
 
@@ -572,31 +564,37 @@ Agent V1（LangGraph）
 
 ```text
 backend/app/agent/
-  orchestrator.py             旧 Agent，仅过渡期回退，切换后删除
   context.py                  可信的请求级运行上下文
-  events.py                   应用内部 Agent 事件
+  contracts.py                Tool 契约
   trace.py                    Run 观测收集器
+  trace_service.py            AgentRun 生命周期
   tools/                      现有 Tool、Registry 和 MCP Adapter
+
+backend/app/conversations/
+  router.py                   唯一 Conversation API
+  service.py                  ownership、lease、事务与最终持久化
+  planner_service.py          Planner JSON use case
+  ag_ui_service.py            AG-UI stream 与持久化闭环
 
 backend/app/planner/
   state.py                    TravelState 与字段职责
   context.py                  Graph 运行依赖与可信上下文
   config.py                   Planner 本地默认配置与不可变配置快照
   models.py                   TravelRequest、TravelPlan、预算与校验模型
-  structured.py               结构化 ToolCall Schema 与解析
   graph.py                    StateGraph 组装与条件边
   nodes.py                    V1 节点；数量增长后再拆目录
   validation.py               必去景点、天数、预算等确定性规则
-  events.py                   V1 阶段业务事件
-  presenter.py                结构化计划 → 持久化 Markdown / API DTO
-  service.py                  Conversation 生命周期与 Graph 编排
-  router.py                   /api/v1/conversations 路由
   studio.py                   仅开发用 Provider/Context 装配入口
+
+backend/app/llm_langchain/
+  factory.py                  DeepSeek / GLM 配置与 ChatOpenAI 构造
+  results.py                  LangChain 响应、usage 与错误归一化
+  usage.py                    usage 与成本领域类型
 
 backend/langgraph.json        LangGraph CLI 与 Studio 配置
 ```
 
-`planner/models.py`、`structured.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制旧 Agent Loop，也不要为了未来换框架提前创建抽象层。
+`planner/models.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制 Runtime 生命周期，也不要为了未来换框架提前创建抽象层。
 
 #### 8.8.2 基础设施复用清单
 
@@ -604,10 +602,10 @@ backend/langgraph.json        LangGraph CLI 与 Studio 配置
 | --- | --- | --- |
 | 身份与资源所有权 | FastAPI dependency、Conversation Service owner-scoped 查询 | 原样复用；Graph 不直接鉴权 |
 | Conversation 并发 | `processing_token` lease 与 fencing | 原样复用；暂停时必须释放，恢复时重新获取 |
-| LLM 调用 | `LlmProvider` 与应用自己的请求/响应 DTO | 在 Node 中通过 Provider 接口调用；不泄漏供应商原始事件 |
+| LLM 调用 | LangChain `BaseChatModel` 与 `llm_langchain` 适配 | Node 使用原生 structured output；不泄漏供应商原始事件 |
 | Tool / MCP | `Tool`、`ToolRegistry`、`McpToolManager`、`McpToolAdapter` | Node 调用 Registry；MCP Client/Adapter 与配置不变 |
 | Run Trace | AgentRun / ToolCall 与 `AgentRunTrace` | 贯穿 Graph 执行；增加 node/step 语义但保持白名单元数据 |
-| SSE | 应用 Agent 事件 → conversation route 编码 | 增加阶段进度事件；不把 LangGraph stream 原样发给前端 |
+| SSE | LangGraph/AG-UI → conversation route 编码 | 前端只消费应用支持的 AG-UI 子集 |
 | 消息持久化 | Conversation Service 原子保存完整 exchange | Graph 成功返回最终回答后仍由 Service 提交 |
 | 前端 | 只消费应用 SSE/REST | G6 前保持不变；后续只消费统一业务事件 |
 
@@ -735,31 +733,31 @@ API 和 LangGraph Studio 使用同一个 `ResolvedLlmConfig` 解析函数。API 
 
 #### 8.8.3.2 Responses、Strict Function Calling 与 Structured Output
 
-Provider 使用两条明确协议路径，不能把二者混成同一种结果：
+Provider 通过统一的 LangChain ChatModel 边界调用：
 
-- Responses Provider：DeepSeek、GLM、OpenAI 使用应用自有 Item 输入、`store=false` 和 run-local reasoning continuation；GLM base URL 为 `https://open.bigmodel.cn/api/v1`。
-- Chat Completions Provider：Gemini 继续使用 messages + function calling。
+- DeepSeek 与 GLM 使用 `ChatOpenAI(use_responses_api=True, store=False)`；GLM base URL 为 `https://open.bigmodel.cn/api/v1`。
+- 当前不保留 custom Chat Completions/Responses adapter；新增 Provider 必须先补充能力矩阵、真实 smoke 与错误测试。
 
 工具与结构化结果分别遵循：
 
 - MCP 和可执行工具进入 `ToolDefinition`，模型仍返回应用 `ToolCall`；后端 Registry、allowlist、Schema 复验、执行、Trace 和取消逻辑不变。
-- Planner 的需求提取与逐日规划使用 `LlmStructuredOutputSpec`：Responses 映射为 `text.format.json_schema`，Chat Completions 映射为 `json_object` + 应用生成的 Schema 指令，最终都返回 `LlmStructuredOutputResult`。
+- Planner 的需求提取、范围判定与逐日规划使用 LangChain `with_structured_output(..., include_raw=True)`；返回的 Pydantic 对象仍必须通过应用契约校验。
 - 所有模型节点共享 `planner_node_profile()`：prompt、temperature 和 `max_output_tokens` 集中定义；`PlannerSettings.output_token_limit(node)` 是 token 分配的唯一入口。
-- Pydantic 普通 JSON Schema 在发送前由 `structured_schema.py` 转成 strict-compatible Schema：对象字段全部 required、`additionalProperties=false`、移除 `default`。
+- JSON Schema 的 Provider 映射由 LangChain 负责，应用不维护第二套 Schema 转换器。
 - strict 是生成约束，不是信任边界。模型参数和结构化 JSON 进入业务层前仍必须经过 Pydantic 校验。
-- Chat Completions 的 `json_object` 只保证 JSON 语法，不保证满足 Schema；返回值仍必须经过 Pydantic 校验，非法结构进入 `StructuredOutputError`。
+- 非法结构或错误 Tool shape 进入 `LangChainStructuredOutputError`；Provider 原始响应不能直接进入 API。
 
-Responses 流只向应用层暴露文本增量和完整终态。reasoning、工具参数原始 delta 和供应商 SSE 类型不得进入前端协议；结构化输出模式下也不得把半截 JSON 当作 `text.delta` 推给客户端。
+流式路径只向应用层暴露 AG-UI 文本事件、工具状态和终态。reasoning、供应商 SSE 原始类型与半截结构化 JSON 不得进入前端协议。
 
-#### 8.8.4 V1 接入与旧 Agent 删除规则
+#### 8.8.4 V1 接入与 Runtime 清退结果
 
 - `G1` 到 `G4` 使用 `graph.ainvoke()`、`astream()` 和 fake 依赖验证 Graph，不接管现有 Chat。
 - `G5` 建立完整 `/api/v1/conversations` JSON API，接入 Conversation ownership、lease、Message 持久化和 AgentRun Trace。发送消息时先用最小结构化输出判定最新消息是否属于旅行规划；非规划消息保存为完成 exchange，`plan=null`，但不调用 Planner Graph。
 - `G6` 增加 `/api/v1/conversations/{id}/messages/stream`；前端只消费应用阶段事件，不解析 LangGraph 内部事件。
 - 集成期间只保留一个最小、临时的代码切换点；不建设 `PlannerRuntime` 协议、工厂、Legacy adapter 或永久双 Runtime 测试矩阵。
 - V1 至少完成一次真实旅行规划，并覆盖成功、澄清、工具失败、预算超限、取消和 Conversation 隔离后，才允许切换默认 Agent。
-- 切换后删除旧 `orchestrator.py`、旧专用测试和临时切换点；共享 Provider、Tool/MCP、Trace、数据库和 SSE 不动。
-- 旧 Agent 在切换前只做维持现有行为的必要修复，不新增 Planner 能力。
+- 旧 `orchestrator.py`、事件编码、旧专用测试和临时切换点已删除；Tool/MCP、Trace、数据库和 AG-UI SSE 保留。
+- 旧自定义 LLM Provider 与 Gemini/OpenAI 配置已删除，只保留 DeepSeek/GLM 的 LangChain 路径。
 - 每个 V1 阶段在 `PROGRESS.md` 记录训练能力、运行命令和可观察证据，不以“代码已写”代替验收。
 
 #### 8.8.5 阶段、验收与证据
@@ -865,44 +863,31 @@ DELETE /api/trips/{tripId}
 ### 10.3 对话与 AI
 
 ```text
-POST /api/conversations                A7 创建 Conversation，只返回 ConversationResource
-GET  /api/conversations                A7 读取当前用户的 Conversation 列表
-GET  /api/conversations/{id}/messages  A7 Cursor 分页读取历史
-POST /api/conversations/{id}/messages  A7 发送首条或后续 content，返回 assistant 回复
-POST /api/conversations/{id}/messages/stream  A8 同语义 SSE
-GET  /api/runs/{runId}                 A10.3 owner-scoped AgentRun 诊断
-GET  /api/trips/{tripId}/messages
-POST /api/trips/{tripId}/runs/stream    SSE 流式生成
-POST /api/runs/{runId}/cancel
-```
-
-Agent V1 使用完整版本化 Conversation API，旧 `/api` 在切换前保持兼容：
-
-```text
 GET  /api/v1/conversations
 POST /api/v1/conversations
 GET  /api/v1/conversations/{id}/messages
 POST /api/v1/conversations/{id}/messages
 POST /api/v1/conversations/{id}/messages/stream
+GET  /api/v1/conversations/{id}/runs/{runId}
 ```
 
-`/api/v1` 的 Conversation 列表、创建和历史接口复用现有业务 Service；消息发送及 SSE 使用 Agent V1 Graph。V1 响应兼容旧的 `run_id` 与 `message`，并扩展返回结构化 `plan`、`assumptions`、`warnings` 和 `usage`。现有 `/api/conversations` 在切换验收前保持原有行为。
+这是唯一 Conversation API。旧 `/api/conversations` 与 `/api/runs` 已删除，不提供兼容别名。列表、创建和历史接口复用 Conversation Service；消息发送及 SSE 使用 Planner Graph。JSON 响应返回 `run_id`、`message`、`plan`、`assumptions`、`warnings` 和 `usage`。
 
-A6 的临时 `POST /api/chat` 已由 Conversation API 取代并从应用中移除。当前唯一聊天写入入口是 `POST /api/conversations/{id}/messages` 及其 SSE 版本。A7 建立服务端权威的 Conversation / Message：前端只拉取历史用于展示，并在发送时提交当前 `content`；后端完成所有权检查、读取有限历史、上下文预算、system prompt 拼装和消息持久化。发送接口只返回本轮新增的 assistant 回复；客户端不能提交完整 history 或 system 消息，避免伪造 assistant 内容、绕过预算或跨用户读取。
+前端只拉取历史用于展示，并在发送时提交当前 `content`；客户端不能提交完整 history、system 消息、用户身份或 Provider 配置。后端完成所有权检查、读取有限历史、上下文预算、Planner 调用和 Message 持久化。
 
-`POST /api/conversations` 只负责创建 ConversationResource，不调用 Provider，也不保存 Message。请求必须携带首条 `message`，服务端只把它规范化并截取前 50 字符作为初始 title，不把该字段写成 Message；接口返回 `201 + ConversationResponse`。
+`POST /api/v1/conversations` 只创建 ConversationResource，不调用 Provider、不保存 Message。请求必须携带首条 `message`；服务端规范化并截取前 50 字符作为 title，返回 `201 + ConversationResponse`。
 
-首条与后续消息统一由 `POST /api/conversations/{id}/messages` 处理。后端完成 ownership 检查、读取有界历史、组装 system prompt、调用 Provider，并在同一事务中保存本轮 user/assistant Message；响应只返回本轮 assistant 回复。Message API 不判断是否首轮，也不修改 Conversation.title。AI 标题作为独立能力延后。前端负责自己的展示状态，包括发送中的占位和乐观更新，不能要求 Conversation API 代替 Message API 执行发送。
+首条与后续消息统一由 `POST /api/v1/conversations/{id}/messages` 处理。成功时在同一事务中保存本轮 user/assistant Message 并完成 AgentRun；失败、超时和取消不保存半轮 Message。Message API 不判断是否首轮，也不修改 Conversation.title。
 
-Message History 使用 Cursor 分页：`GET /api/conversations/{id}/messages?limit=20&cursor=...` 返回 `{items, has_more, next_cursor}`。首次请求读取最新页，`items` 按消息时间升序；后续请求只把不透明 `next_cursor` 原样传回，服务端按 `(created_at, id)` 稳定边界读取更早页，不依赖 offset 或“本页是否已满”。格式化错误、跨 Conversation 复用 cursor 返回 422。Conversation List 当前仍使用 `limit/offset`，后续独立迁移。
+Message History 使用 Cursor 分页：`GET /api/v1/conversations/{id}/messages?limit=20&cursor=...` 返回 `{items, has_more, next_cursor}`。首次请求读取最新页，`items` 按消息时间升序；后续请求只把不透明 `next_cursor` 原样传回。格式化错误和跨 Conversation cursor 返回 422。Conversation List 仍使用 `limit/offset`。
 
 消息发送目前不做请求幂等。客户端因超时重试时可能重复调用 Provider 并产生重复消息；该风险在引入 `Idempotency-Key` 前必须显式保留。Conversation 与 Message 写接口都必须经过认证、Origin 检查和严格请求 DTO。
 
-同一 Conversation 的并发发送也暂未串行化：多个请求可能读取相同旧历史并分别调用 Provider。A7.6 使用数据库 processing lease 让每个 Conversation 同一时刻只有一个发送者，冲突请求返回 409；Provider 调用期间不持有数据库连接，租约到期后允许崩溃恢复。
+同一 Conversation 使用数据库 processing lease 与 token fencing，同一时刻只允许一个发送者；冲突请求返回 409。Provider 调用期间不持有数据库连接，租约到期后允许接管，迟到写入会因 token 失效被拒绝。
 
 A8 复用同一 Conversation 语义增加 SSE，流式只改变传输和增量展示方式。A12 进一步治理长会话的分页、保留、摘要压缩与成本，不改变“后端拥有模型上下文”的所有权。
 
-A8 SSE baseline、A7.6 Conversation 并发串行化以及 A7.4.1 的 Message Cursor 分页/直接缓存更新已经交付。A7.4.1 的创建与发送幂等键、响应丢失后的结果恢复和认证 mutation 对齐仍暂缓。当前 baseline 不自动重连、不自动重发，浏览器断线只表示结果未知；只有完成幂等键和事件恢复设计后，才能承诺可恢复的流式运行。
+创建与发送幂等键、响应丢失后的结果恢复仍暂缓。当前 baseline 不自动重连、不自动重发；只有完成幂等键和事件恢复设计后，才能承诺可恢复的流式运行。
 
 需要流式回答时，第一版可用 POST + `fetch()` 读取 `ReadableStream`。需要自动重连和任务恢复时，再演进为“POST 创建 Run + GET EventSource 订阅事件”。
 
@@ -1078,7 +1063,7 @@ outputTokens
 
 ### Phase 4：Agent 工具与受控循环
 
-- Provider 支持结构化工具调用，DeepSeek 默认、GLM / Gemini 可切换适配。
+- Provider 支持结构化工具调用，DeepSeek 默认、GLM 可切换适配。
 - A9.0 校准 token/context、prompt roles、采样参数、deadline、有限 retry 和幻觉边界。
 - A9.1 接入一个只读天气工具，建立应用自己的 ToolCall/ToolResult 契约和 happy path。
 - A9.2 单独覆盖非法参数、未知工具、工具 timeout/失败和稳定错误映射。
@@ -1189,13 +1174,13 @@ outputTokens
 
 ## 18. 面试叙述模板
 
-> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 Provider 接口隔离 DeepSeek/GLM/Gemini 和供应商原始事件。Agent 使用 LangGraph 建立 Workflow + Agent 混合流程：LLM 负责需求理解和内容生成，Python 负责预算、约束校验和有限重规划。迁移过程中旧 Agent 只承担短期回退，V1 接入 Conversation 权限、lease、Trace 和 SSE 并完成验收后删除，避免永久维护双 Runtime。
+> 我实现了一个 React + FastAPI 的 AI 旅行助手。REST 负责业务数据，AG-UI SSE 负责 AI 单向流式输出，WebSocket 负责同行者实时协作，Presigned URL 负责文件直传。后端使用 opaque Session Cookie 鉴权，并通过 LangChain 边界隔离 DeepSeek/GLM。Agent 使用 LangGraph 建立 Workflow + Agent 混合流程：LLM 负责需求理解和内容生成，Python 负责预算、约束校验和有限重规划。手写 Runtime 完成学习使命后已清退，Conversation 权限、lease、Trace、SSE 与最终持久化都由应用拥有。
 
 ## 19. 开始实现前的决策清单
 
 - [x] 确认第一版只做单用户 Trip，不先做协作。
 - [x] 确认前端使用 Vite SPA，SSR 放到后期专项。
-- [x] 确认第一版 LLM 调用先非流式，再升级 SSE；DeepSeek 默认、GLM / Gemini 可切换。
+- [x] 确认第一版 LLM 调用先非流式，再升级 SSE；DeepSeek 默认、GLM 可切换。
 - [ ] 确认本地使用 PostgreSQL 和 MinIO。
 - [x] 确认认证使用 Cookie Session。
 - [x] 确认直接建设 LangGraph Travel Planner V1；旧 Agent 只作短期回退，切换后删除。

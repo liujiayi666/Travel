@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import httpx
 import openai
@@ -15,7 +15,6 @@ from langchain_core.exceptions import (
 )
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.messages.ai import UsageMetadata
-from langchain_core.messages.tool import ToolCall
 from pydantic import BaseModel
 
 from app.llm_langchain.errors import (
@@ -43,13 +42,6 @@ def require_completed_message(message: BaseMessage) -> AIMessage:
     return message
 
 
-def require_final_text(message: AIMessage) -> str:
-    text = _final_text(message)
-    if not text:
-        raise LangChainResponseError("model returned an empty response")
-    return text
-
-
 def require_usage(message: AIMessage) -> UsageMetadata:
     usage_metadata = message.usage_metadata
     if usage_metadata is None:
@@ -63,39 +55,6 @@ def require_usage(message: AIMessage) -> UsageMetadata:
         raise LangChainResponseError("model response has invalid usage metadata")
 
     return usage_metadata
-
-
-def require_tool_calls(message: BaseMessage) -> tuple[ToolCall, ...]:
-    ai_message = require_completed_message(message)
-    require_usage(ai_message)
-
-    if ai_message.invalid_tool_calls:
-        raise LangChainResponseError("model returned an invalid tool call")
-    if not ai_message.tool_calls:
-        raise LangChainResponseError("model returned no tool calls")
-    if _final_text(ai_message):
-        raise LangChainResponseError("model returned both final text and tool calls")
-
-    validated: list[ToolCall] = []
-    for call in ai_message.tool_calls:
-        call_id = call.get("id")
-        name = call.get("name")
-        arguments = call.get("args")
-
-        if not isinstance(call_id, str) or not call_id.strip():
-            raise LangChainResponseError("tool call has no call ID")
-        if not isinstance(name, str) or not name.strip():
-            raise LangChainResponseError("tool call has no name")
-        if not isinstance(arguments, dict):
-            raise LangChainResponseError("tool call arguments must be a JSON object")
-
-        validated.append(cast(ToolCall, call))
-
-    call_ids = [cast(str, call["id"]) for call in validated]
-    if len(call_ids) != len(set(call_ids)):
-        raise LangChainResponseError("model returned duplicate tool call IDs")
-
-    return tuple(validated)
 
 
 def require_structured_output[ModelT: BaseModel](
@@ -179,17 +138,6 @@ def _optional_usage(message: AIMessage) -> UsageMetadata | None:
         return require_usage(message)
     except LangChainResponseError:
         return None
-
-
-def _final_text(message: AIMessage) -> str:
-    parts: list[str] = []
-    for block in message.content_blocks:
-        if block.get("type") != "text" or block.get("phase") == "commentary":
-            continue
-        text = block.get("text")
-        if isinstance(text, str):
-            parts.append(text)
-    return "".join(parts).strip()
 
 
 def _finish_state(message: AIMessage) -> Literal["ok", "truncated", "failed"]:
