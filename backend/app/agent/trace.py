@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
-from app.llm.contracts import LlmUsage
+from app.llm_langchain.usage import LlmUsage
 
 ToolTraceStatus = Literal["success", "error", "failed"]
 

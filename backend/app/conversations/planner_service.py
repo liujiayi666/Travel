@@ -1,9 +1,7 @@
 import asyncio
 import logging
-import time
 import uuid
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Literal, cast
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -14,6 +12,10 @@ from app.agent.trace import AgentRunTrace
 from app.agent.trace_service import create_agent_run
 from app.conversations.models import Message
 from app.conversations.service import (
+    PreparedConversationRun,
+    current_pricing,
+    elapsed_ms,
+    estimate_cost,
     failure_code,
     persist_cancelled_run_safely,
     persist_exchange,
@@ -22,9 +24,9 @@ from app.conversations.service import (
     release_conversation_lease_safely,
 )
 from app.core.config import settings
-from app.llm.contracts import LlmAssistantMessage, LlmPricing, LlmUsage
-from app.llm.errors import LlmTimeoutError
+from app.llm_langchain.errors import LangChainTimeoutError
 from app.llm_langchain.factory import ChatRuntime
+from app.llm_langchain.usage import LlmUsage
 from app.planner.config import planner_settings
 from app.planner.context import PlannerContext
 from app.planner.messages import bound_conversation_messages
@@ -47,7 +49,7 @@ type PlanningStatus = Literal[
 @dataclass(frozen=True)
 class PlannerRunResult:
     run_id: uuid.UUID
-    message: LlmAssistantMessage
+    message_content: str
     status: PlanningStatus
     plan: TravelPlan | None
     assumptions: tuple[RequestAssumption, ...]
@@ -65,18 +67,20 @@ async def send_planner_message(
     conversation_id: uuid.UUID,
     content: str,
     graph,
+    prepared: PreparedConversationRun | None = None,
 ) -> PlannerRunResult:
-    prepared = await prepare_conversation_run(
-        session,
-        user_id=user_id,
-        conversation_id=conversation_id,
-        content=content,
-    )
+    if prepared is None:
+        prepared = await prepare_conversation_run(
+            session,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            content=content,
+        )
     planner_settings.validate_provider_output_limit(chat_runtime.max_output_tokens)
     trace = AgentRunTrace()
-    started_monotonic = time.perf_counter()
+    started_monotonic = asyncio.get_running_loop().time()
     agent_run_id: uuid.UUID | None = None
-    pricing = _current_pricing()
+    pricing = current_pricing()
 
     try:
         agent_run = await create_agent_run(
@@ -159,23 +163,24 @@ async def send_planner_message(
                 raise TypeError("Planner graph returned an invalid state container")
             state = cast(TravelState, raw_state)
             planner_scope = "travel_planning" if state.get("is_travel_planning") else "out_of_scope"
-            status, message, plan, assumptions, warnings = _map_terminal_state(state)
-        duration_ms = _elapsed_ms(started_monotonic)
-        estimated_cost = pricing.estimate_cost(trace.usage) if pricing is not None else None
+            status, message_content, plan, assumptions, warnings = _map_terminal_state(state)
+
+        duration_ms = elapsed_ms(started_monotonic)
+        estimated_cost = estimate_cost(trace, pricing)
 
         user_message, assistant_message = await persist_exchange(
             session,
             conversation_id=conversation_id,
             lease_token=prepared.lease_token,
             content=content,
-            assistant_content=message.content,
+            assistant_content=message_content,
             agent_run_id=agent_run_id,
             trace=trace,
             duration_ms=duration_ms,
             estimated_cost_usd=estimated_cost,
         )
 
-        # Commit the rolling context only after the SQL conversation exchange succeeds.
+        # Commit rolling context only after the SQL conversation exchange succeeds.
         checkpoint_history = tuple(state.get("history", context.history))
         try:
             await graph.aupdate_state(
@@ -184,7 +189,7 @@ async def send_planner_message(
                     "history": (
                         *checkpoint_history,
                         HumanMessage(content=content, id=str(user_message.id)),
-                        AIMessage(content=message.content, id=str(assistant_message.id)),
+                        AIMessage(content=message_content, id=str(assistant_message.id)),
                     ),
                     "history_last_message_id": str(assistant_message.id),
                 },
@@ -214,7 +219,7 @@ async def send_planner_message(
 
         return PlannerRunResult(
             run_id=agent_run_id,
-            message=message,
+            message_content=message_content,
             status=status,
             plan=plan,
             assumptions=assumptions,
@@ -225,29 +230,29 @@ async def send_planner_message(
         )
 
     except asyncio.CancelledError as exc:
-        duration_ms = _elapsed_ms(started_monotonic)
+        duration_ms = elapsed_ms(started_monotonic)
         attach_agent_run_id(exc, agent_run_id)
         await persist_cancelled_run_safely(
             session,
             agent_run_id=agent_run_id,
             trace=trace,
             duration_ms=duration_ms,
-            estimated_cost_usd=_estimate_cost(trace, pricing),
+            estimated_cost_usd=estimate_cost(trace, pricing),
         )
         raise
     except Exception as exc:
         failure: Exception = (
-            LlmTimeoutError("Agent run timed out") if isinstance(exc, TimeoutError) else exc
+            LangChainTimeoutError("Agent run timed out") if isinstance(exc, TimeoutError) else exc
         )
         attach_agent_run_id(failure, agent_run_id)
-        duration_ms = _elapsed_ms(started_monotonic)
+        duration_ms = elapsed_ms(started_monotonic)
         await persist_failed_run_safely(
             session,
             agent_run_id=agent_run_id,
             failure_code_value=failure_code(failure),
             trace=trace,
             duration_ms=duration_ms,
-            estimated_cost_usd=_estimate_cost(trace, pricing),
+            estimated_cost_usd=estimate_cost(trace, pricing),
         )
         logger.warning(
             "planner_run.failed",
@@ -275,7 +280,7 @@ def _map_terminal_state(
     state: TravelState,
 ) -> tuple[
     PlanningStatus,
-    LlmAssistantMessage,
+    str,
     TravelPlan | None,
     tuple[RequestAssumption, ...],
     tuple[ValidationIssue, ...],
@@ -285,13 +290,7 @@ def _map_terminal_state(
         raise RuntimeError("Planner graph completed without a final message")
 
     if not state.get("is_travel_planning"):
-        return (
-            "completed",
-            LlmAssistantMessage(role="assistant", content=final_message),
-            None,
-            (),
-            (),
-        )
+        return "completed", final_message, None, (), ()
 
     requirements = state.get("requirements")
     if not isinstance(requirements, RequirementGateResult):
@@ -315,10 +314,7 @@ def _map_terminal_state(
 
     return (
         status,
-        LlmAssistantMessage(
-            role="assistant",
-            content=final_message,
-        ),
+        final_message,
         plan,
         requirements.assumptions,
         warnings,
@@ -329,27 +325,3 @@ def _dedupe_issues(
     issues: tuple[ValidationIssue, ...],
 ) -> tuple[ValidationIssue, ...]:
     return tuple({(issue.code, issue.message): issue for issue in issues}.values())
-
-
-def _current_pricing() -> LlmPricing | None:
-    if (
-        settings.llm_input_cost_per_million_usd is None
-        or settings.llm_output_cost_per_million_usd is None
-    ):
-        return None
-
-    return LlmPricing(
-        input_usd_per_million=settings.llm_input_cost_per_million_usd,
-        output_usd_per_million=settings.llm_output_cost_per_million_usd,
-    )
-
-
-def _estimate_cost(
-    trace: AgentRunTrace,
-    pricing: LlmPricing | None,
-) -> Decimal | None:
-    return pricing.estimate_cost(trace.usage) if pricing is not None else None
-
-
-def _elapsed_ms(started_monotonic: float) -> int:
-    return max(0, round((time.perf_counter() - started_monotonic) * 1000))

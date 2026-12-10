@@ -24,7 +24,7 @@ def test_development_uses_dotenv_instead_of_process_provider_environment(
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "APP_ENV=development\nLLM_PROVIDER=gemini\nGEMINI_API_KEY=dotenv-secret\n",
+        "APP_ENV=development\nLLM_PROVIDER=glm\nGLM_API_KEY=dotenv-secret\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("CONFIG_SOURCE", "dotenv")
@@ -34,9 +34,9 @@ def test_development_uses_dotenv_instead_of_process_provider_environment(
 
     config = make_settings_for_file(env_file)
 
-    assert config.llm_provider == "gemini"
+    assert config.llm_provider == "glm"
     assert config.deepseek_api_key is None
-    assert config.gemini_api_key is not None
+    assert config.glm_api_key is not None
     assert config.configuration_source == "dotenv"
 
 
@@ -71,17 +71,16 @@ def test_backend_dotenv_path_is_independent_of_current_working_directory() -> No
     assert BACKEND_ENV_FILE.parent.name == "backend"
 
 
-def test_empty_fallback_provider_in_dotenv_is_none(
+def test_unsupported_provider_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     env_file = tmp_path / ".env"
-    env_file.write_text("LLM_FALLBACK_PROVIDER=\n", encoding="utf-8")
+    env_file.write_text("LLM_PROVIDER=gemini\n", encoding="utf-8")
     monkeypatch.setenv("CONFIG_SOURCE", "dotenv")
 
-    config = make_settings_for_file(env_file)
-
-    assert config.llm_fallback_provider is None
+    with pytest.raises(ValueError, match="llm_provider"):
+        make_settings_for_file(env_file)
 
 
 def test_invalid_explicit_configuration_source_is_rejected(

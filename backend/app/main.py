@@ -9,7 +9,6 @@ from app.core.config import settings
 from app.core.db import check_database
 from app.core.exception_handler import register_exception_handlers
 from app.core.langsmith import configure_langsmith
-from app.llm.dependencies import create_llm_runtime
 from app.llm_langchain.factory import create_chat_runtime
 from app.planner.config import planner_settings
 from app.planner.graph import build_travel_planner_graph
@@ -22,13 +21,7 @@ async def lifespan(app: FastAPI):
         langsmith_runtime = configure_langsmith(settings)
         stack.push_async_callback(langsmith_runtime.aclose)
 
-        llm_runtime = create_llm_runtime()
-        if llm_runtime is not None:
-            stack.push_async_callback(llm_runtime.client.close)
-
-        langchain_runtime = (
-            await create_chat_runtime() if settings.llm_provider in {"deepseek", "glm"} else None
-        )
+        langchain_runtime = await create_chat_runtime()
         planner_graph = None
         planner_store = None
 
@@ -54,20 +47,13 @@ async def lifespan(app: FastAPI):
         stack.push_async_callback(tool_runtime.client.aclose)
         stack.push_async_callback(tool_runtime.mcp_manager.aclose)
 
-        app.state.llm_runtime = llm_runtime
         app.state.tool_runtime = tool_runtime
-        if llm_runtime is not None:
-            app.state.llm_provider = llm_runtime.provider
-            app.state.llm_client = llm_runtime.client
 
         yield
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
-    app.state.llm_runtime = None
-    app.state.llm_provider = None
-    app.state.llm_client = None
     app.state.langchain_runtime = None
     app.state.langsmith_runtime = None
     app.state.travel_planner_graph = None

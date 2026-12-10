@@ -9,8 +9,8 @@ from langchain_core.messages.ai import UsageMetadata
 
 from app.agent.errors import AgentTokenBudgetExceededError
 from app.agent.trace import AgentRunTrace
-from app.llm.contracts import LlmUsage
 from app.llm_langchain.factory import LangChainProvider
+from app.llm_langchain.usage import LlmUsage
 from app.planner.config import PlannerSettings
 
 

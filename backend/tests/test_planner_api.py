@@ -19,11 +19,10 @@ from app.auth.models import User
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
 from app.core.db import get_db
-from app.llm.errors import LlmProviderError
 from app.llm_langchain.dependencies import get_chat_runtime
+from app.llm_langchain.errors import LangChainProviderError
 from app.main import create_app
 from app.planner.models import (
-    PlannerScopeDecision,
     RequestAssumption,
     RequirementGateResult,
     ValidationIssue,
@@ -102,7 +101,7 @@ class FakePlannerChatModel:
                         total_tokens=3,
                     ),
                 ),
-                "parsed": PlannerScopeDecision(is_travel_planning=True),
+                "parsed": SimpleNamespace(is_travel_planning=True),
                 "parsing_error": None,
             }
 
@@ -385,7 +384,7 @@ async def test_planner_api_failure_leaves_no_half_exchange(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     graph = FakePlannerGraph(
-        error=LlmProviderError("provider failed"),
+        error=LangChainProviderError("provider failed"),
     )
 
     async with session_factory() as session:

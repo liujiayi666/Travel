@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.llm_langchain.usage import LlmUsage
+from app.planner.models import RequestAssumption, TravelPlan, ValidationIssue
+
 MAX_TEXT_CHARS_PER_MESSAGE = 4000
 
 
@@ -39,11 +42,20 @@ class AssistantMessageResponse(BaseModel):
     content: str = Field(min_length=1)
 
 
-class SendMessageResponse(BaseModel):
+class PlannerSendMessageResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: uuid.UUID
+    status: Literal[
+        "completed",
+        "completed_with_warnings",
+        "needs_clarification",
+    ]
     message: AssistantMessageResponse
+    plan: TravelPlan | None
+    assumptions: list[RequestAssumption]
+    warnings: list[ValidationIssue]
+    usage: LlmUsage
 
 
 class ConversationResponse(BaseModel):

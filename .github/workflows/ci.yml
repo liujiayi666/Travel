@@ -112,19 +112,6 @@ jobs:
       - name: Run tests
         run: uv run --frozen pytest
 
-      - name: Generate deterministic Agent Eval report
-        run: >-
-          uv run --frozen pytest tests/evals
-          --agent-eval-report=artifacts/agent-evals/report.json
-
-      - name: Upload Agent Eval report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-eval-report
-          path: backend/artifacts/agent-evals/
-          if-no-files-found: warn
-
       - name: Build container image
         run: docker build --tag travel-api:test .
 

@@ -137,29 +137,11 @@ async def fail_agent_run(
     )
 
 
-async def mark_max_steps_reached_agent_run(
-    session: AsyncSession,
-    *,
-    agent_run_id: uuid.UUID,
-    trace: AgentRunTrace,
-    duration_ms: int,
-    estimated_cost_usd: Decimal | None,
-) -> bool:
-    return await _finalize_failed_agent_run(
-        session,
-        agent_run_id=agent_run_id,
-        status="max_steps_reached",
-        failure_code="agent_max_steps_reached",
-        trace=trace,
-        duration_ms=duration_ms,
-        estimated_cost_usd=estimated_cost_usd,
-    )
-
-
 async def get_agent_run(
     session: AsyncSession,
     *,
     user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
     run_id: uuid.UUID,
 ) -> tuple[AgentRun, list[AgentToolCall]]:
     agent_run = await session.scalar(
@@ -167,6 +149,7 @@ async def get_agent_run(
         .join(Conversation, Conversation.id == AgentRun.conversation_id)
         .where(
             AgentRun.id == run_id,
+            AgentRun.conversation_id == conversation_id,
             AgentRun.user_id == user_id,
             Conversation.user_id == user_id,
         )

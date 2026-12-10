@@ -1,3 +1,5 @@
+"""Map persisted conversation messages into AG-UI messages."""
+
 import uuid
 from collections.abc import Sequence
 

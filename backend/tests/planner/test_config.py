@@ -38,7 +38,7 @@ def test_planner_settings_require_minimum_provider_output_budget() -> None:
 def test_default_provider_output_limits_cover_planner_tasks() -> None:
     planner = PlannerSettings()
 
-    for field in ("deepseek_max_token", "glm_max_token", "gemini_max_token"):
+    for field in ("deepseek_max_token", "glm_max_token"):
         provider_limit = Settings.model_fields[field].default
         assert isinstance(provider_limit, int)
         planner.validate_provider_output_limit(provider_limit)

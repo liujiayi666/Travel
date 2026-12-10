@@ -1,5 +1,5 @@
 from app.agent.models import AgentRun, AgentToolCall
-from app.agent.schemas import AgentRunResponse, ToolCallTraceResponse
+from app.conversations.run_schemas import AgentRunResponse, ToolCallTraceResponse
 
 
 def to_agent_run_response(

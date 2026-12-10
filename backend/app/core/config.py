@@ -44,10 +44,8 @@ class Settings(BaseSettings):
     auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     frontend_origin: str = "http://localhost:5173"
 
-    llm_provider: Literal["deepseek", "glm", "gemini", "openai"] = "deepseek"
-    llm_fallback_provider: Literal["deepseek", "glm", "gemini", "openai"] | None = None
+    llm_provider: Literal["deepseek", "glm"] = "deepseek"
     llm_timeout: float = Field(default=30.0, gt=0)
-    llm_max_retries: int = Field(default=0, ge=0, le=5)
     chat_context_max_messages: int = Field(default=40, gt=0)
     chat_context_max_chars: int = Field(default=16_000, gt=0)
     deepseek_api_key: SecretStr | None = None
@@ -55,20 +53,10 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_max_token: int = 8192
 
-    openai_api_key: SecretStr | None = None
-    openai_base_url: str = "https://api.openai.com/v1"
-    openai_model: str = "gpt-6-astra"
-    openai_max_token: int = 8192
-
     glm_api_key: SecretStr | None = None
     glm_model: str = "glm-5.3-flash"
     glm_base_url: str = "https://open.bigmodel.cn/api/v1"
     glm_max_token: int = 8192
-
-    gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    gemini_max_token: int = 8192
 
     conversation_lease_seconds: int = Field(default=90, gt=0)
 
@@ -90,13 +78,10 @@ class Settings(BaseSettings):
     mcp_max_total_tools: int = Field(default=20, ge=1, le=100)
 
     agent_run_timeout: float = Field(default=60.0, gt=0)
-    agent_max_steps: int = Field(default=5, ge=1, le=10)
-
     agent_max_total_tokens: int = Field(default=30_000, gt=0)
 
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
-    agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
 
     langsmith_tracing: bool = False
     langsmith_endpoint: str = "https://apac.api.smith.langchain.com"
@@ -132,15 +117,6 @@ class Settings(BaseSettings):
                 parts.fragment,
             )
         )
-
-    @model_validator(mode="after")
-    def validate_llm_fallback(self) -> Self:
-        if (
-            self.llm_fallback_provider is not None
-            and self.llm_provider == self.llm_fallback_provider
-        ):
-            raise ValueError("llm_fallback_provider must differ from llm_provider")
-        return self
 
     @classmethod
     def settings_customise_sources(
