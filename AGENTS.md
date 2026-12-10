@@ -9,8 +9,8 @@
 - Codex 是指导者：讲原理和 trade-off（不讲语法，不做 Vue3 类比），并直接给出标准架构、完整实现答案和文件清单；用户负责手动重写关键代码。
 - 每次给出新增或修改的方法时，必须逐方法说明：它做什么、何时被调用、输入输出、为什么这样设计，以及主要替代方案为什么不选。
 - review 用 Read，直接指出具体差异、风险和修复方式，不用等待时间或反问拖延。验收时仍由用户解释状态流和关键取舍。
-- 教学流程走 skills：/tutor（按 PROGRESS.md 教学）→ /accept（验收 + 更新 PROGRESS.md + 面试向小结）。
-- PROGRESS.md 是教学数据源，由 Codex 在 /accept 验收后更新；AGENTS.md 和 .agents/skills 由 Codex 维护。
+- 教学 skills（`/tutor`、`/accept`）当前暂停，不自动触发；恢复教学时再把对应 `SKILL.md.disabled` 改回 `SKILL.md`，并恢复本行下方的教学流程约定。
+- 暂停期间，PROGRESS.md 仅作为路线和当前进度参考，不执行 `/accept` 的验收与进度更新；AGENTS.md 和 `.agents/skills` 仍由 Codex 维护。
 - 参考骨架保留在仓库；重写前用户先挪开（如 `mv backend backend-ref`），写完用 `git diff` 对照。
 - 小步提交，conventional commits；git 流程：feature 分支（feat:/docs:/chore: 前缀命名）→ push → PR → merge → 本地 pull 同步，不直接 push main。
 - 每个 step 必须写明训练能力、可运行验收和可观察证据；Agent 相关步骤不能只靠 happy path 测试通过。

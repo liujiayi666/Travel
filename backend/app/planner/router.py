@@ -4,7 +4,6 @@ from typing import Annotated
 
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
-from ag_ui_langgraph import LangGraphAgent
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,15 +18,14 @@ from app.conversations.schemas import (
     MessagePageResponse,
     SendMessageRequest,
 )
-from app.conversations.service import create_conversation, prepare_conversation_run
+from app.conversations.service import create_conversation
 from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.factory import ChatRuntime
 from app.planner.ag_ui_service import (
     latest_ag_ui_user_content,
-    stream_planner_chat_ag_ui,
+    stream_planner_ag_ui,
 )
-from app.planner.dependencies import get_planner_chat_agent
 from app.planner.schemas import PlannerSendMessageResponse
 from app.planner.service import send_planner_message
 from app.planner.streaming import cancel_on_close
@@ -99,14 +97,22 @@ async def send_planner_conversation_message(
     conversation_id: uuid.UUID,
     user: Annotated[User, Depends(get_current_user)],
     payload: SendMessageRequest,
+    request: Request,
     chat_runtime: Annotated[ChatRuntime, Depends(get_chat_runtime)],
 ):
+    graph = request.app.state.travel_planner_graph
+    if graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Travel planner is not configured.",
+        )
     result = await send_planner_message(
         session,
         chat_runtime=chat_runtime,
         user_id=user.id,
         conversation_id=conversation_id,
         content=payload.content,
+        graph=graph,
     )
     return PlannerSendMessageResponse(
         run_id=result.run_id,
@@ -133,7 +139,6 @@ async def stream_planner_conversation_message(
     user: Annotated[User, Depends(get_current_user)],
     payload: RunAgentInput,
     request: Request,
-    agent: Annotated[LangGraphAgent, Depends(get_planner_chat_agent)],
     chat_runtime: Annotated[ChatRuntime, Depends(get_chat_runtime)],
 ):
     if payload.thread_id != str(conversation_id):
@@ -157,24 +162,25 @@ async def stream_planner_conversation_message(
             detail="Invalid AG-UI run input.",
         ) from None
 
-    prepared = await prepare_conversation_run(
-        session,
-        user_id=user.id,
-        conversation_id=conversation_id,
-        content=content,
-    )
+    graph = request.app.state.travel_planner_graph
+    if graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Travel planner is not configured.",
+        )
     encoder = EventEncoder(accept=request.headers.get("accept", "text/event-stream"))
 
     async def event_stream():
         async with aclosing(
             cancel_on_close(
-                stream_planner_chat_ag_ui(
+                stream_planner_ag_ui(
                     session,
-                    agent,
-                    prepared=prepared,
+                    chat_runtime=chat_runtime,
+                    user_id=user.id,
+                    conversation_id=conversation_id,
+                    content=content,
+                    graph=graph,
                     protocol_run_id=protocol_run_id,
-                    provider_name=chat_runtime.provider,
-                    model_name=chat_runtime.model.model_name,
                 )
             )
         ) as events:

@@ -1,7 +1,9 @@
 from typing import NotRequired, TypedDict
 
+from langchain_core.messages import BaseMessage
+
+from app.planner.light_models import DurableTravelPreferences
 from app.planner.models import (
-    DayPlanDraft,
     RequirementGateResult,
     TravelPlan,
     TravelRequestDraft,
@@ -11,16 +13,14 @@ from app.planner.models import (
 
 class TravelState(TypedDict):
     user_message: str
-    request_draft: NotRequired[TravelRequestDraft]
-    requirements: NotRequired[RequirementGateResult]
-    current_day_number: NotRequired[int]
-    current_day_plan: NotRequired[DayPlanDraft | None]
-    day_plans: NotRequired[tuple[DayPlanDraft, ...]]
-    day_planning_attempts: NotRequired[tuple[int, ...]]
-    current_day_issues: NotRequired[tuple[ValidationIssue, ...]]
-    repair_mode: NotRequired[bool]
-    plan_repair_attempts: NotRequired[int]
-    plan: NotRequired[TravelPlan]
-    plan_issues: NotRequired[tuple[ValidationIssue, ...]]
-    total_planning_attempts: NotRequired[int]
-    final_message: NotRequired[str]
+    history: NotRequired[tuple[BaseMessage, ...]]
+    history_last_message_id: NotRequired[str]
+    conversation_summary: NotRequired[str]
+    summary_through_message_id: NotRequired[str]
+    is_travel_planning: NotRequired[bool]
+    request_draft: NotRequired[TravelRequestDraft | None]
+    durable_preferences: NotRequired[DurableTravelPreferences | None]
+    requirements: NotRequired[RequirementGateResult | None]
+    plan: NotRequired[TravelPlan | None]
+    plan_issues: NotRequired[tuple[ValidationIssue, ...] | None]
+    final_message: NotRequired[str | None]

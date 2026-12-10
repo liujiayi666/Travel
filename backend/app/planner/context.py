@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -21,6 +22,9 @@ class PlannerContext:
     timezone: str
     trace: AgentRunTrace
     planner_settings: PlannerSettings
+    user_id: uuid.UUID
+    max_context_chars: int = 16_000
+    max_output_tokens: int = 8192
     history: tuple[BaseMessage, ...] = ()
     max_total_tokens: int = 30_000
 
@@ -30,6 +34,8 @@ class PlannerContext:
 
         if not isinstance(self.planner_settings, PlannerSettings):
             raise TypeError("planner_settings must be PlannerSettings")
+        if self.max_context_chars < 1 or self.max_output_tokens < 256:
+            raise ValueError("Planner context limits are invalid")
         if self.max_total_tokens < 1:
             raise ValueError("max_total_tokens must be at least 1")
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, cast
 
+from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.errors import attach_agent_run_id
@@ -26,16 +27,13 @@ from app.llm.errors import LlmTimeoutError
 from app.llm_langchain.factory import ChatRuntime
 from app.planner.config import planner_settings
 from app.planner.context import PlannerContext
-from app.planner.graph import travel_planner_graph
-from app.planner.messages import bound_langchain_history
+from app.planner.messages import bound_conversation_messages
 from app.planner.models import (
     RequestAssumption,
     RequirementGateResult,
     TravelPlan,
     ValidationIssue,
 )
-from app.planner.node_profiles import build_planner_system_content
-from app.planner.scope import classify_planner_scope
 from app.planner.state import TravelState
 
 logger = logging.getLogger(__name__)
@@ -44,10 +42,6 @@ type PlanningStatus = Literal[
     "completed_with_warnings",
     "needs_clarification",
 ]
-OUT_OF_SCOPE_MESSAGE = (
-    "我是旅行规划助手，目前只处理与旅行规划相关的问题。"
-    "请告诉我目的地、出行天数、预算或想安排的活动，我会继续帮你规划行程。"
-)
 
 
 @dataclass(frozen=True)
@@ -70,6 +64,7 @@ async def send_planner_message(
     user_id: uuid.UUID,
     conversation_id: uuid.UUID,
     content: str,
+    graph,
 ) -> PlannerRunResult:
     prepared = await prepare_conversation_run(
         session,
@@ -78,22 +73,10 @@ async def send_planner_message(
         content=content,
     )
     planner_settings.validate_provider_output_limit(chat_runtime.max_output_tokens)
-    analysis_system_content = build_planner_system_content(
-        "analyze_requirements",
-        planner_settings,
-        current_time=prepared.runtime_context.current_time,
-        timezone=prepared.runtime_context.timezone,
-        provider=chat_runtime.provider,
-    )
-    history_budget = max(
-        0,
-        settings.chat_context_max_chars - len(content) - len(analysis_system_content),
-    )
     trace = AgentRunTrace()
     started_monotonic = time.perf_counter()
     agent_run_id: uuid.UUID | None = None
     pricing = _current_pricing()
-    planner_scope = "unclassified"
 
     try:
         agent_run = await create_agent_run(
@@ -116,6 +99,32 @@ async def send_planner_message(
             },
         )
 
+        graph_config = {
+            "configurable": {"thread_id": str(conversation_id)},
+            "run_name": "travel-planner-run",
+            "tags": ["travel-planner"],
+            "metadata": {
+                "agent_run_id": str(agent_run_id),
+                "conversation_id": str(conversation_id),
+                "provider": chat_runtime.provider,
+                "model": chat_runtime.model.model_name,
+            },
+        }
+        checkpoint_snapshot = await graph.aget_state(graph_config)
+        checkpoint_values = checkpoint_snapshot.values or {}
+        saved_history = checkpoint_values.get("history")
+        saved_last_message_id = checkpoint_values.get("history_last_message_id")
+        latest_db_message_id = (
+            str(prepared.history_messages[-1].id) if prepared.history_messages else None
+        )
+        if saved_history is not None and saved_last_message_id == latest_db_message_id:
+            conversation_history = tuple(saved_history)
+        else:
+            conversation_history = bound_conversation_messages(
+                prepared.history_messages,
+                max_chars=settings.chat_context_max_chars * 4,
+            )
+
         context = PlannerContext(
             chat_model=chat_runtime.model,
             langchain_provider=chat_runtime.provider,
@@ -123,32 +132,34 @@ async def send_planner_message(
             timezone=prepared.runtime_context.timezone,
             trace=trace,
             planner_settings=planner_settings,
-            history=bound_langchain_history(
-                prepared.history,
-                max_chars=history_budget,
-            ),
+            user_id=user_id,
+            max_context_chars=settings.chat_context_max_chars,
+            max_output_tokens=chat_runtime.max_output_tokens,
+            history=conversation_history,
             max_total_tokens=settings.agent_max_total_tokens,
         )
 
         async with asyncio.timeout(settings.agent_run_timeout):
-            scope = await classify_planner_scope(context, user_message=content)
-            if scope.is_travel_planning:
-                planner_scope = "travel_planning"
-                raw_state = await travel_planner_graph.ainvoke(
-                    {"user_message": content},
-                    context=context,
-                )
-                if not isinstance(raw_state, dict):
-                    raise TypeError("Planner graph returned an invalid state container")
-                state = cast(TravelState, raw_state)
-                status, message, plan, assumptions, warnings = _map_terminal_state(state)
-            else:
-                planner_scope = "out_of_scope"
-                status = "completed"
-                message = LlmAssistantMessage(role="assistant", content=OUT_OF_SCOPE_MESSAGE)
-                plan = None
-                assumptions = ()
-                warnings = ()
+            raw_state = await graph.ainvoke(
+                {
+                    "user_message": content,
+                    "history": context.history,
+                    "request_draft": None,
+                    "durable_preferences": None,
+                    "requirements": None,
+                    "plan": None,
+                    "plan_issues": (),
+                    "final_message": "",
+                    "is_travel_planning": False,
+                },
+                config=graph_config,
+                context=context,
+            )
+            if not isinstance(raw_state, dict):
+                raise TypeError("Planner graph returned an invalid state container")
+            state = cast(TravelState, raw_state)
+            planner_scope = "travel_planning" if state.get("is_travel_planning") else "out_of_scope"
+            status, message, plan, assumptions, warnings = _map_terminal_state(state)
         duration_ms = _elapsed_ms(started_monotonic)
         estimated_cost = pricing.estimate_cost(trace.usage) if pricing is not None else None
 
@@ -163,6 +174,27 @@ async def send_planner_message(
             duration_ms=duration_ms,
             estimated_cost_usd=estimated_cost,
         )
+
+        # Commit the rolling context only after the SQL conversation exchange succeeds.
+        checkpoint_history = tuple(state.get("history", context.history))
+        try:
+            await graph.aupdate_state(
+                graph_config,
+                {
+                    "history": (
+                        *checkpoint_history,
+                        HumanMessage(content=content, id=str(user_message.id)),
+                        AIMessage(content=message.content, id=str(assistant_message.id)),
+                    ),
+                    "history_last_message_id": str(assistant_message.id),
+                },
+            )
+        except Exception:
+            logger.warning(
+                "planner_checkpoint.history_update_failed",
+                extra={"conversation_id": conversation_id, "run_id": agent_run_id},
+                exc_info=True,
+            )
 
         logger.info(
             "planner_run.completed",
@@ -249,15 +281,23 @@ def _map_terminal_state(
     tuple[ValidationIssue, ...],
 ]:
     final_message = state.get("final_message")
-    requirements = state.get("requirements")
-
     if not isinstance(final_message, str) or not final_message.strip():
         raise RuntimeError("Planner graph completed without a final message")
+
+    if not state.get("is_travel_planning"):
+        return (
+            "completed",
+            LlmAssistantMessage(role="assistant", content=final_message),
+            None,
+            (),
+            (),
+        )
+
+    requirements = state.get("requirements")
     if not isinstance(requirements, RequirementGateResult):
         raise TypeError("Planner graph completed without requirement results")
 
-    plan_issues = state.get("plan_issues", ())
-    day_issues = state.get("current_day_issues", ())
+    plan_issues = state.get("plan_issues") or ()
     plan = state.get("plan")
     if plan is not None and not isinstance(plan, TravelPlan):
         raise RuntimeError("Planner graph returned an invalid TravelPlan")
@@ -266,7 +306,6 @@ def _map_terminal_state(
         (
             *requirements.warnings,
             *plan_issues,
-            *day_issues,
         )
     )
     if requirements.status == "needs_clarification":

@@ -12,7 +12,7 @@ DEPLOY_ENV_DIR = Path(__file__).resolve().parents[2] / "deploy" / "env"
     sorted(DEPLOY_ENV_DIR.glob("*.env.example")),
     ids=lambda path: path.name,
 )
-def test_deepseek_output_limit_covers_planner_budgets(path: Path) -> None:
+def test_deepseek_output_limit_supports_planner_calls(path: Path) -> None:
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#") or "=" not in line:
@@ -23,5 +23,4 @@ def test_deepseek_output_limit_covers_planner_budgets(path: Path) -> None:
     configured = int(values["DEEPSEEK_MAX_TOKEN"])
     planner = PlannerSettings()
 
-    assert configured >= planner.output_token_limit("analyze_requirements")
-    assert configured >= planner.output_token_limit("plan_day")
+    planner.validate_provider_output_limit(configured)

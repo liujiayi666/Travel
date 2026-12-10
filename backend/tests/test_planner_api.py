@@ -37,6 +37,7 @@ def completed_state(
     requirement_warnings: tuple[ValidationIssue, ...] = (),
 ) -> dict[str, object]:
     return {
+        "is_travel_planning": True,
         "final_message": message,
         "requirements": RequirementGateResult(
             request=None,
@@ -52,12 +53,13 @@ def completed_state(
             status="request_ready",
         ),
         "plan_issues": warnings,
-        "current_day_issues": (),
+        "plan": None,
     }
 
 
 def clarification_state(message: str) -> dict[str, object]:
     return {
+        "is_travel_planning": True,
         "final_message": message,
         "requirements": RequirementGateResult(
             request=None,
@@ -72,6 +74,14 @@ def clarification_state(message: str) -> dict[str, object]:
             clarification_question=message,
             status="needs_clarification",
         ),
+    }
+
+
+def out_of_scope_state(message: str) -> dict[str, object]:
+    return {
+        "is_travel_planning": False,
+        "final_message": message,
+        "plan": None,
     }
 
 
@@ -99,6 +109,18 @@ class FakePlannerChatModel:
         return RunnableLambda(respond)
 
 
+class FakePlannerGraph:
+    def __init__(
+        self,
+        *,
+        state: dict[str, object] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.ainvoke = AsyncMock(return_value=state, side_effect=error)
+        self.aget_state = AsyncMock(return_value=SimpleNamespace(values={}))
+        self.aupdate_state = AsyncMock()
+
+
 @pytest.fixture
 async def session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -124,6 +146,7 @@ async def make_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     user_id: uuid.UUID,
+    graph: FakePlannerGraph | None = None,
 ) -> AsyncIterator[AsyncClient]:
     app = create_app()
 
@@ -138,6 +161,7 @@ async def make_client(
         model=FakePlannerChatModel(),
         max_output_tokens=8192,
     )
+    app.state.travel_planner_graph = graph
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -189,15 +213,8 @@ async def test_planner_api_creates_lists_and_reads_empty_history(
 @pytest.mark.anyio
 async def test_planner_api_persists_success_and_returns_structured_metadata(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(return_value=completed_state("完整旅行计划")),
-    )
+    graph = FakePlannerGraph(state=completed_state("完整旅行计划"))
 
     async with session_factory() as session:
         user = make_user()
@@ -205,7 +222,7 @@ async def test_planner_api_persists_success_and_returns_structured_metadata(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天怎么安排？"},
@@ -218,7 +235,7 @@ async def test_planner_api_persists_success_and_returns_structured_metadata(
     assert body["message"]["content"] == "完整旅行计划"
     assert body["assumptions"][0]["code"] == "days_defaulted"
     assert body["warnings"] == []
-    assert body["usage"] == {"input_tokens": 2, "output_tokens": 1}
+    assert body["usage"] == {"input_tokens": 0, "output_tokens": 0}
 
     async with session_factory() as session:
         messages = list(
@@ -243,20 +260,12 @@ async def test_planner_api_persists_success_and_returns_structured_metadata(
 @pytest.mark.anyio
 async def test_planner_api_skips_graph_for_non_planning_message(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
-    graph_ainvoke = AsyncMock()
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        graph_ainvoke,
-    )
-    monkeypatch.setattr(
-        planner_service,
-        "classify_planner_scope",
-        AsyncMock(return_value=PlannerScopeDecision(is_travel_planning=False)),
+    graph = FakePlannerGraph(
+        state=out_of_scope_state(
+            "我是旅行规划助手，目前只处理与旅行规划相关的问题。"
+            "请告诉我目的地、出行天数、预算或想安排的活动，我会继续帮你规划行程。"
+        )
     )
 
     async with session_factory() as session:
@@ -265,7 +274,7 @@ async def test_planner_api_skips_graph_for_non_planning_message(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "你好，今天心情怎么样？"},
@@ -275,23 +284,16 @@ async def test_planner_api_skips_graph_for_non_planning_message(
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "completed"
-    assert body["message"]["content"] == planner_service.OUT_OF_SCOPE_MESSAGE
+    assert "旅行规划" in body["message"]["content"]
     assert body["plan"] is None
-    graph_ainvoke.assert_not_awaited()
+    graph.ainvoke.assert_awaited_once()
 
 
 @pytest.mark.anyio
 async def test_planner_api_returns_clarification(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(return_value=clarification_state("请告诉我目的地。")),
-    )
+    graph = FakePlannerGraph(state=clarification_state("请告诉我目的地。"))
 
     async with session_factory() as session:
         user = make_user()
@@ -299,7 +301,7 @@ async def test_planner_api_returns_clarification(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "帮我规划旅行"},
@@ -316,20 +318,13 @@ async def test_planner_api_returns_clarification(
 @pytest.mark.anyio
 async def test_planner_api_returns_warning_status(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
     issue = ValidationIssue(code="budget_exceeded", message="超过预算。")
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(
-            return_value=completed_state(
-                "降级旅行计划",
-                warnings=(issue,),
-            )
-        ),
+    graph = FakePlannerGraph(
+        state=completed_state(
+            "降级旅行计划",
+            warnings=(issue,),
+        )
     )
 
     async with session_factory() as session:
@@ -338,7 +333,7 @@ async def test_planner_api_returns_warning_status(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天，预算 100"},
@@ -354,23 +349,16 @@ async def test_planner_api_returns_warning_status(
 @pytest.mark.anyio
 async def test_planner_api_requirement_warnings_set_warning_status(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
     issue = ValidationIssue(
         code="provider_quality_warning",
         message="Provider returned a non-blocking quality warning.",
     )
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(
-            return_value=completed_state(
-                "旅行计划",
-                requirement_warnings=(issue,),
-            )
-        ),
+    graph = FakePlannerGraph(
+        state=completed_state(
+            "旅行计划",
+            requirement_warnings=(issue,),
+        )
     )
 
     async with session_factory() as session:
@@ -379,7 +367,7 @@ async def test_planner_api_requirement_warnings_set_warning_status(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天"},
@@ -395,14 +383,9 @@ async def test_planner_api_requirement_warnings_set_warning_status(
 @pytest.mark.anyio
 async def test_planner_api_failure_leaves_no_half_exchange(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(side_effect=LlmProviderError("provider failed")),
+    graph = FakePlannerGraph(
+        error=LlmProviderError("provider failed"),
     )
 
     async with session_factory() as session:
@@ -411,7 +394,7 @@ async def test_planner_api_failure_leaves_no_half_exchange(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天"},
@@ -442,15 +425,8 @@ async def test_planner_api_failure_leaves_no_half_exchange(
 @pytest.mark.anyio
 async def test_planner_api_maps_run_timeout_and_persists_failed_run(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.planner import service as planner_service
-
-    monkeypatch.setattr(
-        planner_service.travel_planner_graph,
-        "ainvoke",
-        AsyncMock(side_effect=TimeoutError()),
-    )
+    graph = FakePlannerGraph(error=TimeoutError())
 
     async with session_factory() as session:
         user = make_user()
@@ -458,7 +434,7 @@ async def test_planner_api_maps_run_timeout_and_persists_failed_run(
         session.add_all([user, conversation])
         await session.commit()
 
-    async with make_client(session_factory, user_id=user.id) as client:
+    async with make_client(session_factory, user_id=user.id, graph=graph) as client:
         response = await client.post(
             f"/api/v1/conversations/{conversation.id}/messages",
             json={"content": "杭州两天"},
