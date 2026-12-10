@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -5,6 +6,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agent.trace import AgentRunTrace
 from app.core.config import settings
+from app.core.langsmith import configure_langsmith
 from app.llm_langchain.errors import LangChainNotConfiguredError
 from app.llm_langchain.factory import create_chat_runtime
 from app.planner.config import planner_settings
@@ -14,13 +16,16 @@ from app.planner.state import TravelState
 
 
 async def execute_travel_planner(state: TravelState) -> dict[str, object]:
-    chat_runtime = await create_chat_runtime()
-    if chat_runtime is None:
-        raise LangChainNotConfiguredError(
-            "The configured LLM provider has no API key for LangGraph Studio."
-        )
+    langsmith_runtime = configure_langsmith(settings)
+    chat_runtime = None
 
     try:
+        chat_runtime = await create_chat_runtime()
+        if chat_runtime is None:
+            raise LangChainNotConfiguredError(
+                "The configured LLM provider has no API key for LangGraph Studio."
+            )
+
         planner_settings.validate_provider_output_limit(chat_runtime.max_output_tokens)
         zone = ZoneInfo(settings.app_timezone)
         context = PlannerContext(
@@ -30,14 +35,23 @@ async def execute_travel_planner(state: TravelState) -> dict[str, object]:
             timezone=settings.app_timezone,
             trace=AgentRunTrace(),
             planner_settings=planner_settings,
+            user_id=uuid.UUID(int=0),
+            max_output_tokens=chat_runtime.max_output_tokens,
+            max_context_chars=settings.chat_context_max_chars,
             max_total_tokens=settings.agent_max_total_tokens,
         )
         return await travel_planner_graph.ainvoke(
             state,
+            config={
+                "run_name": "travel-planner-studio",
+                "tags": ["travel-planner", "studio"],
+            },
             context=context,
         )
     finally:
-        await chat_runtime.aclose()
+        if chat_runtime is not None:
+            await chat_runtime.aclose()
+        await langsmith_runtime.aclose()
 
 
 def build_studio_graph():

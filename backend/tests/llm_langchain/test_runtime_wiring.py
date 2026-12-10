@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +7,20 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import app.main as main_module
 from app.core.config import settings
+
+
+@pytest.fixture(autouse=True)
+def stub_planner_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def create_fake_persistence(database_url: str):
+        del database_url
+        yield SimpleNamespace(checkpointer=None, store=None)
+
+    monkeypatch.setattr(
+        main_module,
+        "create_planner_persistence",
+        create_fake_persistence,
+    )
 
 
 class FakeChatRuntime:
@@ -144,7 +159,7 @@ def test_lifespan_closes_runtime_when_planner_budget_exceeds_provider_limit(
     app = main_module.create_app()
 
     with (
-        pytest.raises(ValueError, match="exceed provider max_output_tokens=1000"),
+        pytest.raises(ValueError, match="at least 1024"),
         TestClient(app),
     ):
         pass

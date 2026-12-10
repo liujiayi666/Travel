@@ -2,6 +2,7 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Self
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -96,6 +97,41 @@ class Settings(BaseSettings):
     llm_input_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     llm_output_cost_per_million_usd: Decimal | None = Field(default=None, ge=0)
     agent_max_tool_calls_per_step: int = Field(default=4, ge=1, le=8)
+
+    langsmith_tracing: bool = False
+    langsmith_endpoint: str = "https://apac.api.smith.langchain.com"
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = Field(default="travel-assistant", min_length=1)
+    langsmith_workspace_id: str | None = None
+
+    @property
+    def has_langsmith_api_key(self) -> bool:
+        if self.langsmith_api_key is None:
+            return False
+        value = self.langsmith_api_key.get_secret_value().strip()
+        return bool(value) and not (value.startswith("<") and value.endswith(">"))
+
+    @model_validator(mode="after")
+    def validate_langsmith_configuration(self) -> Self:
+        if self.langsmith_tracing and not self.has_langsmith_api_key:
+            raise ValueError("LANGSMITH_API_KEY is required when LANGSMITH_TRACING=true")
+        return self
+
+    @field_validator("langsmith_endpoint")
+    @classmethod
+    def normalize_langsmith_endpoint(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if not parts.scheme or not parts.netloc:
+            raise ValueError("LANGSMITH_ENDPOINT must be an absolute URL")
+        return urlunsplit(
+            (
+                parts.scheme.lower(),
+                parts.netloc.lower(),
+                parts.path,
+                parts.query,
+                parts.fragment,
+            )
+        )
 
     @model_validator(mode="after")
     def validate_llm_fallback(self) -> Self:
