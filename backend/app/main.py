@@ -5,6 +5,8 @@ from fastapi import FastAPI
 
 from app.agent.tools.dependencies import create_tool_runtime
 from app.api.router import register_routers
+from app.concierge.graph import build_concierge_graph
+from app.concierge.persistence import create_concierge_persistence
 from app.core.config import settings
 from app.core.db import check_database
 from app.core.exception_handler import register_exception_handlers
@@ -24,6 +26,8 @@ async def lifespan(app: FastAPI):
         langchain_runtime = await create_chat_runtime()
         planner_graph = None
         planner_store = None
+        concierge_graph = None
+        concierge_store = None
 
         if langchain_runtime is not None:
             stack.push_async_callback(langchain_runtime.aclose)
@@ -38,10 +42,21 @@ async def lifespan(app: FastAPI):
                 store=planner_store,
             )
 
+            concierge_persistence = await stack.enter_async_context(
+                create_concierge_persistence(settings.database_url)
+            )
+            concierge_store = concierge_persistence.store
+            concierge_graph = build_concierge_graph(
+                checkpointer=concierge_persistence.checkpointer,
+                store=concierge_store,
+            )
+
         app.state.langchain_runtime = langchain_runtime
         app.state.langsmith_runtime = langsmith_runtime
         app.state.travel_planner_graph = planner_graph
         app.state.planner_store = planner_store
+        app.state.concierge_graph = concierge_graph
+        app.state.concierge_store = concierge_store
 
         tool_runtime = await create_tool_runtime()
         stack.push_async_callback(tool_runtime.client.aclose)
@@ -59,6 +74,8 @@ def create_app() -> FastAPI:
     app.state.travel_planner_graph = None
     app.state.planner_store = None
     app.state.tool_runtime = None
+    app.state.concierge_graph = None
+    app.state.concierge_store = None
 
     register_exception_handlers(app)
     register_routers(app)
