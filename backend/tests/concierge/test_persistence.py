@@ -5,6 +5,11 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.concierge.graph import build_concierge_graph
+from app.concierge.memory import (
+    TravelFacts,
+    load_travel_profile,
+    save_travel_facts,
+)
 from app.concierge.persistence import (
     create_concierge_persistence,
     normalize_postgres_dsn,
@@ -62,17 +67,18 @@ async def test_postgres_checkpointer_restores_history_after_reconnect() -> None:
 @pytest.mark.anyio
 async def test_postgres_store_keeps_user_memory_after_reconnect() -> None:
     user_id = uuid.uuid4()
-    namespace = ("users", str(user_id), "travel_preferences")
 
     async with create_concierge_persistence(settings.database_url) as persistence:
-        await persistence.store.aput(
-            namespace,
-            "travel_preference",
-            {"value": "喜欢自然风光。"},
+        await save_travel_facts(
+            persistence.store,
+            user_id=user_id,
+            facts=TravelFacts(travelers=3),
         )
 
     async with create_concierge_persistence(settings.database_url) as persistence:
-        item = await persistence.store.aget(namespace, "travel_preference")
+        profile = await load_travel_profile(
+            persistence.store,
+            user_id=user_id,
+        )
 
-    assert item is not None
-    assert item.value["value"] == "喜欢自然风光。"
+    assert profile.facts.travelers == 3

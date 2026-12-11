@@ -1,6 +1,8 @@
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentRun
@@ -10,6 +12,7 @@ from app.conversations.service import (
     prepare_conversation_run,
     release_conversation_lease_safely,
 )
+from app.core.config import settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,10 @@ async def prepare_concierge_run(
     )
 
     try:
+        await _expire_stale_running_runs(
+            session,
+            conversation_id=conversation_id,
+        )
         agent_run = await create_agent_run(
             session,
             user_id=user_id,
@@ -58,3 +65,32 @@ async def prepare_concierge_run(
         user_message_id=uuid.uuid4(),
         assistant_message_id=uuid.uuid4(),
     )
+
+
+async def _expire_stale_running_runs(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+) -> None:
+    now = datetime.now(UTC)
+    stale_before = now - timedelta(seconds=settings.agent_run_timeout)
+    stale_runs = (
+        await session.scalars(
+            select(AgentRun)
+            .where(
+                AgentRun.conversation_id == conversation_id,
+                AgentRun.status == "running",
+                AgentRun.started_at < stale_before,
+            )
+            .with_for_update()
+        )
+    ).all()
+
+    for run in stale_runs:
+        run.status = "failed"
+        run.failure_code = "run_interrupted"
+        run.finished_at = now
+        run.duration_ms = max(
+            0,
+            round((now - run.started_at).total_seconds() * 1000),
+        )

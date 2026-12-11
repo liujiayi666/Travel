@@ -33,6 +33,7 @@ from app.agent.trace import AgentRunTrace
 from app.concierge.context import ConciergeContext
 from app.concierge.service import ActiveConciergeRun
 from app.concierge.state import ConciergeState
+from app.concierge.tools import CONCIERGE_TOOLS
 from app.conversations.models import Message
 from app.conversations.service import (
     failure_code,
@@ -43,7 +44,7 @@ from app.conversations.service import (
     release_conversation_lease_safely,
 )
 from app.core.config import settings
-from app.llm_langchain.factory import ChatRuntime
+from app.llm_langchain.factory import ChatRuntime, structured_output_config
 
 logger = logging.getLogger(__name__)
 
@@ -191,11 +192,17 @@ async def stream_concierge_ag_ui(
     prepared = concierge_prepared_run.prepared
     assistant_message_id = concierge_prepared_run.assistant_message_id
     user_message_id = concierge_prepared_run.user_message_id
+    structured_output = structured_output_config(chat_runtime.provider)
+
     config = _run_config(user_id=user_id, client_thread_id=client_thread_id, run_id=run_id)
     context = ConciergeContext(
         chat_model=chat_model,
         user_id=user_id,
         assistant_message_id=assistant_message_id,
+        memory_extraction_enabled=True,
+        structured_output_method=structured_output.method,
+        structured_output_strict=structured_output.strict,
+        tools=CONCIERGE_TOOLS,
     )
 
     stream_message_id = str(assistant_message_id)
@@ -224,30 +231,31 @@ async def stream_concierge_ag_ui(
             current_message=current_message,
         )
 
-        async for chunk, _metadata in graph.astream(
-            input=graph_input,
-            config=config,
-            context=context,
-            stream_mode="messages",
-        ):
-            if not isinstance(chunk, AIMessageChunk):
-                continue
-            delta = _chunk_text(chunk)
-            if not delta:
-                continue
+        async with asyncio.timeout(settings.agent_run_timeout):
+            async for chunk, _metadata in graph.astream(
+                input=graph_input,
+                config=config,
+                context=context,
+                stream_mode="messages",
+            ):
+                if not isinstance(chunk, AIMessageChunk):
+                    continue
+                delta = _chunk_text(chunk)
+                if not delta:
+                    continue
 
-            if not message_started:
-                yield TextMessageStartEvent(
+                if not message_started:
+                    yield TextMessageStartEvent(
+                        message_id=stream_message_id,
+                        role="assistant",
+                    )
+                    message_started = True
+
+                text_emitted = True
+                yield TextMessageContentEvent(
                     message_id=stream_message_id,
-                    role="assistant",
+                    delta=delta,
                 )
-                message_started = True
-
-            text_emitted = True
-            yield TextMessageContentEvent(
-                message_id=stream_message_id,
-                delta=delta,
-            )
 
         snapshot = await graph.aget_state(config)
         values = snapshot.values or {}
@@ -347,6 +355,35 @@ async def stream_concierge_ag_ui(
             estimated_cost_usd=None,
         )
         raise
+
+    except TimeoutError:
+        duration_ms = max(
+            0,
+            round((time.perf_counter() - started) * 1000),
+        )
+        await persist_failed_run_safely(
+            session,
+            agent_run_id=agent_run.id,
+            failure_code_value="agent_timeout",
+            trace=trace,
+            duration_ms=duration_ms,
+            estimated_cost_usd=None,
+        )
+        logger.warning(
+            "concierge_run.timeout",
+            extra={
+                "run_id": input_data.run_id,
+                "conversation_id": str(conversation_id),
+                "agent_run_id": str(agent_run.id),
+                "duration_ms": duration_ms,
+            },
+        )
+        if message_started:
+            yield TextMessageEndEvent(message_id=stream_message_id)
+        yield RunErrorEvent(
+            code="concierge_timeout",
+            message="The concierge request timed out.",
+        )
 
     except Exception as exc:
         duration_ms = max(

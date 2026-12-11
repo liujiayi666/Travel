@@ -81,6 +81,77 @@
 | 51 | 2026-12-04 | 完成 G4 验收：逐日规划、Python 组装、单日/全局校验、有限定向修复、Provider 预算预检与显式配置来源；commit `7eeb052` |
 | 52 | 2026-12-07 | 路线确认：采用“手写建立心智模型 → 框架替换通用基础设施 → 永久保留业务与安全边界”；首个候选为隔离验证 LangChain Responses Provider adapter，通过后再逐步替换，不一次性重写 Planner |
 | 53 | 2026-12-08 | 完成 G4.5 验收：LangChain-native Responses/工具/结构化/流式、DeepSeek/GLM 双 smoke、安全流式重试、预算与配置回归；commit `f0ffa24` |
+| 54 | 2026-12-11 | 新开独立 Travel Concierge Agent 学习线：完成多轮 Checkpointer、Store 偏好、AG-UI Token SSE、Conversation/Message 持久化、AgentRun 生命周期、Checkpoint/DB 游标对账和数据库 Message ID；Phase 2 Step 2.1 结构化 Memory 测试已进入红灯阶段 |
+| 55 | 2026-12-11 | 完成 Phase 2.1—2.3：三段式 TravelProfile、结构化 Patch、自动 Memory 提取、Memory Candidate 与相关字段检索；饮食偏好的稳定 ID、冲突覆盖、删除和过敏规则延期，主线进入 Context Compression |
+| 56 | 2026-12-11 | 完成 Phase 2.4：使用 LangChain `SummarizationMiddleware` 压缩上下文，验证摘要消息、最近消息保留、下一轮摘要恢复和阈值以下不调用摘要；主线进入 Phase 3 Function Calling |
+
+## Travel Concierge Agent（独立学习线）
+
+> 基线：从 `origin/main` 的 `09e1eff` 创建 `feat/concierge-agent`。该学习线与现有 Planner 的数据与代码边界隔离，仅复用认证、Conversation、LLM Provider 和基础设施。
+
+### 已完成
+
+- Step 1.1 State：`messages + add_messages`，验证追加与同 ID 替换。
+- Step 1.2 Node/Graph/Runtime：`ConciergeContext`、单 `respond` Node、`START → respond → END`。
+- Step 1.3 多轮消息：同一 Thread 只传新消息，模型收到完整历史。
+- Step 1.4 Checkpointer：InMemory 与 PostgreSQL 均验证；相同 Thread 恢复，不同 Thread 隔离。
+- Step 1.5 Store 基础版：按 `user_id` 隔离，跨 Thread 共享偏好，PostgreSQL Store 重连恢复。
+- Step 1.6 整体集成：将 Concierge Graph 接入 FastAPI lifespan，并保留独立 Store/Checkpointer。
+- 提前完成 AG-UI Streaming：`stream_mode="messages"`、`AIMessageChunk`、文本生命周期事件和 SSE。
+- Conversation 所有权与 lease：处理 404、409、422，失败和取消均释放 lease。
+- AgentRun 生命周期：成功 completed、失败 failed、取消 cancelled。
+- Message 持久化：数据库为产品消息事实来源，成功轮次原子写入 user/assistant。
+- Checkpoint/数据库对账：`last_persisted_message_id` 游标；陈旧 Checkpoint 从数据库最近历史重建。
+- Message ID 一致：流式事件、AgentRun 关联和最终 Snapshot 均使用数据库 Message ID。
+- Snapshot 后置失败处理：数据库已提交时跳过 Snapshot，但保持 completed 和 `RUN_FINISHED`。
+
+阶段验收证据：结构化 Memory 改动前，`tests/concierge` 为 33 passed，Pyright 0 errors，Ruff 通过。
+
+### Phase 2.1—2.3 已完成
+
+- 三段式 `TravelProfile`：`preferences / facts / history`。
+- 版本化 Store namespace：`("users", user_id, "travel_profile", "v1")`。
+- 结构化 `TravelProfilePatch`：新增偏好、覆盖事实、追加历史。
+- 确定性 Patch 合并：列表去重、分区独立写入、用户隔离。
+- 自动 Memory 提取：最新用户消息经 Structured Output 生成 Patch。
+- Memory 提取失败降级：不阻断正常聊天。
+- Memory Candidate：把非空画像字段转换成稳定 Candidate ID。
+- 相关 Memory 检索：LLM 只选择 Candidate ID，Python 校验并过滤。
+- 最终 Memory Context：只注入当前问题相关字段，而不是完整画像。
+
+### Deferred TODO：Memory Update 与冲突处理
+
+当前 Patch 只支持新增和标量覆盖，以下能力暂缓，不阻塞主线：
+
+- 饮食限制与食物偏好分离。
+- 稳定 food key，例如 `cilantro`、`spicy_food`。
+- `remove_*` / `replace_*` Patch 操作。
+- 新旧偏好冲突时“最近明确表达优先”。
+- 过敏等约束不能被普通 `like` 偏好静默覆盖。
+- 不存在的删除 ID 必须拒绝或安全忽略。
+- `home_country / home_region / home_city` 等地点层级规范化。
+
+恢复该 TODO 时，必须先设计冲突规则和测试，再允许自动删除或覆盖敏感事实。
+
+### Phase 2.4 已完成
+
+- 使用 LangChain `SummarizationMiddleware`，不自建摘要 Node。
+- 通过 `create_agent` 接入模型调用和中间件。
+- 超过消息阈值时生成 summary HumanMessage。
+- summary 使用 `lc_source="summarization"` 标记。
+- 保留最近消息，压缩后的 messages 写回外层 Checkpoint State。
+- 下一轮继续使用该摘要。
+- 阈值以下不执行摘要调用。
+
+### 后续阶段
+
+- Phase 3.1：Function Calling 基础闭环。
+- Phase 3.2：Tool 与 Graph/Agent 集成。
+- Phase 3.3：天气、地点和景点旅行工具。
+- Phase 3.4：Tool 参数、超时、异常和可信结果。
+- Phase 4：多 Node、条件路由、有限循环与 HITL。
+- Phase 5 剩余：Tool/Reasoning/Interrupt AG-UI 事件、结构化旅行输出。
+- Phase 6：完整 Trace 验证、Debug 和旅行咨询 Eval。
 
 ## 易错本
 

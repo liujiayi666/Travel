@@ -20,6 +20,14 @@ class RecordingChatModel(SimpleChatModel):
     seen_messages: list[tuple[BaseMessage, ...]] = Field(default_factory=list)
     response_text: str = "九州适合偏好自然风光、节奏舒缓的旅行。"
 
+    def bind_tools(
+        self,
+        tools,
+        **kwargs: Any,
+    ) -> Any:
+        del tools, kwargs
+        return self
+
     def _call(
         self,
         messages: list[BaseMessage],
@@ -44,6 +52,8 @@ def make_context(
     return ConciergeContext(
         chat_model=model,
         user_id=user_id,
+        memory_extraction_enabled=False,
+        memory_retrieval_enabled=False,
     )
 
 

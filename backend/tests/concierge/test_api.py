@@ -2,6 +2,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -245,3 +246,53 @@ async def test_concierge_api_returns_409_when_conversation_is_leased(
 
     assert response.status_code == 409
     assert graph.inputs == []
+
+
+@pytest.mark.anyio
+async def test_preparing_new_run_expires_stale_running_agent_run(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    stale_run_id = uuid.uuid4()
+    started_at = datetime.now(UTC) - timedelta(seconds=settings.agent_run_timeout + 1)
+
+    async with concierge_db.session_factory() as session:
+        stale_run = AgentRun(
+            id=stale_run_id,
+            user_id=concierge_db.user_id,
+            conversation_id=concierge_db.conversation_id,
+            provider_name="deepseek",
+            model="recording-chat-model",
+            status="running",
+            started_at=started_at,
+            step_count=0,
+            input_tokens=0,
+            output_tokens=0,
+        )
+        session.add(stale_run)
+        await session.commit()
+
+    async with concierge_db.session_factory() as session:
+        active = await prepare_concierge_run(
+            session,
+            user_id=concierge_db.user_id,
+            conversation_id=concierge_db.conversation_id,
+            content="新请求",
+            provider_name="deepseek",
+            model="recording-chat-model",
+        )
+
+    try:
+        async with concierge_db.session_factory() as session:
+            stale_run = await session.get(AgentRun, stale_run_id)
+
+        assert stale_run is not None
+        assert stale_run.status == "failed"
+        assert stale_run.failure_code == "run_interrupted"
+        assert stale_run.finished_at is not None
+    finally:
+        async with concierge_db.session_factory() as session:
+            await release_conversation_lease_safely(
+                session,
+                conversation_id=concierge_db.conversation_id,
+                lease_token=active.prepared.lease_token,
+            )

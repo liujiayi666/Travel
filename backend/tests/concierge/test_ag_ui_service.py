@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from ag_ui.core import (
@@ -17,7 +17,7 @@ from ag_ui.core import (
     UserMessage,
 )
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
@@ -31,6 +31,7 @@ from app.concierge.ag_ui_service import (
 from app.concierge.graph import build_concierge_graph
 from app.concierge.service import prepare_concierge_run
 from app.conversations.models import Conversation, Message
+from app.core.config import settings
 from app.llm_langchain.factory import ChatRuntime
 from tests.concierge.conftest import ConciergeTestDatabase
 from tests.concierge.support import FakeConciergeGraph
@@ -58,6 +59,18 @@ def make_chat_runtime(model) -> ChatRuntime:
             max_output_tokens=8192,
         ),
     )
+
+
+class HangingConciergeGraph:
+    async def aget_state(self, config: RunnableConfig):
+        del config
+        return SimpleNamespace(values={})
+
+    async def astream(self, *args, **kwargs):
+        del args, kwargs
+        while True:
+            await asyncio.sleep(0.01)
+            yield AIMessageChunk(content=""), {}
 
 
 async def prepare_active(
@@ -279,7 +292,12 @@ async def test_stream_falls_back_to_final_message_once(
 async def test_real_graph_streams_through_ag_ui(
     concierge_db: ConciergeTestDatabase,
 ) -> None:
-    model = GenericFakeChatModel(
+    class ToolBindableGenericFakeChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs: Any) -> Any:
+            del tools, kwargs
+            return self
+
+    model = ToolBindableGenericFakeChatModel(
         messages=iter([AIMessage(content="推荐九州。")]),
     )
     graph = build_concierge_graph(checkpointer=InMemorySaver())
@@ -479,3 +497,46 @@ async def test_snapshot_failure_after_commit_keeps_run_successful(
     assert conversation is not None
     assert conversation.processing_token is None
     assert [message.role for message in messages] == ["user", "assistant"]
+
+
+@pytest.mark.anyio
+async def test_concierge_timeout_marks_run_failed_and_releases_lease(
+    concierge_db: ConciergeTestDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, active = await prepare_active(
+        concierge_db,
+        content="这条请求会一直挂起。",
+    )
+    monkeypatch.setattr(settings, "agent_run_timeout", 0.05)
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, HangingConciergeGraph()),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    async with concierge_db.session_factory() as verify_session:
+        agent_run = await verify_session.get(AgentRun, active.agent_run.id)
+        conversation = await verify_session.get(Conversation, concierge_db.conversation_id)
+
+    assert [event.type for event in events] == [
+        EventType.RUN_STARTED,
+        EventType.RUN_ERROR,
+    ]
+    error_event = events[-1]
+    assert isinstance(error_event, RunErrorEvent)
+    assert error_event.code == "concierge_timeout"
+    assert agent_run is not None
+    assert agent_run.status == "failed"
+    assert agent_run.failure_code == "agent_timeout"
+    assert conversation is not None
+    assert conversation.processing_token is None
