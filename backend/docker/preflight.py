@@ -10,21 +10,18 @@ if str(BACKEND_ROOT) not in sys.path:
 
 def main() -> int:
     try:
-        from app.agent.tools.dependencies import create_mcp_server_configs
         from app.core.config import settings
+        from app.infrastructure.mcp.client import build_mcp_config
 
-        servers = create_mcp_server_configs(app_settings=settings)
-    except (OSError, ValueError) as exc:
+        mcp_config = build_mcp_config(settings)
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"Runtime configuration is invalid: {exc}", file=sys.stderr)
-        if "MCP environment variable is not configured" in str(exc):
-            print(
-                "Add the missing variable to the deployment .env file before redeploying.",
-                file=sys.stderr,
-            )
         return 1
 
     print(
-        f"Runtime configuration valid: provider={settings.llm_provider}, mcp_servers={len(servers)}"
+        "Runtime configuration valid: "
+        f"provider={settings.llm_provider}, "
+        f"mcp_servers={len(mcp_config['mcpServers'])}"
     )
     return 0
 

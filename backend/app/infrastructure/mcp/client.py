@@ -1,5 +1,6 @@
 import os
 import shutil
+from pathlib import Path
 from typing import Any
 
 from fastmcp.client.group import ClientGroup
@@ -8,12 +9,14 @@ from langchain_core.tools import BaseTool
 
 from app.core.config import Settings, settings
 
+BACKEND_ROOT = Path(__file__).resolve().parents[3]
 CONCIERGE_MCP_ALLOWED_TOOLS = frozenset(
     {
         "amap_maps_text_search",
         "amap_maps_search_detail",
     }
 )
+MCP_RUNTIME_DIR = BACKEND_ROOT / "mcp-runtime" / "npm"
 
 
 def build_mcp_env(api_key: str) -> dict[str, str]:
@@ -54,6 +57,7 @@ def build_mcp_config(config: Settings) -> dict[str, Any]:
                 "-y",
                 "@amap/amap-maps-mcp-server",
             ],
+            "cwd": str(MCP_RUNTIME_DIR),
             "env": build_mcp_env(config.amap_maps_api_key.get_secret_value()),
         }
 

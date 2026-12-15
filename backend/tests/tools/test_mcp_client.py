@@ -29,6 +29,7 @@ def test_build_mcp_config_uses_official_npx_entrypoint(
         "-y",
         "@amap/amap-maps-mcp-server",
     ]
+    assert server["cwd"] == str(mcp_client.MCP_RUNTIME_DIR)
     assert server["env"]["AMAP_MAPS_API_KEY"] == "test-amap-key"
     assert all("node_modules" not in argument for argument in server["args"])
 
