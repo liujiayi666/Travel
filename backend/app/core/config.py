@@ -71,12 +71,6 @@ class Settings(BaseSettings):
     tool_max_attempts: int = Field(default=3, ge=1, le=5)
     tool_retry_base_delay: float = Field(default=0.2, gt=0, le=5)
 
-    mcp_timeout: float = Field(default=10.0, gt=0)
-    mcp_max_tool_pages: int = Field(default=10, ge=1, le=50)
-    mcp_max_tools: int = Field(default=20, ge=1, le=100)
-    mcp_max_remote_servers: int = Field(default=4, ge=1, le=8)
-    mcp_max_total_tools: int = Field(default=20, ge=1, le=100)
-
     agent_run_timeout: float = Field(default=60.0, gt=0)
     agent_max_total_tokens: int = Field(default=30_000, gt=0)
 
@@ -88,6 +82,8 @@ class Settings(BaseSettings):
     langsmith_api_key: SecretStr | None = None
     langsmith_project: str = Field(default="travel-assistant", min_length=1)
     langsmith_workspace_id: str | None = None
+
+    amap_maps_api_key: SecretStr | None = None
 
     @property
     def has_langsmith_api_key(self) -> bool:
@@ -159,8 +155,6 @@ class Settings(BaseSettings):
     def validate_timeout_layers(self) -> Self:
         if self.tool_timeout <= self.tool_request_timeout:
             raise ValueError("tool_timeout must be greater than tool_request_timeout")
-        if self.mcp_timeout > self.tool_timeout:
-            raise ValueError("mcp_timeout must not exceed tool_timeout")
 
         retry_wait_seconds = self.tool_retry_base_delay * (2 ** (self.tool_max_attempts - 1) - 1)
         single_phase_budget = (

@@ -15,22 +15,18 @@ dependencies = [
     "email-validator>=2.3.0",
     "openai>=3.42.1",
     "httpx>=0.28",
-    "mcp>=2.3.0",
-    "jsonschema>=4.26",
-    "httpx2>=2.16",
-    "pyyaml>=6.0.3",
     "langgraph>=1.2.25",
     "langgraph-checkpoint-postgres>=3.2.1",
     "langchain-openai>=1.8.8",
     "langchain-core>=1.9.0",
     "langsmith>=0.16.7",
     "ag-ui-langgraph==0.1.0",
+    "langchain[mcp]>=1.4.0",
 ]
 
 [dependency-groups]
 dev = [
     "langgraph-cli[inmem]>=0.4.45",
-    "mcp[cli]>=2.3.0",
     "pyright>=1.1.400",
     "pytest>=8",
     "ruff>=0.8",

@@ -1,10 +1,13 @@
 {
-    "python_version": "3.12",
-    "dependencies": [
-        "."
-    ],
-    "graphs": {
+  "python_version": "3.12",
+  "dependencies": [
+    "."
+  ],
+  "env": ".env",
+  "graphs": {
     "travel_planner": "./app/planner/graph.py:travel_planner_graph",
-    "travel_planner_studio": "./app/planner/studio.py:studio_travel_planner_runner"
-    }
+    "travel_planner_studio": "./app/planner/studio.py:studio_travel_planner_runner",
+    "concierge": "./app/concierge/graph.py:concierge_graph",
+    "concierge_studio": "./app/concierge/studio.py:studio_concierge_runner"
+  }
 }

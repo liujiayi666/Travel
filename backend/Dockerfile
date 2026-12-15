@@ -32,8 +32,14 @@ WORKDIR /app
 
 # The Python slim image already includes libstdc++6, which the copied Node binary needs.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 
-RUN node --version
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+RUN node --version \
+    && npm --version \
+    && npx --version
 
 RUN pip install uv==0.13.4
 

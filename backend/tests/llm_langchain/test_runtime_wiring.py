@@ -37,8 +37,12 @@ class FakeChatRuntime:
 
 class FakeToolRuntime:
     def __init__(self, close_order: list[str]) -> None:
-        self.client = SimpleNamespace(aclose=lambda: _record("tool_client", close_order))
-        self.mcp_manager = SimpleNamespace(aclose=lambda: _record("mcp_manager", close_order))
+        self.http_client = SimpleNamespace(
+            aclose=lambda: _record("tool_http_client", close_order),
+        )
+        self.places_provider = SimpleNamespace()
+        self.weather_provider = SimpleNamespace()
+        self.mcp_tools = ()
 
 
 async def _record(label: str, close_order: list[str]) -> None:
@@ -65,7 +69,7 @@ def test_lifespan_exposes_and_closes_primary_langchain_runtime(
     )
     monkeypatch.setattr(
         main_module,
-        "create_tool_runtime",
+        "create_travel_tool_runtime",
         create_fake_tool_runtime,
     )
 
@@ -74,9 +78,15 @@ def test_lifespan_exposes_and_closes_primary_langchain_runtime(
     with TestClient(app):
         assert app.state.langchain_runtime is runtime
         assert app.state.tool_runtime is tool_runtime
+        assert app.state.concierge_places_provider is tool_runtime.places_provider
+        assert app.state.concierge_weather_provider is tool_runtime.weather_provider
+        assert app.state.concierge_mcp_tools is tool_runtime.mcp_tools
 
     assert runtime.closed is True
-    assert close_order == ["mcp_manager", "tool_client", "langchain_runtime"]
+    assert close_order == [
+        "tool_http_client",
+        "langchain_runtime",
+    ]
 
 
 def test_lifespan_allows_unconfigured_langchain_runtime(
@@ -97,7 +107,7 @@ def test_lifespan_allows_unconfigured_langchain_runtime(
     )
     monkeypatch.setattr(
         main_module,
-        "create_tool_runtime",
+        "create_travel_tool_runtime",
         create_fake_tool_runtime,
     )
 
@@ -151,7 +161,11 @@ def test_lifespan_closes_langchain_runtime_when_tool_startup_fails(
         "create_chat_runtime",
         create_fake_chat_runtime,
     )
-    monkeypatch.setattr(main_module, "create_tool_runtime", fail_tool_runtime)
+    monkeypatch.setattr(
+        main_module,
+        "create_travel_tool_runtime",
+        fail_tool_runtime,
+    )
 
     app = main_module.create_app()
 

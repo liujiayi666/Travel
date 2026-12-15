@@ -2,9 +2,10 @@
   "mcpServers": {
     "amap": {
       "type": "stdio",
-      "command": "node",
+      "command": "npx",
       "args": [
-        "backend/mcp-runtime/npm/node_modules/@amap/amap-maps-mcp-server/build/index.js"
+        "-y",
+        "@amap/amap-maps-mcp-server"
       ],
       "env": {
         "AMAP_MAPS_API_KEY": "replace-with-real-amap-key"

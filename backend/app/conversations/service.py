@@ -195,6 +195,8 @@ async def _persist_exchange(
     lease_token: uuid.UUID,
     content: str,
     assistant_content: str,
+    user_message_id: uuid.UUID | None = None,
+    assistant_message_id: uuid.UUID | None = None,
     agent_run_id: uuid.UUID | None = None,
     trace: AgentRunTrace | None = None,
     duration_ms: int | None = None,
@@ -224,12 +226,14 @@ async def _persist_exchange(
     )
 
     user_message = Message(
+        id=user_message_id or uuid.uuid4(),
         conversation_id=conversation.id,
         role="user",
         content=content,
         created_at=user_created_at,
     )
     assistant_message = Message(
+        id=assistant_message_id or uuid.uuid4(),
         conversation_id=conversation.id,
         role="assistant",
         content=assistant_content,
@@ -452,6 +456,8 @@ async def persist_exchange(
     lease_token: uuid.UUID,
     content: str,
     assistant_content: str,
+    user_message_id: uuid.UUID | None = None,
+    assistant_message_id: uuid.UUID | None = None,
     agent_run_id: uuid.UUID | None = None,
     trace: AgentRunTrace | None = None,
     duration_ms: int | None = None,
@@ -463,6 +469,8 @@ async def persist_exchange(
         lease_token=lease_token,
         content=content,
         assistant_content=assistant_content,
+        user_message_id=user_message_id,
+        assistant_message_id=assistant_message_id,
         agent_run_id=agent_run_id,
         trace=trace,
         duration_ms=duration_ms,
