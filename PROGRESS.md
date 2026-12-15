@@ -84,6 +84,8 @@
 | 54 | 2026-12-11 | 新开独立 Travel Concierge Agent 学习线：完成多轮 Checkpointer、Store 偏好、AG-UI Token SSE、Conversation/Message 持久化、AgentRun 生命周期、Checkpoint/DB 游标对账和数据库 Message ID；Phase 2 Step 2.1 结构化 Memory 测试已进入红灯阶段 |
 | 55 | 2026-12-11 | 完成 Phase 2.1—2.3：三段式 TravelProfile、结构化 Patch、自动 Memory 提取、Memory Candidate 与相关字段检索；饮食偏好的稳定 ID、冲突覆盖、删除和过敏规则延期，主线进入 Context Compression |
 | 56 | 2026-12-11 | 完成 Phase 2.4：使用 LangChain `SummarizationMiddleware` 压缩上下文，验证摘要消息、最近消息保留、下一轮摘要恢复和阈值以下不调用摘要；主线进入 Phase 3 Function Calling |
+| 57 | 2026-12-14 | 完成 Phase 3 Tool 主线：create_agent Tool Loop、手写 AG-UI Tool 生命周期、错误与调用限额、共享 `app/tools`、Open-Meteo 天气/地点 Provider、可信当前时间和真实 smoke；明确不接入 LangGraphAgent，继续维护手写 Adapter |
+| 58 | 2026-12-15 | 清理旧手写 MCP 与未注册的 attractions 原型；旧实现归档到 tag `archive/legacy-mcp-v1`，高德 MCP 改用官方 `langchain.mcp.MCPAdapter + ClientGroup`，并补充新运行时测试 |
 
 ## Travel Concierge Agent（独立学习线）
 
@@ -143,12 +145,29 @@
 - 下一轮继续使用该摘要。
 - 阈值以下不执行摘要调用。
 
+### Phase 3 已完成
+
+- Function Calling 使用 LangChain `create_agent`、`bind_tools` 和 ToolNode，不手写第二套 Agent Loop。
+- 手写 AG-UI Adapter 支持文本与 ToolCall 生命周期；`TOOL_CALL_START / ARGS / END / RESULT` 与数据库 assistant Message ID 保持独立。
+- Tool 参数错误由 ToolNode 转成可恢复 `ToolMessage`；未知异常 fail closed。
+- `RecoverableToolError` 只允许显式领域错误进入安全 ToolMessage。
+- `ModelCallLimitMiddleware` 与 `ToolCallLimitMiddleware` 使用 `exit_behavior="error"`；工具上限为最终回答保留一次模型调用。
+- 共享 Tool 位于 `app/tools/`：预算、地点、天气、错误和 registry。
+- Open-Meteo PlacesProvider 提供标准名称、坐标和时区；WeatherProvider 复用 PlacesProvider 后再查询 forecast。
+- `country_code` 已贯穿 `search_places`、`get_weather_forecast`、WeatherProvider 和 PlacesProvider；同名城市按 ISO 两位国家码过滤。
+- 旧手写 MCP Client/Manager/Adapter 已归档到 tag `archive/legacy-mcp-v1` 并从开发树移除；高德 MCP 改用官方 `langchain.mcp.MCPAdapter + ClientGroup + MCPConfig`，由服务端 allowlist 只暴露搜索与详情 Tool。
+- 天气 Provider 覆盖请求 timeout、整体 operation timeout、408/429/5xx 有限重试、非重试 4xx、非法 JSON 与响应长度校验。
+- ConciergeContext 注入服务端可信当前时间与 IANA 时区，相对日期不依赖模型记忆。
+- 真实 Open-Meteo smoke 成功：Fukuoka 解析为福岡市，返回 2026-12-20 最低 7.1°C、最高 10.5°C、降水概率 100%。
+- 明确决策：不迁移到 `LangGraphAgent`，继续使用现有手写 AG-UI Adapter；Reasoning、Interrupt、HITL 仅在真实需求出现时重新评估。
+- 当前工程证据：backend 273 passed（旧手写 MCP 测试已随归档移除）、Pyright 0 errors、Ruff 全通过。
+
 ### 后续阶段
 
-- Phase 3.1：Function Calling 基础闭环。
-- Phase 3.2：Tool 与 Graph/Agent 集成。
-- Phase 3.3：天气、地点和景点旅行工具。
-- Phase 3.4：Tool 参数、超时、异常和可信结果。
+- Phase 3.1：Function Calling 基础闭环 — ✓
+- Phase 3.2：Tool 与 Graph/Agent 集成 — ✓
+- Phase 3.3：天气、地点和景点旅行工具 — 天气、地点 ✓；景点后续
+- Phase 3.4：Tool 参数、超时、异常和可信结果 — ✓
 - Phase 4：多 Node、条件路由、有限循环与 HITL。
 - Phase 5 剩余：Tool/Reasoning/Interrupt AG-UI 事件、结构化旅行输出。
 - Phase 6：完整 Trace 验证、Debug 和旅行咨询 Eval。

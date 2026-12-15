@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -48,10 +49,14 @@ def make_context(
     model: RecordingChatModel,
     *,
     user_id: uuid.UUID = DEFAULT_USER_ID,
+    current_time: datetime | None = None,
+    timezone: str = "UTC",
 ) -> ConciergeContext:
     return ConciergeContext(
         chat_model=model,
         user_id=user_id,
+        current_time=current_time,
+        timezone=timezone,
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
     )
@@ -74,6 +79,28 @@ async def test_graph_appends_ai_message_and_injects_system_context() -> None:
     model_input = model.seen_messages[0]
     assert [message.type for message in model_input] == ["system", "human"]
     assert model_input[-1].content == "我想去日本看自然风光。"
+
+
+@pytest.mark.anyio
+async def test_graph_injects_trusted_current_time_in_configured_timezone() -> None:
+    model = RecordingChatModel()
+    graph = build_concierge_graph()
+
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="明天适合去哪里？")]},
+        context=make_context(
+            model,
+            current_time=datetime(2026, 12, 14, 10, 30, tzinfo=UTC),
+            timezone="Asia/Shanghai",
+        ),
+    )
+
+    system_message = model.seen_messages[-1][0]
+    assert system_message.type == "system"
+    assert "current_time: 2026-12-14T18:30:00+08:00" in str(
+        system_message.content,
+    )
+    assert "timezone: Asia/Shanghai" in str(system_message.content)
 
 
 @pytest.mark.anyio

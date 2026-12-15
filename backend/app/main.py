@@ -3,7 +3,6 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.agent.tools.dependencies import create_tool_runtime
 from app.api.router import register_routers
 from app.concierge.graph import build_concierge_graph
 from app.concierge.persistence import create_concierge_persistence
@@ -15,6 +14,7 @@ from app.llm_langchain.factory import create_chat_runtime
 from app.planner.config import planner_settings
 from app.planner.graph import build_travel_planner_graph
 from app.planner.persistence import create_planner_persistence
+from app.tools.dependencies import create_travel_tool_runtime
 
 
 @asynccontextmanager
@@ -58,11 +58,12 @@ async def lifespan(app: FastAPI):
         app.state.concierge_graph = concierge_graph
         app.state.concierge_store = concierge_store
 
-        tool_runtime = await create_tool_runtime()
-        stack.push_async_callback(tool_runtime.client.aclose)
-        stack.push_async_callback(tool_runtime.mcp_manager.aclose)
-
+        tool_runtime = await create_travel_tool_runtime()
+        stack.push_async_callback(tool_runtime.http_client.aclose)
         app.state.tool_runtime = tool_runtime
+        app.state.concierge_places_provider = tool_runtime.places_provider
+        app.state.concierge_weather_provider = tool_runtime.weather_provider
+        app.state.concierge_mcp_tools = tool_runtime.mcp_tools
 
         yield
 
@@ -76,6 +77,9 @@ def create_app() -> FastAPI:
     app.state.tool_runtime = None
     app.state.concierge_graph = None
     app.state.concierge_store = None
+    app.state.concierge_places_provider = None
+    app.state.concierge_weather_provider = None
+    app.state.concierge_mcp_tools = ()
 
     register_exception_handlers(app)
     register_routers(app)

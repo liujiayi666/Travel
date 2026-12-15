@@ -17,6 +17,7 @@ dist/
 .env.*.local
 deploy/env/*.env
 !deploy/env/*.env.example
+backend/config/mcp/*.local.json
 
 # claude local
 .claude/settings.local.json

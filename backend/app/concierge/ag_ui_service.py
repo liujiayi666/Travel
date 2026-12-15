@@ -1,8 +1,11 @@
 import asyncio
+import json
 import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, Sequence
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from ag_ui.core import (
     BaseEvent,
@@ -14,17 +17,29 @@ from ag_ui.core import (
     TextMessageContentEvent,
     TextMessageEndEvent,
     TextMessageStartEvent,
+    ToolCallArgsEvent,
+    ToolCallEndEvent,
+    ToolCallResultEvent,
+    ToolCallStartEvent,
 )
 from ag_ui.core import UserMessage as AGUIUserMessage
 from ag_ui_langgraph.utils import langchain_messages_to_agui
+from langchain.agents.middleware.model_call_limit import (
+    ModelCallLimitExceededError,
+)
+from langchain.agents.middleware.tool_call_limit import (
+    ToolCallLimitExceededError,
+)
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
     RemoveMessage,
+    ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +48,6 @@ from app.agent.trace import AgentRunTrace
 from app.concierge.context import ConciergeContext
 from app.concierge.service import ActiveConciergeRun
 from app.concierge.state import ConciergeState
-from app.concierge.tools import CONCIERGE_TOOLS
 from app.conversations.models import Message
 from app.conversations.service import (
     failure_code,
@@ -45,6 +59,9 @@ from app.conversations.service import (
 )
 from app.core.config import settings
 from app.llm_langchain.factory import ChatRuntime, structured_output_config
+from app.tools.places import PlacesProvider
+from app.tools.registry import CONCIERGE_TOOLS
+from app.tools.weather import WeatherProvider
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +135,16 @@ def _db_message_to_langchain(message: Message) -> BaseMessage:
     raise ValueError(f"Unsupported message role: {message.role}")
 
 
+def _concierge_failure_code(exc: Exception) -> str:
+    if isinstance(exc, ModelCallLimitExceededError):
+        return "agent_model_call_limit"
+
+    if isinstance(exc, ToolCallLimitExceededError):
+        return "agent_tool_call_limit"
+
+    return failure_code(exc)
+
+
 async def _load_db_snapshot_messages(
     session: AsyncSession,
     *,
@@ -137,6 +164,144 @@ async def _load_db_snapshot_messages(
 def _chunk_text(chunk: AIMessageChunk) -> str:
     text = chunk.text
     return str(text) if text else ""
+
+
+def _serialize_tool_args(args: object) -> str:
+    if isinstance(args, str):
+        return args
+    if args is None:
+        return ""
+    return json.dumps(
+        args,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _tool_stream_events(
+    message: BaseMessage,
+    *,
+    parent_message_id: str,
+    open_tool_calls: set[str],
+    tool_call_ids_by_index: dict[int, str],
+) -> list[BaseEvent]:
+    events: list[BaseEvent] = []
+
+    if isinstance(message, ToolMessage):
+        call_id = message.tool_call_id
+
+        if call_id not in open_tool_calls:
+            events.append(
+                ToolCallStartEvent(
+                    tool_call_id=call_id,
+                    tool_call_name=message.name or "tool",
+                    parent_message_id=parent_message_id,
+                )
+            )
+            open_tool_calls.add(call_id)
+        events.append(ToolCallEndEvent(tool_call_id=call_id))
+        open_tool_calls.discard(call_id)
+        events.append(
+            ToolCallResultEvent(
+                message_id=str(message.id or call_id),
+                tool_call_id=call_id,
+                content=_tool_result_text(message),
+                role="tool",
+                metadata={"status": message.status},
+            )
+        )
+        return events
+
+    if not isinstance(message, (AIMessage, AIMessageChunk)):
+        return events
+
+    tool_call_chunks = getattr(message, "tool_call_chunks", None) or ()
+
+    if tool_call_chunks:
+        for tool_call_chunk in tool_call_chunks:
+            index = tool_call_chunk.get("index")
+            chunk_id = tool_call_chunk.get("id")
+
+            if isinstance(index, int) and isinstance(chunk_id, str) and chunk_id:
+                tool_call_ids_by_index[index] = chunk_id
+
+            if isinstance(chunk_id, str) and chunk_id:
+                call_id: str | None = chunk_id
+            elif isinstance(index, int):
+                call_id = tool_call_ids_by_index.get(index)
+            else:
+                call_id = None
+
+            name = tool_call_chunk.get("name")
+            if (
+                call_id is not None
+                and isinstance(name, str)
+                and name
+                and call_id not in open_tool_calls
+            ):
+                events.append(
+                    ToolCallStartEvent(
+                        tool_call_id=call_id,
+                        tool_call_name=name,
+                        parent_message_id=parent_message_id,
+                    )
+                )
+                open_tool_calls.add(call_id)
+
+            args_delta = _serialize_tool_args(tool_call_chunk.get("args"))
+
+            if call_id is not None and call_id in open_tool_calls and args_delta:
+                events.append(
+                    ToolCallArgsEvent(
+                        tool_call_id=call_id,
+                        delta=args_delta,
+                    )
+                )
+
+        return events
+
+    if isinstance(message, AIMessage):
+        for tool_call in message.tool_calls:
+            call_id = tool_call.get("id")
+
+            if not isinstance(call_id, str) or not call_id:
+                continue
+
+            name = tool_call.get("name")
+
+            if call_id not in open_tool_calls:
+                events.append(
+                    ToolCallStartEvent(
+                        tool_call_id=call_id,
+                        tool_call_name=(name if isinstance(name, str) and name else "tool"),
+                        parent_message_id=parent_message_id,
+                    )
+                )
+                open_tool_calls.add(call_id)
+
+            args_delta = _serialize_tool_args(tool_call.get("args"))
+
+            if args_delta:
+                events.append(
+                    ToolCallArgsEvent(
+                        tool_call_id=call_id,
+                        delta=args_delta,
+                    )
+                )
+
+    return events
+
+
+def _tool_result_text(message: ToolMessage) -> str:
+    if message.status == "error":
+        return "Tool execution failed."
+    if isinstance(message.content, str):
+        return message.content
+    return json.dumps(
+        message.content,
+        ensure_ascii=False,
+        default=str,
+    )
 
 
 async def _build_graph_input(
@@ -183,6 +348,9 @@ async def stream_concierge_ag_ui(
     input_data: RunAgentInput,
     chat_runtime: ChatRuntime,
     concierge_prepared_run: ActiveConciergeRun,
+    places_provider: PlacesProvider | None = None,
+    weather_provider: WeatherProvider | None = None,
+    mcp_tools: Sequence[BaseTool] = (),
 ) -> AsyncGenerator[BaseEvent, None]:
     content = latest_ag_ui_user_content(input_data)
     chat_model = chat_runtime.model
@@ -199,15 +367,24 @@ async def stream_concierge_ag_ui(
         chat_model=chat_model,
         user_id=user_id,
         assistant_message_id=assistant_message_id,
+        current_time=datetime.now(ZoneInfo(settings.app_timezone)),
+        timezone=settings.app_timezone,
         memory_extraction_enabled=True,
         structured_output_method=structured_output.method,
         structured_output_strict=structured_output.strict,
-        tools=CONCIERGE_TOOLS,
+        tools=(
+            *CONCIERGE_TOOLS,
+            *mcp_tools,
+        ),
+        places_provider=places_provider,
+        weather_provider=weather_provider,
     )
 
     stream_message_id = str(assistant_message_id)
     message_started = False
     text_emitted = False
+    open_tool_calls: set[str] = set()
+    tool_call_ids_by_index: dict[int, str] = {}
     trace = AgentRunTrace()
     started = time.perf_counter()
 
@@ -238,6 +415,15 @@ async def stream_concierge_ag_ui(
                 context=context,
                 stream_mode="messages",
             ):
+                if isinstance(chunk, BaseMessage):
+                    for tool_event in _tool_stream_events(
+                        chunk,
+                        parent_message_id=stream_message_id,
+                        open_tool_calls=open_tool_calls,
+                        tool_call_ids_by_index=tool_call_ids_by_index,
+                    ):
+                        yield tool_event
+
                 if not isinstance(chunk, AIMessageChunk):
                     continue
                 delta = _chunk_text(chunk)
@@ -257,6 +443,9 @@ async def stream_concierge_ag_ui(
                     delta=delta,
                 )
 
+        for call_id in tuple(open_tool_calls):
+            open_tool_calls.discard(call_id)
+            yield ToolCallEndEvent(tool_call_id=call_id)
         snapshot = await graph.aget_state(config)
         values = snapshot.values or {}
 
@@ -378,6 +567,11 @@ async def stream_concierge_ag_ui(
                 "duration_ms": duration_ms,
             },
         )
+
+        for call_id in tuple(open_tool_calls):
+            open_tool_calls.discard(call_id)
+            yield ToolCallEndEvent(tool_call_id=call_id)
+
         if message_started:
             yield TextMessageEndEvent(message_id=stream_message_id)
         yield RunErrorEvent(
@@ -394,7 +588,7 @@ async def stream_concierge_ag_ui(
         await persist_failed_run_safely(
             session,
             agent_run_id=agent_run.id,
-            failure_code_value=failure_code(exc),
+            failure_code_value=_concierge_failure_code(exc),
             trace=trace,
             duration_ms=duration_ms,
             estimated_cost_usd=None,
@@ -410,6 +604,10 @@ async def stream_concierge_ag_ui(
                 "error_type": type(exc).__name__,
             },
         )
+        for call_id in tuple(open_tool_calls):
+            open_tool_calls.discard(call_id)
+            yield ToolCallEndEvent(tool_call_id=call_id)
+
         if message_started:
             yield TextMessageEndEvent(message_id=stream_message_id)
 

@@ -17,6 +17,7 @@
 
 ## 技术约定
 
+- Agent 工程采用框架优先：先用 LangChain/LangGraph 及官方集成提供的标准能力搭建 Agent，不重复实现框架已经提供的 Tool 调用、Agent Loop、中间件、MCP 传输/适配、持久化、流式与协议适配。只有在当前安装版本不支持、官方能力不满足已证实的安全/业务边界，或为了教学必须拆解内部机制时，才手写实现，并明确说明原因和迁移路径。
 - 前端：React 19 + TS strict；组件不直接调 LLM API、不解析供应商原始事件，只消费自己的 /api。
 - 状态分层：局部交互 useState/useReducer；出现跨页面缓存、失效或重试需求后再引入 TanStack Query。
 - 后端：route 只管 HTTP，业务在 service 层；LLM 通过 `llm_langchain` 适配层隔离，DeepSeek 默认、GLM 可切换（base_url + model 从 .env 读）。

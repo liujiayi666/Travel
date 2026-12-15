@@ -71,8 +71,24 @@ async def stream_concierge_agent(
         provider_name=chat_runtime.provider,
         model=chat_runtime.model.model_name,
     )
+    weather_provider = getattr(
+        request.app.state,
+        "concierge_weather_provider",
+        None,
+    )
+    places_provider = getattr(
+        request.app.state,
+        "concierge_places_provider",
+        None,
+    )
     encoder = EventEncoder(
         accept=request.headers.get("accept", "text/event-stream"),
+    )
+
+    mcp_tools = getattr(
+        request.app.state,
+        "concierge_mcp_tools",
+        (),
     )
 
     async def event_stream():
@@ -85,6 +101,9 @@ async def stream_concierge_agent(
                 input_data=payload,
                 chat_runtime=chat_runtime,
                 concierge_prepared_run=active,
+                places_provider=places_provider,
+                weather_provider=weather_provider,
+                mcp_tools=mcp_tools,
             )
         ) as events:
             async for event in events:

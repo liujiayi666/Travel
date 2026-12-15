@@ -34,6 +34,3 @@ def estimate_trip_budget(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
-
-CONCIERGE_TOOLS = (estimate_trip_budget,)
