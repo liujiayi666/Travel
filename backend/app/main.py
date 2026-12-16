@@ -8,6 +8,7 @@ from app.agents.concierge.persistence import create_concierge_persistence
 from app.agents.planner.config import planner_settings
 from app.agents.planner.graph import build_travel_planner_graph
 from app.agents.planner.persistence import create_planner_persistence
+from app.agents.run_registry import RunRegistry
 from app.api.router import register_routers
 from app.core.config import settings
 from app.core.db import check_database
@@ -24,13 +25,16 @@ async def lifespan(app: FastAPI):
         stack.push_async_callback(langsmith_runtime.aclose)
 
         langchain_runtime = await create_chat_runtime()
+        if langchain_runtime is not None:
+            stack.push_async_callback(langchain_runtime.aclose)
+        tool_runtime = await create_travel_tool_runtime()
+        stack.push_async_callback(tool_runtime.http_client.aclose)
         planner_graph = None
         planner_store = None
         concierge_graph = None
         concierge_store = None
 
         if langchain_runtime is not None:
-            stack.push_async_callback(langchain_runtime.aclose)
             planner_settings.validate_provider_output_limit(langchain_runtime.max_output_tokens)
 
             persistence = await stack.enter_async_context(
@@ -58,8 +62,6 @@ async def lifespan(app: FastAPI):
         app.state.concierge_graph = concierge_graph
         app.state.concierge_store = concierge_store
 
-        tool_runtime = await create_travel_tool_runtime()
-        stack.push_async_callback(tool_runtime.http_client.aclose)
         app.state.tool_runtime = tool_runtime
         app.state.concierge_places_provider = tool_runtime.places_provider
         app.state.concierge_weather_provider = tool_runtime.weather_provider
@@ -80,6 +82,7 @@ def create_app() -> FastAPI:
     app.state.concierge_places_provider = None
     app.state.concierge_weather_provider = None
     app.state.concierge_mcp_tools = ()
+    app.state.run_registry = RunRegistry()
 
     register_exception_handlers(app)
     register_routers(app)

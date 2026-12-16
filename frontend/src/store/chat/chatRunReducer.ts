@@ -52,6 +52,7 @@ const createRun = (runId: string, conversationId: string | null, content: string
   toolActivities: [],
   activeStepLabel: null,
   serverRunId: null,
+  agentRunId: null,
   completedExchange: null,
 });
 
@@ -64,6 +65,7 @@ const resetSendingRun = (run: ChatRun): ChatRun => ({
   toolActivities: [],
   activeStepLabel: null,
   serverRunId: null,
+  agentRunId: null,
   completedExchange: null,
 });
 
@@ -144,7 +146,11 @@ const applyEventEffect = (
       return accepted(runsById, run);
 
     case "captureServerRunId":
-      return acceptedRun(runsById, { ...run, serverRunId: effect.serverRunId });
+      return acceptedRun(runsById, {
+        ...run,
+        serverRunId: effect.serverRunId,
+        agentRunId: effect.agentRunId ?? run.agentRunId,
+      });
 
     case "appendStreamingText":
       return acceptedRun(runsById, appendStreamingText(run, effect.delta));
@@ -164,6 +170,9 @@ const applyEventEffect = (
     case "markSyncing":
       return acceptedRun(runsById, markSyncing(run));
 
+    case "markCancelled":
+      return acceptedRun(runsById, resetCancelledRun(run));
+
     case "markFailed":
       return acceptedRun(runsById, resetFailedRun(run, effect.error));
   }
@@ -178,7 +187,7 @@ const applyAgUiEvent = (
     return { runsById, result: runNotFound(command.runId) };
   }
 
-  if (run.phase !== "sending") {
+  if (run.phase !== "sending" && run.phase !== "cancelling") {
     return { runsById, result: invalidTransition(command.runId) };
   }
 
@@ -186,6 +195,15 @@ const applyAgUiEvent = (
     conversationId: command.conversationId,
     run,
   });
+
+  if (
+    run.phase === "cancelling" &&
+    !["ignore", "captureCompletedExchange", "markSyncing", "markCancelled", "markFailed"].includes(
+      effect.kind,
+    )
+  ) {
+    return { runsById, result: invalidTransition(command.runId) };
+  }
 
   return applyEventEffect(runsById, run, effect);
 };
@@ -346,7 +364,25 @@ export const reduceChatRuns = (
         toolActivities: [],
         activeStepLabel: null,
         serverRunId: null,
+        agentRunId: null,
         completedExchange: null,
+      });
+    }
+
+    case "requestCancel": {
+      const run = runsById[command.runId];
+      if (!run) {
+        return reject(runsById, runNotFound(command.runId));
+      }
+
+      if (run.phase === "cancelling" || run.phase === "cancelled" || run.phase === "failed") {
+        return reject(runsById, invalidTransition(command.runId));
+      }
+
+      return acceptedRun(runsById, {
+        ...run,
+        phase: "cancelling",
+        error: null,
       });
     }
 

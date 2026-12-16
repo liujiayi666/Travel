@@ -15,11 +15,13 @@ from langchain.agents.middleware import (
 )
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     RemoveMessage,
     SystemMessage,
 )
+from langgraph.config import get_stream_writer
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 
@@ -44,6 +46,7 @@ from app.tools.errors import (
 
 logger = logging.getLogger(__name__)
 KEY_OF_TRAVEL_PREFERENCE = "travel_preference"
+
 
 MEMORY_EXTRACTION_PROMPT = (
     "Extract only durable travel memory from the latest user message. "
@@ -311,12 +314,10 @@ async def respond(
         memory_message = await _load_memory_prompt(runtime)
 
     agent_messages: list[BaseMessage] = []
-
     if memory_message is not None:
         agent_messages.append(memory_message)
     agent_messages.extend(state["messages"])
 
-    # A tool result needs a later model call to become the final answer.
     effective_max_tool_calls = min(
         context.max_agent_tool_calls,
         max(1, context.max_agent_model_calls - 1),
@@ -350,19 +351,53 @@ async def respond(
         middleware=middleware,
         context_schema=ConciergeContext,
     )
-
     agent_input = cast(
         InputAgentState,
         {"messages": agent_messages},
     )
-    result = await agent.ainvoke(agent_input, context=context)
+
+    writer: Any
+    try:
+        writer = get_stream_writer()
+    except RuntimeError:
+
+        def noop_writer(_event: dict[str, Any]) -> None:
+            return None
+
+        writer = noop_writer
+
+    result: dict[str, Any] | None = None
+    async for stream_mode, payload in agent.astream(
+        agent_input,
+        context=context,
+        stream_mode=["messages", "values"],
+    ):
+        if stream_mode == "values":
+            result = cast(dict[str, Any], payload)
+            continue
+        if stream_mode != "messages":
+            continue
+
+        message, _metadata = payload
+        if not isinstance(message, AIMessageChunk):
+            continue
+        delta = str(message.text) if message.text else ""
+        if delta:
+            writer(
+                {
+                    "type": "assistant_text_delta",
+                    "delta": delta,
+                }
+            )
+
+    if result is None:
+        raise RuntimeError("Concierge agent stream ended without a result")
 
     result_messages = [
         message
         for message in result["messages"]
         if message.additional_kwargs.get("concierge_context") != "memory"
     ]
-
     if context.assistant_message_id is not None:
         for index in range(len(result_messages) - 1, -1, -1):
             message = result_messages[index]

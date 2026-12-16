@@ -9,7 +9,7 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
 from app.agents.concierge.context import ConciergeContext
-from app.agents.concierge.nodes import respond, retrieve_memory
+from app.agents.concierge.nodes import retrieve_memory
 from app.agents.concierge.state import ConciergeState
 from app.memory import (
     MemorySelection,
@@ -19,6 +19,7 @@ from app.memory import (
     TravelProfile,
     save_travel_profile,
 )
+from tests.concierge.support import invoke_respond_agent as respond
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 

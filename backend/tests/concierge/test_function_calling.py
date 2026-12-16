@@ -14,7 +14,6 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
 from app.agents.concierge.context import ConciergeContext
-from app.agents.concierge.nodes import respond
 from app.agents.concierge.planning import TurnRouteDecision
 from app.agents.concierge.state import ConciergeState
 from app.tools.budget import estimate_trip_budget
@@ -22,6 +21,7 @@ from app.tools.errors import (
     RECOVERABLE_TOOL_ERROR_MESSAGE,
     RecoverableToolError,
 )
+from tests.concierge.support import invoke_respond_agent as respond
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 
@@ -227,7 +227,6 @@ def make_context(model: ToolCallingChatModel) -> ConciergeContext:
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(lookup_destination,),
     )
 
 
@@ -243,6 +242,7 @@ async def test_respond_executes_registered_tool_and_returns_final_answer() -> No
     update = await respond(
         state,
         Runtime(context=make_context(model), store=InMemoryStore()),
+        tools=(lookup_destination,),
     )
 
     assert model.bound_tools == ["lookup_destination"]
@@ -267,7 +267,6 @@ async def test_respond_without_tools_skips_tool_execution() -> None:
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(),
     )
     state: ConciergeState = {
         "messages": [
@@ -278,6 +277,7 @@ async def test_respond_without_tools_skips_tool_execution() -> None:
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(),
     )
 
     assert not any(isinstance(message, ToolMessage) for message in update["messages"])
@@ -300,7 +300,6 @@ async def test_invalid_tool_arguments_are_returned_to_model_as_tool_message() ->
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(estimate_trip_budget,),
     )
     state: ConciergeState = {
         "messages": [
@@ -311,6 +310,7 @@ async def test_invalid_tool_arguments_are_returned_to_model_as_tool_message() ->
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(estimate_trip_budget,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]
@@ -335,7 +335,6 @@ async def test_unexpected_tool_exception_fails_closed_without_second_model_call(
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(broken_destination_lookup,),
     )
     state: ConciergeState = {
         "messages": [
@@ -347,6 +346,7 @@ async def test_unexpected_tool_exception_fails_closed_without_second_model_call(
         await respond(
             state,
             Runtime(context=context, store=InMemoryStore()),
+            tools=(broken_destination_lookup,),
         )
 
     assert model.call_count == 1
@@ -365,7 +365,6 @@ async def test_recoverable_tool_error_is_sanitized_and_returned_to_model() -> No
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(recoverable_destination_lookup,),
     )
     state: ConciergeState = {
         "messages": [
@@ -376,6 +375,7 @@ async def test_recoverable_tool_error_is_sanitized_and_returned_to_model() -> No
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(recoverable_destination_lookup,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]
@@ -399,7 +399,6 @@ async def test_agent_reserves_final_model_call_before_executing_tool() -> None:
         context_compression_enabled=False,
         max_agent_model_calls=3,
         max_agent_tool_calls=10,
-        tools=(make_counting_destination_lookup(executions),),
     )
     state: ConciergeState = {
         "messages": [
@@ -411,6 +410,7 @@ async def test_agent_reserves_final_model_call_before_executing_tool() -> None:
         await respond(
             state,
             Runtime(context=context, store=InMemoryStore()),
+            tools=(make_counting_destination_lookup(executions),),
         )
 
     assert model.call_count == 3
@@ -429,7 +429,6 @@ async def test_agent_stops_before_exceeding_tool_call_limit() -> None:
         context_compression_enabled=False,
         max_agent_model_calls=10,
         max_agent_tool_calls=2,
-        tools=(make_counting_destination_lookup(executions),),
     )
     state: ConciergeState = {
         "messages": [
@@ -441,6 +440,7 @@ async def test_agent_stops_before_exceeding_tool_call_limit() -> None:
         await respond(
             state,
             Runtime(context=context, store=InMemoryStore()),
+            tools=(make_counting_destination_lookup(executions),),
         )
 
     assert model.call_count == 3

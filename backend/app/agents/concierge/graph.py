@@ -13,8 +13,11 @@ from app.agents.concierge.planning import (
 from app.agents.concierge.state import ConciergeState
 
 
-def build_concierge_graph(*, checkpointer=None, store=None):
-
+def build_concierge_graph(
+    *,
+    checkpointer=None,
+    store=None,
+):
     builder = StateGraph[ConciergeState, ConciergeContext](ConciergeState)
     builder.add_node("extract_memory", extract_memory)
     builder.add_node("respond", respond)
@@ -48,6 +51,3 @@ def build_concierge_graph(*, checkpointer=None, store=None):
     builder.add_edge("present_planner_result", END)
 
     return builder.compile(checkpointer=checkpointer, store=store)
-
-
-concierge_graph = build_concierge_graph()

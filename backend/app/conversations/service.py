@@ -176,7 +176,13 @@ async def _list_recent_messages(
     messages = (
         await session.scalars(
             select(Message)
-            .where(Message.conversation_id == conversation_id)
+            .where(
+                Message.conversation_id == conversation_id,
+                or_(
+                    Message.role == "user",
+                    Message.status == "completed",
+                ),
+            )
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(limit)
             .offset(offset)
@@ -235,6 +241,7 @@ async def _persist_exchange(
         conversation_id=conversation.id,
         role="user",
         content=content,
+        status="completed",
         created_at=user_created_at,
     )
     assistant_message = Message(
@@ -242,6 +249,7 @@ async def _persist_exchange(
         conversation_id=conversation.id,
         role="assistant",
         content=assistant_content,
+        status="completed",
         created_at=assistant_created_at,
     )
 
@@ -276,6 +284,97 @@ async def _persist_exchange(
         raise
 
     return user_message, assistant_message
+
+
+async def persist_cancelled_exchange(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    lease_token: uuid.UUID,
+    content: str,
+    partial_assistant_content: str,
+    user_message_id: uuid.UUID,
+    assistant_message_id: uuid.UUID,
+    agent_run_id: uuid.UUID,
+    trace: AgentRunTrace,
+    duration_ms: int,
+    estimated_cost_usd: Decimal | None,
+) -> tuple[Message, Message | None]:
+    """Persist a user stop and its partial assistant text in one transaction."""
+    with CancelScope(shield=True):
+        try:
+            conversation = (
+                await session.execute(
+                    select(Conversation)
+                    .where(Conversation.id == conversation_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+
+            if conversation is None:
+                raise ConversationNotFoundError()
+            if conversation.processing_token != lease_token:
+                raise ConversationBusyError()
+
+            now = datetime.now(UTC)
+            user_message = Message(
+                id=user_message_id,
+                conversation_id=conversation.id,
+                role="user",
+                content=content,
+                status="completed",
+                created_at=now,
+            )
+            partial = partial_assistant_content
+            assistant_message = (
+                Message(
+                    id=assistant_message_id,
+                    conversation_id=conversation.id,
+                    role="assistant",
+                    content=partial,
+                    status="cancelled",
+                    created_at=max(
+                        datetime.now(UTC),
+                        now + timedelta(microseconds=1),
+                    ),
+                )
+                if partial.strip()
+                else None
+            )
+
+            conversation.updated_at = (
+                assistant_message.created_at
+                if assistant_message is not None
+                else user_message.created_at
+            )
+            conversation.processing_token = None
+            conversation.processing_expires_at = None
+            session.add(user_message)
+            if assistant_message is not None:
+                session.add(assistant_message)
+            await session.flush()
+
+            finalized = await cancel_agent_run(
+                session,
+                agent_run_id=agent_run_id,
+                user_message_id=user_message.id,
+                assistant_message_id=(
+                    assistant_message.id if assistant_message is not None else None
+                ),
+                trace=trace,
+                duration_ms=duration_ms,
+                estimated_cost_usd=estimated_cost_usd,
+            )
+            if not finalized:
+                raise RuntimeError("Agent run was already terminal during cancellation")
+
+            await session.commit()
+            return user_message, assistant_message
+        except Exception:
+            await session.rollback()
+            raise
+    raise RuntimeError("Cancelled exchange persistence was interrupted")
 
 
 async def prepare_conversation_run(

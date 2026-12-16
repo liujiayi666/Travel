@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { conversationKeys } from "@/data-provider/Conversations";
 import { ApiError } from "@/shared/api/client";
-import { streamMessage } from "@/data-provider/Conversations/requests";
+import { cancelConversationRun, streamMessage } from "@/data-provider/Conversations/requests";
 import {
   applyAgUiEvent,
   appendStreamingText,
@@ -16,6 +16,8 @@ import {
   enqueueRun,
   markFailed,
   markSyncing,
+  removeRun,
+  requestCancel,
   retryFailed,
 } from "@/store/chat";
 import { findRunForConversation, toAgentRunStatus } from "@/store/chat";
@@ -86,7 +88,7 @@ export interface UseAgentChatResult {
   submitMessage: (content: string) => Promise<boolean>;
   resumeInterrupt: (entry: ResumeEntry) => Promise<boolean>;
   retrySync: () => void;
-  cancelRun: () => boolean;
+  cancelRun: () => Promise<boolean>;
 }
 
 export const useAgentChat = ({
@@ -113,6 +115,7 @@ export const useAgentChat = ({
     (run.phase === "creating-conversation" ||
       run.phase === "awaiting-send" ||
       run.phase === "sending" ||
+      run.phase === "cancelling" ||
       run.phase === "awaiting-input" ||
       run.phase === "syncing-history" ||
       run.phase === "sync-failed");
@@ -120,6 +123,7 @@ export const useAgentChat = ({
     run?.phase === "creating-conversation" ||
     run?.phase === "awaiting-send" ||
     run?.phase === "sending" ||
+    run?.phase === "cancelling" ||
     run?.phase === "syncing-history";
 
   const releaseFailedRun = (runId: string) => {
@@ -141,6 +145,23 @@ export const useAgentChat = ({
       userId,
       onAuthRequired,
     });
+  };
+
+  const syncCancelledRun = async (pendingRun: ChatRun) => {
+    if (!pendingRun.conversationId) {
+      return;
+    }
+
+    const queryKey = conversationKeys.messages(userId ?? "anonymous", pendingRun.conversationId);
+    try {
+      await queryClient.invalidateQueries({ queryKey }, { throwOnError: true });
+      dispatch(removeRun(pendingRun.id));
+      releaseRunAbortController(pendingRun.id);
+    } catch (error) {
+      if (isUnauthorized(error)) {
+        onAuthRequired();
+      }
+    }
   };
 
   const deliverPendingRun = async (pendingRun: ChatRun, resumeEntry?: ResumeEntry) => {
@@ -195,7 +216,7 @@ export const useAgentChat = ({
               }
 
               const currentRun = useChatRuntimeStore.getState().runsById[pendingRun.id];
-              if (currentRun?.phase !== "sending") {
+              if (currentRun?.phase !== "sending" && currentRun?.phase !== "cancelling") {
                 return;
               }
 
@@ -251,6 +272,8 @@ export const useAgentChat = ({
     if (!currentRun || currentRun.phase !== "sending") {
       if (currentRun?.phase === "syncing-history") {
         await syncFinishedRun(currentRun);
+      } else if (currentRun?.phase === "cancelled") {
+        await syncCancelledRun(currentRun);
       }
       return;
     }
@@ -509,17 +532,51 @@ export const useAgentChat = ({
     }
   };
 
-  const cancelRun = () => {
+  const cancelRun = async () => {
     if (
       runStatus.kind === "idle" ||
       runStatus.kind === "failed" ||
-      runStatus.kind === "cancelled"
+      runStatus.kind === "cancelled" ||
+      runStatus.kind === "cancelling"
     ) {
       return false;
     }
 
     const runId = runStatus.runId;
     flushRunStreamText(runId);
+
+    if (runStatus.kind === "sending") {
+      if (!runStatus.agentRunId) {
+        return false;
+      }
+
+      const requested = dispatch(requestCancel(runId));
+      if (requested.status !== "accepted" || !requested.run) {
+        return false;
+      }
+
+      if (requested.run.conversationId) {
+        try {
+          await cancelConversationRun(requested.run.conversationId, runStatus.agentRunId);
+          return true;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409) {
+            return true;
+          }
+          if (isUnauthorized(error)) {
+            onAuthRequired();
+          }
+        }
+      }
+
+      abortRunStream(runId);
+      const cancelled = dispatch(cancelRunCommand(runId));
+      if (cancelled.status === "accepted") {
+        releaseRunAbortController(runId);
+      }
+      return cancelled.status === "accepted";
+    }
+
     abortRunStream(runId);
 
     if (runStatus.kind === "syncing-history" || runStatus.kind === "sync-failed") {

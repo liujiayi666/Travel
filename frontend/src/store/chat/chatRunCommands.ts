@@ -68,6 +68,11 @@ export const retryFailed = (runId: string): ChatRunCommand => ({
   runId,
 });
 
+export const requestCancel = (runId: string): ChatRunCommand => ({
+  type: "requestCancel",
+  runId,
+});
+
 export const cancelRun = (runId: string): ChatRunCommand => ({
   type: "cancelRun",
   runId,

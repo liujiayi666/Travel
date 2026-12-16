@@ -44,6 +44,7 @@ const makeRuntime = (overrides: Record<string, any> = {}) => {
           streamingText: overrides.streamingText ?? run.streamingText ?? "",
           toolActivities: run.toolActivities ?? [],
           activeStepLabel: run.activeStepLabel ?? null,
+          agentRunId: run.agentRunId ?? (phase === "sending" ? "agent-run-1" : null),
           interrupts: run.interrupts ?? [],
           error: run.error ?? null,
         }

@@ -70,6 +70,7 @@ export const ChatSession = ({
     });
     const streamingText =
       agent.runStatus.kind === "sending" ||
+      agent.runStatus.kind === "cancelling" ||
       agent.runStatus.kind === "cancelled" ||
       agent.runStatus.kind === "failed"
         ? agent.runStatus.streamingText
@@ -102,7 +103,9 @@ export const ChatSession = ({
         ? { status: "error", load: history.loadOlderMessages }
         : { status: "ready", load: history.loadOlderMessages };
   const latestToolActivity =
-    agent.runStatus.kind === "sending" ? agent.runStatus.toolActivities.at(-1) : undefined;
+    agent.runStatus.kind === "sending" || agent.runStatus.kind === "cancelling"
+      ? agent.runStatus.toolActivities.at(-1)
+      : undefined;
   const toolStatus =
     latestToolActivity?.status === "started"
       ? `Using ${latestToolActivity.toolName}…`
@@ -114,7 +117,10 @@ export const ChatSession = ({
             ? `${latestToolActivity.toolName} failed.`
             : null;
   const activeStatus =
-    (agent.runStatus.kind === "sending" ? agent.runStatus.activeStepLabel : null) ?? toolStatus;
+    agent.runStatus.kind === "cancelling"
+      ? "Stopping…"
+      : ((agent.runStatus.kind === "sending" ? agent.runStatus.activeStepLabel : null) ??
+        toolStatus);
   const historyError = invalidConversationId || history.historyState.status === "error";
   const sendError =
     agent.runStatus.kind === "failed" || agent.runStatus.kind === "sync-failed"
@@ -197,13 +203,13 @@ export const ChatSession = ({
   const composerState: ComposerState = {
     draft,
     phase: composerPhase,
-    canStop: agent.runStatus.kind === "sending",
+    canStop: agent.runStatus.kind === "sending" && agent.runStatus.agentRunId !== null,
   };
   const composerActions: ComposerActions = {
     changeDraft,
     submit,
     stop: () => {
-      agent.cancelRun();
+      void agent.cancelRun();
     },
   };
 

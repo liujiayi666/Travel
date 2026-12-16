@@ -8,7 +8,6 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
 from app.agents.concierge.context import ConciergeContext
-from app.agents.concierge.nodes import respond
 from app.agents.concierge.state import ConciergeState
 from app.tools.errors import RECOVERABLE_TOOL_ERROR_MESSAGE
 from app.tools.weather import (
@@ -19,6 +18,7 @@ from app.tools.weather import (
     WeatherQuery,
     get_weather_forecast,
 )
+from tests.concierge.support import invoke_respond_agent as respond
 from tests.concierge.test_function_calling import ScriptedToolCallingChatModel
 from tests.concierge.test_graph import DEFAULT_USER_ID
 
@@ -100,7 +100,6 @@ async def test_weather_tool_uses_server_injected_provider() -> None:
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(get_weather_forecast,),
         weather_provider=provider,
     )
     state: ConciergeState = {
@@ -112,6 +111,7 @@ async def test_weather_tool_uses_server_injected_provider() -> None:
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(get_weather_forecast,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]
@@ -149,7 +149,6 @@ async def test_weather_tool_without_provider_is_recoverable() -> None:
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(get_weather_forecast,),
     )
     state: ConciergeState = {
         "messages": [
@@ -160,6 +159,7 @@ async def test_weather_tool_without_provider_is_recoverable() -> None:
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(get_weather_forecast,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]
@@ -186,7 +186,6 @@ async def test_weather_tool_maps_provider_unavailability_to_safe_error() -> None
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(get_weather_forecast,),
         weather_provider=UnavailableWeatherProvider(),
     )
     state: ConciergeState = {
@@ -198,6 +197,7 @@ async def test_weather_tool_maps_provider_unavailability_to_safe_error() -> None
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(get_weather_forecast,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]

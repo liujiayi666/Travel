@@ -57,11 +57,25 @@ class Message(Base):
     )
     role: Mapped[Literal["user", "assistant"]] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[Literal["completed", "cancelled"]] = mapped_column(
+        String(16),
+        nullable=False,
+        default="completed",
+        server_default="completed",
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     __table_args__ = (
         Index("ix_conversation_id_created_at_id", "conversation_id", "created_at", "id"),
         CheckConstraint("role in ('user', 'assistant')", name="role_valid"),
+        CheckConstraint(
+            "status in ('completed', 'cancelled')",
+            name="status_valid",
+        ),
+        CheckConstraint(
+            "(role = 'user' AND status = 'completed') OR role = 'assistant'",
+            name="role_status_valid",
+        ),
         CheckConstraint("btrim(content) <> ''", name="content_not_empty"),
     )

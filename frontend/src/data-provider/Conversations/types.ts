@@ -1,6 +1,7 @@
 import type { BaseEvent } from "@ag-ui/client";
 import type z from "zod";
 import type {
+  cancelRunResponseSchema,
   conversationCreateRequestSchema,
   conversationListResponseSchema,
   conversationMessageResponseSchema,
@@ -20,6 +21,7 @@ export type ConversationMessagesRequest = z.output<typeof conversationMessagesRe
 
 export type MessageSendRequest = z.output<typeof sendMessageRequest>;
 export type MessageSendResponse = z.output<typeof sendMessageResponse>;
+export type CancelRunResponse = z.output<typeof cancelRunResponseSchema>;
 
 //list
 export type ConversationMessagesResponse = z.output<typeof conversationMessagesResponse>;

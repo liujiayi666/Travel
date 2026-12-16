@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -5,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.agents.models import AgentRun
+from app.agents.run_registry import RunControl
 from app.auth.dependencies import get_current_user
 from app.auth.models import User
 from app.conversations.models import Conversation, Message
@@ -52,8 +55,9 @@ async def make_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     user_id: uuid.UUID | None,
+    app: FastAPI | None = None,
 ) -> AsyncIterator[AsyncClient]:
-    app = create_app()
+    app = app or create_app()
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
@@ -81,6 +85,7 @@ async def make_client(
         ("GET", f"/api/v1/conversations/{uuid.uuid4()}/messages"),
         ("POST", f"/api/v1/conversations/{uuid.uuid4()}/messages"),
         ("POST", f"/api/v1/conversations/{uuid.uuid4()}/messages/stream"),
+        ("POST", f"/api/v1/conversations/{uuid.uuid4()}/runs/{uuid.uuid4()}/cancel"),
         (
             "GET",
             f"/api/v1/conversations/{uuid.uuid4()}/runs/{uuid.uuid4()}",
@@ -299,6 +304,94 @@ async def test_nested_run_api_is_owner_and_conversation_scoped(
     assert visible.json()["conversation_id"] == str(conversation.id)
     assert wrong_conversation.status_code == 404
     assert foreign.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_cancel_conversation_run_requests_process_local_cancellation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        user = make_user("Cancel")
+        session.add(user)
+        await session.flush()
+        conversation = Conversation(user_id=user.id, title="Cancel")
+        session.add(conversation)
+        await session.flush()
+        run = AgentRun(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            provider_name="deepseek",
+            model="deepseek-chat",
+            status="running",
+        )
+        session.add(run)
+        await session.commit()
+
+    app = create_app()
+    task = asyncio.create_task(asyncio.Event().wait())
+    control = app.state.run_registry.register(
+        RunControl(
+            agent_run_id=str(run.id),
+            conversation_id=str(conversation.id),
+            user_id=str(user.id),
+        )
+    )
+    control.bind_task(task)
+
+    async with make_client(session_factory, user_id=user.id, app=app) as client:
+        missing_origin = await client.post(
+            f"/api/v1/conversations/{conversation.id}/runs/{run.id}/cancel"
+        )
+        response = await client.post(
+            f"/api/v1/conversations/{conversation.id}/runs/{run.id}/cancel",
+            headers={"origin": settings.frontend_origin},
+        )
+
+    assert missing_origin.status_code == 403
+    assert response.status_code == 202
+    assert response.json() == {
+        "run_id": str(run.id),
+        "status": "cancel_requested",
+    }
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    app.state.run_registry.remove(str(run.id))
+
+
+@pytest.mark.anyio
+async def test_cancel_conversation_run_does_not_overwrite_terminal_status(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        user = make_user("Completed cancel")
+        session.add(user)
+        await session.flush()
+        conversation = Conversation(user_id=user.id, title="Completed")
+        session.add(conversation)
+        await session.flush()
+        run = AgentRun(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            provider_name="deepseek",
+            model="deepseek-chat",
+            status="completed",
+            started_at=now,
+            finished_at=now,
+            duration_ms=1,
+            step_count=1,
+        )
+        session.add(run)
+        await session.commit()
+
+    async with make_client(session_factory, user_id=user.id) as client:
+        response = await client.post(
+            f"/api/v1/conversations/{conversation.id}/runs/{run.id}/cancel",
+            headers={"origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
 
 
 @pytest.mark.anyio

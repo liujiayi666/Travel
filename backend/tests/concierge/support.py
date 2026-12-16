@@ -1,7 +1,40 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langgraph.runtime import Runtime
+
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.nodes import respond
+from app.agents.concierge.state import ConciergeState
+
+
+def build_test_concierge_graph(
+    *,
+    chat_model=None,
+    tools=(),
+    checkpointer=None,
+    store=None,
+):
+    del chat_model, tools
+    return build_concierge_graph(
+        checkpointer=checkpointer,
+        store=store,
+    )
+
+
+async def invoke_respond_agent(
+    state: ConciergeState,
+    runtime: Any,
+    *,
+    tools=(),
+) -> dict[str, Any]:
+    context = replace(runtime.context, tools=tuple(tools))
+    return await respond(
+        state,
+        Runtime(context=context, store=runtime.store),
+    )
 
 
 class FakeConciergeGraph:
@@ -31,7 +64,7 @@ class FakeConciergeGraph:
         context: Any,
         stream_mode: list[str],
     ):
-        assert stream_mode == ["messages", "updates"]
+        assert stream_mode == ["messages", "updates", "custom"]
         self.inputs.append(input)
         self.configs.append(config)
         self.contexts.append(context)

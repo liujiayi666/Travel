@@ -6,7 +6,6 @@ import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pprint import pprint
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -16,6 +15,7 @@ from ag_ui.core import (
     ResumeEntry,
     RunAgentInput,
     RunErrorEvent,
+    RunFinishedCancelledOutcome,
     RunFinishedEvent,
     RunStartedEvent,
     StepFinishedEvent,
@@ -50,7 +50,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from langgraph.types import Interrupt as LangGraphInterrupt
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.concierge.context import ConciergeContext
@@ -63,11 +63,13 @@ from app.agents.concierge.planner_adapter import (
 from app.agents.concierge.service import ActiveConciergeRun
 from app.agents.concierge.state import ConciergeState
 from app.agents.planner.config import planner_settings
+from app.agents.run_registry import RunControl
 from app.agents.trace import AgentRunTrace
 from app.conversations.models import Message
 from app.conversations.service import (
     failure_code,
     list_messages,
+    persist_cancelled_exchange,
     persist_cancelled_run_safely,
     persist_exchange,
     persist_failed_run_safely,
@@ -85,6 +87,8 @@ logger = logging.getLogger(__name__)
 PLANNER_STEP_NAME = "travel_planning"
 PLANNER_STEP_LABEL = "Planning your itinerary…"
 USER_FACING_STREAM_NODES = frozenset({"respond", "present_planner_result"})
+FINAL_TEXT_CHUNK_SIZE = 6
+FINAL_TEXT_CHUNK_DELAY_SECONDS = 0.012
 
 
 def _is_user_facing_stream_metadata(metadata: object) -> bool:
@@ -318,6 +322,7 @@ async def _load_db_snapshot_messages(
                 "metadata": {
                     "conversationId": str(conversation_id),
                     "createdAt": db_message.created_at.isoformat(),
+                    "status": db_message.status,
                 }
             }
         )
@@ -516,12 +521,18 @@ async def stream_concierge_ag_ui(
     weather_provider: WeatherProvider | None = None,
     mcp_tools: Sequence[BaseTool] = (),
     resume_command: Command | None = None,
+    run_control: RunControl | None = None,
 ) -> AsyncGenerator[BaseEvent, None]:
     chat_model = chat_runtime.model
     client_thread_id = input_data.thread_id
     run_id = input_data.run_id
     agent_run = concierge_prepared_run.agent_run
     prepared = concierge_prepared_run.prepared
+    if run_control is not None:
+        current_task = asyncio.current_task()
+        if current_task is None:
+            raise RuntimeError("Concierge stream requires an asyncio task")
+        run_control.bind_task(current_task)
     content = (
         prepared.content if resume_command is not None else latest_ag_ui_user_content(input_data)
     )
@@ -569,6 +580,7 @@ async def stream_concierge_ag_ui(
     text_emitted = False
     open_tool_calls: set[str] = set()
     tool_call_ids_by_index: dict[int, str] = {}
+    assistant_text_parts: list[str] = []
     planning_step_started = False
     started = time.perf_counter()
 
@@ -599,8 +611,32 @@ async def stream_concierge_ag_ui(
                 input=graph_input,
                 config=config,
                 context=context,
-                stream_mode=["messages", "updates"],
+                stream_mode=["messages", "updates", "custom"],
             ):
+                if stream_mode == "custom":
+                    if not isinstance(payload, Mapping):
+                        continue
+                    if payload.get("type") != "assistant_text_delta":
+                        continue
+
+                    delta = payload.get("delta")
+                    if not isinstance(delta, str) or not delta:
+                        continue
+                    if not message_started:
+                        yield TextMessageStartEvent(
+                            message_id=stream_message_id,
+                            role="assistant",
+                        )
+                        message_started = True
+
+                    text_emitted = True
+                    assistant_text_parts.append(delta)
+                    yield TextMessageContentEvent(
+                        message_id=stream_message_id,
+                        delta=delta,
+                    )
+                    continue
+
                 if stream_mode == "updates":
                     if not isinstance(payload, dict):
                         continue
@@ -636,28 +672,6 @@ async def stream_concierge_ag_ui(
                     continue
 
                 chunk, metadata = payload
-                print("========== CHUNK TYPE ==========")
-                print(type(chunk))
-
-                print("========== CHUNK FULL ==========")
-                if isinstance(chunk, BaseModel):
-                    pprint(
-                        chunk.model_dump(mode="python"),
-                        width=120,
-                        sort_dicts=False,
-                    )
-                else:
-                    pprint(chunk, width=120, sort_dicts=False)
-
-                print("========== METADATA TYPE ==========")
-                print(type(metadata))
-
-                print("========== METADATA FULL ==========")
-                pprint(
-                    metadata,
-                    width=120,
-                    sort_dicts=False,
-                )
                 if not _is_user_facing_stream_metadata(metadata):
                     continue
 
@@ -684,6 +698,7 @@ async def stream_concierge_ag_ui(
                     message_started = True
 
                 text_emitted = True
+                assistant_text_parts.append(delta)
                 yield TextMessageContentEvent(
                     message_id=stream_message_id,
                     delta=delta,
@@ -735,6 +750,8 @@ async def stream_concierge_ag_ui(
             0,
             round((time.perf_counter() - started) * 1000),
         )
+        if run_control is not None and not run_control.begin_finalization():
+            raise asyncio.CancelledError
 
         _user_message, assistant_message = await persist_exchange(
             session,
@@ -771,14 +788,20 @@ async def stream_concierge_ag_ui(
         # final AI message so the protocol still produces a complete message.
         if not text_emitted:
             assistant_message = _latest_assistant_message(state_messages)
+            fallback_text = str(assistant_message.text)
             yield TextMessageStartEvent(
                 message_id=stream_message_id,
                 role="assistant",
             )
-            yield TextMessageContentEvent(
-                message_id=stream_message_id,
-                delta=str(assistant_message.text),
-            )
+            for start in range(0, len(fallback_text), FINAL_TEXT_CHUNK_SIZE):
+                delta = fallback_text[start : start + FINAL_TEXT_CHUNK_SIZE]
+                assistant_text_parts.append(delta)
+                yield TextMessageContentEvent(
+                    message_id=stream_message_id,
+                    delta=delta,
+                )
+                if start + FINAL_TEXT_CHUNK_SIZE < len(fallback_text):
+                    await asyncio.sleep(FINAL_TEXT_CHUNK_DELAY_SECONDS)
 
         yield TextMessageEndEvent(message_id=stream_message_id)
 
@@ -815,6 +838,44 @@ async def stream_concierge_ag_ui(
             0,
             round((time.perf_counter() - started) * 1000),
         )
+        cancel_reason = run_control.claim_cancellation() if run_control is not None else None
+        if cancel_reason == "user_stop":
+            await persist_cancelled_exchange(
+                session,
+                conversation_id=conversation_id,
+                lease_token=prepared.lease_token,
+                content=prepared.content,
+                partial_assistant_content="".join(assistant_text_parts),
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                agent_run_id=agent_run.id,
+                trace=trace,
+                duration_ms=duration_ms,
+                estimated_cost_usd=None,
+            )
+            for call_id in tuple(open_tool_calls):
+                open_tool_calls.discard(call_id)
+                yield ToolCallEndEvent(tool_call_id=call_id)
+            if message_started:
+                yield TextMessageEndEvent(message_id=stream_message_id)
+
+            snapshot_messages = await _load_db_snapshot_messages(
+                session,
+                user_id=user_id,
+                conversation_id=conversation_id,
+            )
+            yield MessagesSnapshotEvent(
+                messages=snapshot_messages,
+                metadata={"source": "conversation-service"},
+            )
+            yield RunFinishedEvent(
+                thread_id=input_data.thread_id,
+                run_id=input_data.run_id,
+                outcome=RunFinishedCancelledOutcome(type="cancelled"),
+                result={"agentRunId": str(agent_run.id)},
+            )
+            return
+
         # Release the conversation first so an immediate retry does not race
         # the cancelled run's trace persistence.
         await release_conversation_lease_safely(
@@ -907,3 +968,5 @@ async def stream_concierge_ag_ui(
             conversation_id=conversation_id,
             lease_token=prepared.lease_token,
         )
+        if run_control is not None:
+            run_control.mark_terminal()

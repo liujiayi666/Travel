@@ -37,10 +37,7 @@ from app.tools.dependencies import create_travel_tool_runtime
 from app.tools.registry import CONCIERGE_TOOLS
 
 studio_store = InMemoryStore()
-studio_concierge_graph = build_concierge_graph(
-    checkpointer=InMemorySaver(),
-    store=studio_store,
-)
+studio_checkpointer = InMemorySaver()
 
 
 class StudioConciergeState(TypedDict):
@@ -74,11 +71,12 @@ def _inner_config(
 
 async def _invoke_inner_graph(
     *,
+    graph,
     graph_input: ConciergeState,
     inner_config: RunnableConfig,
     context: ConciergeContext,
 ) -> StudioConciergeState:
-    snapshot = await studio_concierge_graph.aget_state(
+    snapshot = await graph.aget_state(
         inner_config,
     )
 
@@ -88,14 +86,14 @@ async def _invoke_inner_graph(
             active.value,
             response_schema=active.response_schema,
         )
-        result = await studio_concierge_graph.ainvoke(
+        result = await graph.ainvoke(
             Command(resume=resume_value),
             config=inner_config,
             context=context,
         )
         return cast(StudioConciergeState, result)
 
-    result = await studio_concierge_graph.ainvoke(
+    result = await graph.ainvoke(
         graph_input,
         config=inner_config,
         context=context,
@@ -117,7 +115,7 @@ async def _invoke_inner_graph(
         active.value,
         response_schema=active.response_schema,
     )
-    result = await studio_concierge_graph.ainvoke(
+    result = await graph.ainvoke(
         Command(resume=resume_value),
         config=inner_config,
         context=context,
@@ -184,6 +182,10 @@ async def execute_concierge(
             planner_runner=planner_runner,
             max_budget_conflict_resolutions=1,
         )
+        inner_graph = build_concierge_graph(
+            checkpointer=studio_checkpointer,
+            store=studio_store,
+        )
 
         graph_input: ConciergeState = {
             "messages": state["messages"],
@@ -193,6 +195,7 @@ async def execute_concierge(
             graph_input["last_persisted_message_id"] = last_persisted_message_id
 
         return await _invoke_inner_graph(
+            graph=inner_graph,
             graph_input=graph_input,
             inner_config=_inner_config(config),
             context=context,

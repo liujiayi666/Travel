@@ -48,15 +48,17 @@ const conversationMessageWireSchema = z.object({
   conversation_id: z.string(),
   role: z.union([z.literal("assistant"), z.literal("user")]),
   content: z.string(),
+  status: z.union([z.literal("completed"), z.literal("cancelled")]).default("completed"),
   created_at: z.string(),
 });
 
-export const conversationMessageResponseSchema = conversationMessageWireSchema
-  .transform(({ conversation_id, created_at, ...reset }) => ({
+export const conversationMessageResponseSchema = conversationMessageWireSchema.transform(
+  ({ conversation_id, created_at, ...reset }) => ({
     ...reset,
     conversationId: conversation_id,
     createdAt: created_at,
-  }));
+  }),
+);
 
 export const conversationMessagesResponse = z
   .object({
@@ -83,3 +85,21 @@ export const conversationMessagesRequestSchema = z.object({
   limit: z.int().optional(),
   cursor: z.string().min(1).optional(),
 });
+
+export const cancelRunResponseSchema = z
+  .object({
+    run_id: z.string(),
+    status: z.union([
+      z.literal("cancel_requested"),
+      z.literal("running"),
+      z.literal("completed"),
+      z.literal("failed"),
+      z.literal("cancelled"),
+      z.literal("max_steps_reached"),
+      z.literal("interrupted"),
+    ]),
+  })
+  .transform(({ run_id, ...rest }) => ({
+    ...rest,
+    runId: run_id,
+  }));

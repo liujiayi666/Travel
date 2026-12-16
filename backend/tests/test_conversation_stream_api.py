@@ -46,8 +46,9 @@ class BlockingConciergeGraph:
         config: dict[str, Any],
         context: Any,
         stream_mode: list[str],
+        subgraphs: bool = False,
     ) -> AsyncIterator[tuple[str, tuple[Any, dict[str, Any]]]]:
-        del input, config, context, stream_mode
+        del input, config, context, stream_mode, subgraphs
         self.entered.set()
         await asyncio.Event().wait()
         yield ("messages", (None, {}))

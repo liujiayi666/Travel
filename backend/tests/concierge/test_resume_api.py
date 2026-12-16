@@ -107,8 +107,9 @@ class ResumableConciergeGraph:
         config: Any,
         context: Any,
         stream_mode: list[str],
+        subgraphs: bool = False,
     ) -> AsyncIterator[tuple[str, tuple[AIMessageChunk, dict[str, Any]]]]:
-        del config, stream_mode
+        del config, stream_mode, subgraphs
         self.inputs.append(input)
         assert isinstance(input, Command)
         self.assistant_message_id = str(context.assistant_message_id)
@@ -233,14 +234,17 @@ async def test_resume_api_completes_paused_run_and_persists_exchange(
 
     assert response.status_code == 200
     events = parse_sse_events(response.text)
-    assert [event["type"] for event in events] == [
+    event_types = [event["type"] for event in events]
+    assert event_types[:2] == [
         "RUN_STARTED",
         "TEXT_MESSAGE_START",
-        "TEXT_MESSAGE_CONTENT",
+    ]
+    assert event_types[-3:] == [
         "TEXT_MESSAGE_END",
         "MESSAGES_SNAPSHOT",
         "RUN_FINISHED",
     ]
+    assert all(event_type == "TEXT_MESSAGE_CONTENT" for event_type in event_types[2:-3])
     assert len(graph.inputs) == 1
     resume_input = graph.inputs[0]
     assert isinstance(resume_input, Command)

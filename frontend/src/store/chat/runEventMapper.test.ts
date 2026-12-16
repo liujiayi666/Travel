@@ -19,6 +19,7 @@ const context: AgUiEventContext = {
     toolActivities: [],
     activeStepLabel: null,
     serverRunId: "server-run-1",
+    agentRunId: "agent-run-1",
     completedExchange: null,
   },
 };

@@ -41,6 +41,18 @@ export const toAgentRunStatus = (run: ChatRun | undefined): AgentRunStatus => {
         streamingText: run.streamingText,
         toolActivities: run.toolActivities,
         activeStepLabel: run.activeStepLabel,
+        agentRunId: run.agentRunId,
+      };
+
+    case "cancelling":
+      return {
+        kind: "cancelling",
+        runId: run.id,
+        content: run.content,
+        streamingText: run.streamingText,
+        toolActivities: run.toolActivities,
+        activeStepLabel: run.activeStepLabel,
+        agentRunId: run.agentRunId,
       };
 
     case "awaiting-input":

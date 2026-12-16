@@ -2,6 +2,7 @@ import type { RunAgentInput } from "@ag-ui/client";
 import type { ResumeEntry } from "@ag-ui/core";
 import { getJson, postJson } from "@/shared/api/client";
 import {
+  cancelRunResponseSchema,
   conversationListResponseSchema,
   conversationMessagesResponse,
   conversationResponseSchema,
@@ -9,6 +10,7 @@ import {
 } from "./schemas";
 import {
   type ConversationCreateRequest,
+  type CancelRunResponse,
   type ConversationCreateResponse,
   type ConversationListResponse,
   type ConversationMessagesRequest,
@@ -52,6 +54,18 @@ export const sendMessage = async (
   conversationId: string,
 ): Promise<MessageSendResponse> =>
   postJson(`/api/v1/conversations/${conversationId}/messages`, payload, sendMessageResponse);
+
+export const cancelConversationRun = async (
+  conversationId: string,
+  runId: string,
+  options?: { signal?: AbortSignal },
+): Promise<CancelRunResponse> =>
+  postJson(
+    `/api/v1/conversations/${conversationId}/runs/${runId}/cancel`,
+    {},
+    cancelRunResponseSchema,
+    options,
+  );
 
 export type ConversationStreamRequest =
   | {

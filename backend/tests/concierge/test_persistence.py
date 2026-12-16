@@ -4,7 +4,6 @@ import pytest
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
-from app.agents.concierge.graph import build_concierge_graph
 from app.agents.concierge.persistence import (
     create_concierge_persistence,
     normalize_postgres_dsn,
@@ -15,6 +14,7 @@ from app.memory import (
     load_travel_profile,
     save_travel_facts,
 )
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
 from tests.concierge.test_graph import RecordingChatModel, make_context
 
 
@@ -34,7 +34,10 @@ async def test_postgres_checkpointer_restores_history_after_reconnect() -> None:
     context = make_context(first_model)
 
     async with create_concierge_persistence(settings.database_url) as persistence:
-        graph = build_concierge_graph(checkpointer=persistence.checkpointer)
+        graph = build_concierge_graph(
+            chat_model=first_model,
+            checkpointer=persistence.checkpointer,
+        )
         await graph.ainvoke(
             {"messages": [HumanMessage(content="我想去日本旅游。")]},
             config=config,
@@ -43,7 +46,10 @@ async def test_postgres_checkpointer_restores_history_after_reconnect() -> None:
 
     reconnected_model = RecordingChatModel()
     async with create_concierge_persistence(settings.database_url) as persistence:
-        graph = build_concierge_graph(checkpointer=persistence.checkpointer)
+        graph = build_concierge_graph(
+            chat_model=reconnected_model,
+            checkpointer=persistence.checkpointer,
+        )
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="我喜欢自然风光，那九州怎么样？")]},
             config=config,

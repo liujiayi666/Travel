@@ -9,7 +9,6 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
 from app.agents.concierge.context import ConciergeContext
-from app.agents.concierge.nodes import respond
 from app.agents.concierge.state import ConciergeState
 from app.tools.errors import PlaceDataUnavailableError
 from app.tools.places import (
@@ -19,6 +18,7 @@ from app.tools.places import (
     PlacesProviderError,
     search_places,
 )
+from tests.concierge.support import invoke_respond_agent as respond
 from tests.concierge.test_function_calling import ScriptedToolCallingChatModel
 from tests.concierge.test_graph import DEFAULT_USER_ID
 
@@ -201,7 +201,6 @@ async def test_search_places_tool_uses_injected_provider() -> None:
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(search_places,),
         places_provider=provider,
     )
     state: ConciergeState = {
@@ -211,6 +210,7 @@ async def test_search_places_tool_uses_injected_provider() -> None:
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(search_places,),
     )
 
     tool_messages = [message for message in update["messages"] if isinstance(message, ToolMessage)]
@@ -242,7 +242,6 @@ async def test_search_places_tool_maps_empty_result_to_recoverable_error() -> No
         memory_extraction_enabled=False,
         memory_retrieval_enabled=False,
         context_compression_enabled=False,
-        tools=(search_places,),
         places_provider=provider,
     )
     state: ConciergeState = {
@@ -252,6 +251,7 @@ async def test_search_places_tool_maps_empty_result_to_recoverable_error() -> No
     update = await respond(
         state,
         Runtime(context=context, store=InMemoryStore()),
+        tools=(search_places,),
     )
 
     tool_message = next(

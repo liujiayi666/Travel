@@ -6,13 +6,14 @@ export type ChatRunPhase =
   | "creating-conversation"
   | "awaiting-send"
   | "sending"
+  | "cancelling"
   | "awaiting-input"
   | "syncing-history"
   | "sync-failed"
   | "cancelled"
   | "failed";
 
-export type CancellableChatRunPhase = Exclude<ChatRunPhase, "cancelled" | "failed">;
+export type CancellableChatRunPhase = Exclude<ChatRunPhase, "cancelling" | "cancelled" | "failed">;
 
 export interface ChatToolActivity {
   callId: string;
@@ -35,6 +36,7 @@ export interface ChatRun {
   toolActivities: ChatToolActivity[];
   activeStepLabel: string | null;
   serverRunId: string | null;
+  agentRunId: string | null;
   completedExchange: readonly [ConversationMessageResponse, ConversationMessageResponse] | null;
 }
 
@@ -53,6 +55,16 @@ export type AgentRunStatus =
       streamingText: string;
       toolActivities: ChatToolActivity[];
       activeStepLabel: string | null;
+      agentRunId: string | null;
+    }
+  | {
+      kind: "cancelling";
+      runId: string;
+      content: string;
+      streamingText: string;
+      toolActivities: ChatToolActivity[];
+      activeStepLabel: string | null;
+      agentRunId: string | null;
     }
   | {
       kind: "awaiting-input";
@@ -83,6 +95,7 @@ export type ChatRunCommand =
   | { type: "beginResume"; runId: string }
   | { type: "appendStreamingText"; runId: string; delta: string }
   | { type: "applyAgUiEvent"; runId: string; event: BaseEvent; conversationId: string }
+  | { type: "requestCancel"; runId: string }
   | { type: "markSyncing"; runId: string }
   | { type: "markSyncFailed"; runId: string; error: string }
   | { type: "beginSyncRetry"; runId: string }
@@ -110,7 +123,7 @@ export type AgUiEventContext = {
 
 export type AgUiEventEffect =
   | { kind: "ignore" }
-  | { kind: "captureServerRunId"; serverRunId: string }
+  | { kind: "captureServerRunId"; serverRunId: string; agentRunId?: string }
   | { kind: "appendStreamingText"; delta: string }
   | { kind: "upsertToolActivity"; activity: ChatToolActivity }
   | { kind: "setActiveStepLabel"; label: string | null }
@@ -120,7 +133,8 @@ export type AgUiEventEffect =
     }
   | { kind: "markInterrupted"; interrupts: AGUIInterrupt[] }
   | { kind: "markSyncing" }
+  | { kind: "markCancelled" }
   | { kind: "markFailed"; error: string };
 
 export const isCancellableChatRunPhase = (phase: ChatRunPhase): phase is CancellableChatRunPhase =>
-  phase !== "cancelled" && phase !== "failed";
+  phase !== "cancelling" && phase !== "cancelled" && phase !== "failed";

@@ -46,6 +46,7 @@ const toConversationMessage = (message: AGUIMessage): ConversationMessageRespons
   const metadata = metadataRecord(message.metadata);
   const conversationId = metadata.conversationId;
   const createdAt = metadata.createdAt;
+  const status = metadata.status === "cancelled" ? "cancelled" : "completed";
 
   if (typeof conversationId !== "string" || typeof createdAt !== "string") {
     return null;
@@ -56,6 +57,7 @@ const toConversationMessage = (message: AGUIMessage): ConversationMessageRespons
     conversationId,
     role: message.role,
     content: message.content,
+    status,
     createdAt,
   };
 };
@@ -122,6 +124,10 @@ export const mapAgUiEvent = (event: BaseEvent, context: AgUiEventContext): AgUiE
       return {
         kind: "captureServerRunId",
         serverRunId: runStartedEvent.runId,
+        agentRunId:
+          typeof metadataRecord(runStartedEvent.metadata).agentRunId === "string"
+            ? (metadataRecord(runStartedEvent.metadata).agentRunId as string)
+            : undefined,
       };
     }
 
@@ -172,6 +178,10 @@ export const mapAgUiEvent = (event: BaseEvent, context: AgUiEventContext): AgUiE
           kind: "markInterrupted",
           interrupts: runFinishedEvent.outcome.interrupts,
         };
+      }
+
+      if (runFinishedEvent.outcome?.type === "cancelled") {
+        return { kind: "markCancelled" };
       }
 
       return { kind: "markSyncing" };

@@ -8,8 +8,8 @@ from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 
 from app.agents.concierge.context import ConciergeContext
-from app.agents.concierge.nodes import respond
 from app.agents.concierge.state import ConciergeState
+from tests.concierge.support import invoke_respond_agent as respond
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 
@@ -74,22 +74,23 @@ async def test_respond_uses_summarization_middleware_above_threshold() -> None:
         state,
         Runtime(context=make_context(model), store=InMemoryStore()),
     )
-    messages = update["messages"][1:]
+    messages = update["messages"]
 
     assert model.summary_calls == 1
+    model_input = model.seen_messages[-1]
     summaries = [
         message
-        for message in messages
+        for message in model_input
         if message.additional_kwargs.get("lc_source") == "summarization"
     ]
     assert len(summaries) == 1
     assert model.summary in str(summaries[0].content)
-    assert [message.id for message in messages[-3:-1]] == [
+    assert [message.id for message in model_input[-2:]] == [
         "user-5",
         "assistant-6",
     ]
     assert messages[-1].id == "4e3ddce4-2aa7-4a45-97a0-a6fa5dc1cd01"
-    assert "旅行问题 1" not in str([message.content for message in messages])
+    assert "旅行问题 1" not in str([message.content for message in model_input])
 
 
 @pytest.mark.anyio
