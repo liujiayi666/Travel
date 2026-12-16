@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.planner.config import PlannerSettings
+from app.agents.planner.config import PlannerSettings
 
 DEPLOY_ENV_DIR = Path(__file__).resolve().parents[2] / "deploy" / "env"
 

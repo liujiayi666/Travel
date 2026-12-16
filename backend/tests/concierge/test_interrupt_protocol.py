@@ -1,11 +1,11 @@
 from ag_ui.core import RunFinishedEvent
 from langgraph.types import Interrupt as LangGraphInterrupt
 
-from app.concierge.interrupts import (
+from app.agents.concierge.interrupts import (
     build_interrupt_finish_event,
     to_agui_interrupt,
 )
-from app.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge.planner_adapter import BudgetDecision
 
 
 def make_budget_interrupt() -> LangGraphInterrupt:

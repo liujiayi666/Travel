@@ -13,11 +13,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.agent.models import AgentRun
+from app.agents.concierge.ag_ui_service import stream_concierge_ag_ui
+from app.agents.concierge.service import prepare_concierge_run
+from app.agents.models import AgentRun
+from app.agents.planner.streaming import cancel_on_close
 from app.auth.dependencies import get_current_user
 from app.auth.models import User
-from app.concierge.ag_ui_service import stream_concierge_ag_ui
-from app.concierge.service import prepare_concierge_run
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
 from app.core.db import get_db
@@ -25,7 +26,6 @@ from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.errors import LangChainProviderError
 from app.llm_langchain.factory import ChatRuntime
 from app.main import create_app
-from app.planner.streaming import cancel_on_close
 from tests.concierge.support import FakeConciergeGraph
 from tests.concierge.test_graph import RecordingChatModel
 

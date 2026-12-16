@@ -10,9 +10,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import AgentRun
+from app.agents.concierge.service import prepare_concierge_run
+from app.agents.models import AgentRun
 from app.auth.dependencies import get_current_user
-from app.concierge.service import prepare_concierge_run
 from app.conversations.models import Message
 from app.conversations.service import release_conversation_lease_safely
 from app.core.config import settings

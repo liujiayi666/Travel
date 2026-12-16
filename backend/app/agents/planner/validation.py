@@ -3,8 +3,8 @@ from decimal import Decimal
 
 from pydantic import ValidationError
 
-from app.planner.config import PlannerSettings
-from app.planner.models import (
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.models import (
     MAX_ACTIVITIES_PER_DAY,
     MAX_TRAVELERS,
     MAX_TRIP_DAYS,

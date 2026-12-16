@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 from langchain_core.language_models import FakeListChatModel
 
-from app.concierge.context import ConciergeContext
+from app.agents.concierge.context import ConciergeContext
 
 
 def test_context_enables_memory_extraction_by_default() -> None:

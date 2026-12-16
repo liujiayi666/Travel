@@ -10,11 +10,11 @@ from anyio import CancelScope
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.context import AgentRuntimeContext
-from app.agent.errors import AgentTokenBudgetExceededError
-from app.agent.tools.errors import ToolError
-from app.agent.trace import AgentRunTrace
-from app.agent.trace_service import (
+from app.agents.context import AgentRuntimeContext
+from app.agents.errors import AgentTokenBudgetExceededError
+from app.agents.tools.errors import ToolError
+from app.agents.trace import AgentRunTrace
+from app.agents.trace_service import (
     cancel_agent_run,
     complete_agent_run,
     fail_agent_run,

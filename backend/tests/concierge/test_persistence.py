@@ -4,17 +4,17 @@ import pytest
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
-from app.concierge.graph import build_concierge_graph
-from app.concierge.memory import (
-    TravelFacts,
-    load_travel_profile,
-    save_travel_facts,
-)
-from app.concierge.persistence import (
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.persistence import (
     create_concierge_persistence,
     normalize_postgres_dsn,
 )
 from app.core.config import settings
+from app.memory import (
+    TravelFacts,
+    load_travel_profile,
+    save_travel_facts,
+)
 from tests.concierge.test_graph import RecordingChatModel, make_context
 
 

@@ -151,13 +151,15 @@ app/
   itinerary/            结构化行程
   attachments/          文件元数据和对象存储
   collaboration/        WebSocket 房间
-  agent/
+  agents/
     context.py          可信请求级运行上下文
     contracts.py        ToolCall / ToolDefinition / ToolResult 服务端契约
     trace.py            AgentRun 观测收集器
     trace_service.py    AgentRun 持久化生命周期
-    tools/              Weather、MCP 与 ToolRegistry
-  planner/              Graph、Node、状态与旅行领域规则
+    concierge/          Concierge Graph、Node、状态与记忆编排
+    planner/            Planner Graph、Node、状态与旅行领域规则
+  tools/                Weather、Places、MCP 与 ToolRegistry
+  memory/               跨 Agent 复用的旅行画像读写与候选筛选
   llm_langchain/        LangChain Provider、结构化输出、错误与 usage 边界
 ```
 
@@ -301,12 +303,12 @@ DeepSeek / GLM                  Open-Meteo（测试中替换为 fake client）
 
 ```text
 app/
-  agent/
+  agents/
     contracts.py            ToolDefinition、ToolCall、ToolResult
-    tools/
-      base.py               Tool Protocol 与只读工具边界
-      registry.py           工具白名单
-      weather.py            天气输入 Schema、结构化结果和 Open-Meteo adapter
+  tools/
+    base.py                 Tool Protocol 与只读工具边界
+    registry.py             工具白名单
+    weather.py              天气输入 Schema、结构化结果和 Open-Meteo adapter
   llm_langchain/
     results.py              LangChain 结果、usage 与错误归一化
 ```
@@ -319,8 +321,8 @@ A9.1 的历史入口是 `POST /api/v1/conversations/{id}/messages`。工具调�
 
 - 当前保留现有 `core/db`、`alembic`、`chat`、`conversations` 和测试布局；它们不是 A9.1 的改动范围。
 - 暂不增加 Repository；现有 Service 的查询没有跨用例复用证据。
-- `agent/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
-- `agent/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
+- `agents/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
+- `agents/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
 - `llm_langchain/` 当前只实现 DeepSeek 与 GLM；新增真实 Provider 差异时再扩展配置与能力矩阵。
 - 新测试先放 `tests/agent/`；已有扁平测试不需要为目录美观整体迁移。
 
@@ -411,7 +413,7 @@ LLM
 - Trace 只记录规范化工具名、状态、耗时和错误码，不记录工具参数、结果正文、认证头或完整 MCP 消息。
 - 首切片不支持 MCP `resources`、`prompts`、sampling、elicitation、OAuth 或由模型动态发现新 Server。
 
-客户端文件边界固定在 `app/agent/tools/mcp/`：
+客户端文件边界固定在 `app/agents/tools/mcp/`：
 
 - `client.py` 定义应用侧 `McpClient` 接口、归一化描述符和调用结果，并包装 SDK `Client`；SDK 类型不能越过此文件。
 - `manager.py` 负责应用生命周期、连接配置、工具发现、allowlist、应用工具名映射和资源关闭。
@@ -484,7 +486,7 @@ Graph 要逐步长大，而不是先写一个依赖固定城市或固定返回�
 
 当前运行规则：
 
-- `app/planner/` 是唯一 Agent 领域实现；Conversation use case、AG-UI 适配与公开 API 位于 `app/conversations/`。
+- `app/agents/planner/` 与 `app/agents/concierge/` 是 Agent 领域实现；Conversation use case、AG-UI 适配与公开 API 位于 `app/conversations/`。
 - `/api/v1/conversations` 是唯一 Conversation API；旧 `/api/conversations` 与 `/api/runs` 已删除。
 - 手写 Orchestrator、应用自定义 LLM Request/Response 与供应商适配器已删除，不保留 Legacy 开关或双 Runtime。
 - Tool Registry、MCP、AgentRun Trace、Conversation Service 和 AG-UI SSE 继续由应用拥有。
@@ -563,12 +565,27 @@ Conversation Service 直接调用 Planner Graph；不再保留旧 Agent 回退�
 建议模块边界：
 
 ```text
-backend/app/agent/
+backend/app/agents/
   context.py                  可信的请求级运行上下文
   contracts.py                Tool 契约
   trace.py                    Run 观测收集器
   trace_service.py            AgentRun 生命周期
-  tools/                      现有 Tool、Registry 和 MCP Adapter
+  tools/                      Agent 侧 Tool 错误契约与异常映射
+
+backend/app/agents/concierge/
+  state.py                    ConciergeState 与一次对话执行数据
+  context.py                  Graph 运行依赖与可信上下文
+  graph.py                    StateGraph 组装与记忆/规划/中断边
+  nodes.py                    响应与记忆节点
+  planning.py                 路由、Planner 调用与预算冲突恢复
+  planner_adapter.py          Concierge 到 Planner 的边界与结果映射
+  service.py                  Run 准备、lease 与 Conversation 生命周期协作
+  ag_ui_service.py            AG-UI stream、事件映射与异常终态
+
+backend/app/memory/
+  schemas.py                  旅行画像、patch 和候选/选择契约
+  retrieval.py                稳定候选 ID、过滤与空 MemoryContext
+  store.py                    LangGraph Store 读写与画像 patch 合并
 
 backend/app/conversations/
   router.py                   唯一 Conversation API
@@ -576,7 +593,7 @@ backend/app/conversations/
   planner_service.py          Planner JSON use case
   ag_ui_service.py            AG-UI stream 与持久化闭环
 
-backend/app/planner/
+backend/app/agents/planner/
   state.py                    TravelState 与字段职责
   context.py                  Graph 运行依赖与可信上下文
   config.py                   Planner 本地默认配置与不可变配置快照
@@ -594,7 +611,7 @@ backend/app/llm_langchain/
 backend/langgraph.json        LangGraph CLI 与 Studio 配置
 ```
 
-`planner/models.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制 Runtime 生命周期，也不要为了未来换框架提前创建抽象层。
+`agents/planner/models.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制 Runtime 生命周期，也不要为了未来换框架提前创建抽象层。`memory/` 只拥有可复用的画像数据与存储规则，不调用 LLM、HTTP 或 Conversation API。
 
 #### 8.8.2 基础设施复用清单
 

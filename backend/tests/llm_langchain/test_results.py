@@ -2,6 +2,7 @@ import pytest
 from langchain_core.exceptions import ModelTimeoutError
 from langchain_core.messages import AIMessage, HumanMessage
 
+from app.agents.planner.models import TravelRequestDraft
 from app.llm_langchain.errors import (
     LangChainOutputTruncatedError,
     LangChainResponseError,
@@ -13,7 +14,6 @@ from app.llm_langchain.results import (
     require_usage,
     translate_provider_errors,
 )
-from app.planner.models import TravelRequestDraft
 
 
 def _usage() -> dict[str, int]:

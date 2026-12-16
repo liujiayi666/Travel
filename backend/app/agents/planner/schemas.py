@@ -1,6 +1,6 @@
 from pydantic import Field, model_validator
 
-from app.planner.models import (
+from app.agents.planner.models import (
     MAX_TRAVELERS,
     MIN_TRAVELERS,
     DayPlanDraft,

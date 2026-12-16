@@ -1,4 +1,4 @@
-from app.agent.trace import AgentRunTrace
+from app.agents.trace import AgentRunTrace
 from app.llm_langchain.usage import LlmUsage
 
 

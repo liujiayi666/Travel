@@ -3,13 +3,13 @@ from typing import NotRequired, TypedDict
 
 from langchain_core.messages import BaseMessage
 
-from app.planner.light_models import DurableTravelPreferences
-from app.planner.models import (
+from app.agents.planner.models import (
     RequirementGateResult,
     TravelPlan,
     TravelRequestDraft,
     ValidationIssue,
 )
+from app.agents.planner.schemas import DurableTravelPreferences
 
 
 class TravelState(TypedDict):

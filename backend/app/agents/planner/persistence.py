@@ -6,8 +6,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
-from app.planner.light_models import DurableTravelPreferences
-from app.planner.models import (
+from app.agents.planner.models import (
     CostItem,
     DayPlanDraft,
     ItineraryActivity,
@@ -19,6 +18,7 @@ from app.planner.models import (
     TravelRequestDraft,
     ValidationIssue,
 )
+from app.agents.planner.schemas import DurableTravelPreferences
 
 
 @dataclass(frozen=True, slots=True)

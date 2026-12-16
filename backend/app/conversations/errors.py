@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.agent.errors import get_agent_run_error_metadata
+from app.agents.errors import get_agent_run_error_metadata
 
 
 class ConversationNotFoundError(Exception):

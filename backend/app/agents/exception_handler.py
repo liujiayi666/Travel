@@ -3,7 +3,7 @@ import logging
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.agent.errors import (
+from app.agents.errors import (
     AgentRunNotFoundError,
     AgentTokenBudgetExceededError,
     get_agent_run_error_metadata,

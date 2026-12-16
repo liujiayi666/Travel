@@ -14,9 +14,9 @@ from langgraph.types import Interrupt as LangGraphInterrupt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import AgentRun
+from app.agents.concierge.planner_adapter import BudgetDecision
+from app.agents.models import AgentRun
 from app.auth.dependencies import get_current_user
-from app.concierge.planner_adapter import BudgetDecision
 from app.conversations.models import Message
 from app.core.config import settings
 from app.core.db import get_db

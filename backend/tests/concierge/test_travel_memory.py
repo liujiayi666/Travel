@@ -6,8 +6,8 @@ from langchain_core.messages import HumanMessage
 from langgraph.store.memory import InMemoryStore
 from pydantic import ValidationError
 
-from app.concierge.graph import build_concierge_graph
-from app.concierge.memory import (
+from app.agents.concierge.graph import build_concierge_graph
+from app.memory import (
     TravelFacts,
     TravelHistory,
     TravelPreferences,

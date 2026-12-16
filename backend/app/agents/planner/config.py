@@ -1,6 +1,6 @@
 from pydantic import Field
 
-from app.planner.models import (
+from app.agents.planner.models import (
     MAX_TRAVELERS,
     MAX_TRIP_DAYS,
     MIN_TRAVELERS,

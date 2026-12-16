@@ -3,10 +3,10 @@ import uuid
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import PlannerOutcome, PlannerRequest
-from app.concierge.planning import TurnRouteDecision
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.planner_adapter import PlannerOutcome, PlannerRequest
+from app.agents.concierge.planning import TurnRouteDecision
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 from tests.concierge.test_turn_routing import RoutingChatModel
 

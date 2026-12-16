@@ -10,9 +10,9 @@ from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planning import TurnRouteDecision
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.planning import TurnRouteDecision
 
 DEFAULT_USER_ID = uuid.UUID("9fcc7b9e-06a0-4dc4-9868-d27f5748674f")
 

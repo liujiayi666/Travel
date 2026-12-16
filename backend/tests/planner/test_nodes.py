@@ -11,21 +11,9 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.messages.ai import UsageMetadata
 from langchain_core.runnables import RunnableLambda
 
-from app.agent.trace import AgentRunTrace
-from app.planner.config import PlannerSettings
-from app.planner.context import PlannerContext
-from app.planner.light_models import (
-    ConversationSummary,
-    DurableTravelPreferences,
-    PlannerAnalysis,
-)
-from app.planner.light_nodes import (
-    analyze_request,
-    compress_context,
-    finalize,
-    validate_request,
-)
-from app.planner.models import (
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.context import PlannerContext
+from app.agents.planner.models import (
     ItineraryActivity,
     ItineraryDay,
     RequirementGateResult,
@@ -33,6 +21,18 @@ from app.planner.models import (
     TravelRequest,
     TravelRequestDraft,
 )
+from app.agents.planner.nodes import (
+    analyze_request,
+    compress_context,
+    finalize,
+    validate_request,
+)
+from app.agents.planner.schemas import (
+    ConversationSummary,
+    DurableTravelPreferences,
+    PlannerAnalysis,
+)
+from app.agents.trace import AgentRunTrace
 
 
 class FakeStructuredChatModel:

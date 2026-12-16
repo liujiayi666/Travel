@@ -8,8 +8,10 @@ from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
-from app.concierge.context import ConciergeContext
-from app.concierge.memory import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.nodes import respond, retrieve_memory
+from app.agents.concierge.state import ConciergeState
+from app.memory import (
     MemorySelection,
     TravelFacts,
     TravelHistory,
@@ -17,8 +19,6 @@ from app.concierge.memory import (
     TravelProfile,
     save_travel_profile,
 )
-from app.concierge.nodes import respond, retrieve_memory
-from app.concierge.state import ConciergeState
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 

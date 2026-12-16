@@ -47,6 +47,7 @@
     "chromatic": "^18.15.6",
     "jsdom": "^30.1.3",
     "oxlint": "^1.81.0",
+    "prettier": "^3.6.2",
     "playwright": "latest",
     "storybook": "^10.6.4",
     "typescript": "~6.0.2",

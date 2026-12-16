@@ -42,16 +42,16 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Interrupt as LangGraphInterrupt
 from sqlalchemy import select
 
-from app.agent.models import AgentRun
-from app.concierge.ag_ui_service import (
+from app.agents.concierge.ag_ui_service import (
     ConciergeGraph,
     latest_ag_ui_user_content,
     stream_concierge_ag_ui,
 )
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import BudgetDecision
-from app.concierge.planning import TurnRouteDecision
-from app.concierge.service import prepare_concierge_run
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge.planning import TurnRouteDecision
+from app.agents.concierge.service import prepare_concierge_run
+from app.agents.models import AgentRun
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
 from app.llm_langchain.factory import ChatRuntime
@@ -1014,7 +1014,7 @@ async def test_snapshot_failure_after_commit_keeps_run_successful(
         raise RuntimeError("snapshot query failed")
 
     monkeypatch.setattr(
-        "app.concierge.ag_ui_service._load_db_snapshot_messages",
+        "app.agents.concierge.ag_ui_service._load_db_snapshot_messages",
         fail_snapshot,
     )
 

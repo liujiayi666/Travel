@@ -5,9 +5,9 @@ from decimal import Decimal
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.errors import AgentRunNotFoundError
-from app.agent.models import AgentRun, AgentRunStatus, AgentToolCall
-from app.agent.trace import AgentRunTrace, ToolExecutionTrace
+from app.agents.errors import AgentRunNotFoundError
+from app.agents.models import AgentRun, AgentRunStatus, AgentToolCall
+from app.agents.trace import AgentRunTrace, ToolExecutionTrace
 from app.conversations.models import Conversation
 
 _FAILED_TERMINAL_STATUSES: frozenset[AgentRunStatus] = frozenset(

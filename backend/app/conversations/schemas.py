@@ -4,8 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.agents.planner.models import RequestAssumption, TravelPlan, ValidationIssue
 from app.llm_langchain.usage import LlmUsage
-from app.planner.models import RequestAssumption, TravelPlan, ValidationIssue
 
 MAX_TEXT_CHARS_PER_MESSAGE = 4000
 

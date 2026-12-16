@@ -7,9 +7,9 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 
-from app.concierge.context import ConciergeContext
-from app.concierge.nodes import respond
-from app.concierge.state import ConciergeState
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.nodes import respond
+from app.agents.concierge.state import ConciergeState
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 

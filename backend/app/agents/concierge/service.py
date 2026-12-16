@@ -5,8 +5,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.models import AgentRun
-from app.agent.trace_service import create_agent_run
+from app.agents.models import AgentRun
+from app.agents.trace_service import create_agent_run
 from app.conversations.service import (
     PreparedConversationRun,
     prepare_conversation_run,

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
-from app.concierge.planner_adapter import PlannerRunner
+from app.agents.concierge.planner_adapter import PlannerRunner
 from app.tools.places import PlacesProvider
 from app.tools.weather import WeatherProvider
 

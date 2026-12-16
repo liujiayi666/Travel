@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.agent.models import AgentRun
+from app.agents.models import AgentRun
 from app.auth.dependencies import get_current_user
 from app.auth.models import User
 from app.conversations.models import Conversation, Message

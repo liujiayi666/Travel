@@ -1,7 +1,7 @@
 from langgraph.graph import END, START, StateGraph
 
-from app.planner.context import PlannerContext
-from app.planner.light_nodes import (
+from app.agents.planner.context import PlannerContext
+from app.agents.planner.nodes import (
     analyze_request,
     compress_context,
     finalize,
@@ -11,7 +11,7 @@ from app.planner.light_nodes import (
     validate_plan,
     validate_request,
 )
-from app.planner.state import TravelState
+from app.agents.planner.state import TravelState
 
 
 def build_travel_planner_graph(*, checkpointer=None, store=None):

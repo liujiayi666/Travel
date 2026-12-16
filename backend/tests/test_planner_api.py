@@ -13,7 +13,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.agent.models import AgentRun
+from app.agents.models import AgentRun
+from app.agents.planner.models import (
+    RequestAssumption,
+    RequirementGateResult,
+    ValidationIssue,
+)
 from app.auth.dependencies import get_current_user
 from app.auth.models import User
 from app.conversations.models import Conversation, Message
@@ -22,11 +27,6 @@ from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.errors import LangChainProviderError
 from app.main import create_app
-from app.planner.models import (
-    RequestAssumption,
-    RequirementGateResult,
-    ValidationIssue,
-)
 
 
 def completed_state(

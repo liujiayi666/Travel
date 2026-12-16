@@ -3,8 +3,8 @@ import logging
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
-from app.agent.errors import get_agent_run_error_metadata
-from app.agent.tools.errors import (
+from app.agents.errors import get_agent_run_error_metadata
+from app.agents.tools.errors import (
     McpCallError,
     McpConnectionError,
     McpInvalidResultError,

@@ -11,17 +11,15 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.runnables.config import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent.trace import AgentRunTrace
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.planner_adapter import (
     LangGraphPlannerRunner,
     get_concierge_planner_graph,
 )
-from app.concierge.planning import TurnRouteDecision
-from app.planner.config import PlannerSettings
-from app.planner.light_models import ItineraryChunkDraft, PlannerAnalysis
-from app.planner.models import (
+from app.agents.concierge.planning import TurnRouteDecision
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.models import (
     BudgetInclusion,
     BudgetScope,
     CostItem,
@@ -29,6 +27,8 @@ from app.planner.models import (
     ItineraryActivity,
     TravelRequestDraft,
 )
+from app.agents.planner.schemas import ItineraryChunkDraft, PlannerAnalysis
+from app.agents.trace import AgentRunTrace
 from tests.concierge.test_graph import DEFAULT_USER_ID
 
 

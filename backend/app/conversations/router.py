@@ -8,21 +8,22 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.trace_service import get_agent_run
-from app.auth.dependencies import get_current_user, require_trusted_origin
-from app.auth.models import User
-from app.concierge.ag_ui_service import (
+from app.agents.concierge.ag_ui_service import (
     ConciergeResumeConflictError,
     ConciergeResumeInputError,
     latest_ag_ui_user_content,
     load_concierge_resume_input,
     stream_concierge_ag_ui,
 )
-from app.concierge.dependencies import require_owned_conversation
-from app.concierge.service import (
+from app.agents.concierge.dependencies import require_owned_conversation
+from app.agents.concierge.service import (
     prepare_concierge_resume_run,
     prepare_concierge_run,
 )
+from app.agents.planner.streaming import ClosingStreamingResponse, cancel_on_close
+from app.agents.trace_service import get_agent_run
+from app.auth.dependencies import get_current_user, require_trusted_origin
+from app.auth.models import User
 from app.conversations.pagination import InvalidMessageCursorError
 from app.conversations.planner_service import send_planner_message
 from app.conversations.run_presenter import to_agent_run_response
@@ -44,7 +45,6 @@ from app.conversations.service import (
 from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.factory import ChatRuntime
-from app.planner.streaming import ClosingStreamingResponse, cancel_on_close
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 

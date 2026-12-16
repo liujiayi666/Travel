@@ -7,19 +7,19 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.graph import build_concierge_graph
+from app.agents.concierge.planner_adapter import (
     BudgetConflict,
     BudgetDecision,
     PlannerOutcome,
     PlannerRequest,
 )
-from app.concierge.planning import (
+from app.agents.concierge.planning import (
     BUDGET_PLANNING_CANCELLED_MESSAGE,
     TurnRouteDecision,
 )
-from app.concierge.state import ConciergeState
+from app.agents.concierge.state import ConciergeState
 from tests.concierge.test_graph import DEFAULT_USER_ID
 from tests.concierge.test_turn_routing import RoutingChatModel
 

@@ -23,8 +23,9 @@ from langchain_core.messages import (
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 
-from app.concierge.context import ConciergeContext
-from app.concierge.memory import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.state import ConciergeState
+from app.memory import (
     MemoryContext,
     MemoryFieldId,
     MemorySelection,
@@ -37,7 +38,6 @@ from app.concierge.memory import (
     memory_context_has_content,
     travel_profile_has_content,
 )
-from app.concierge.state import ConciergeState
 from app.tools.errors import (
     RecoverableToolError,
 )

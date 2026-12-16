@@ -4,7 +4,7 @@ from langchain.messages import AnyMessage
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.message import add_messages
 
-from app.concierge.state import ConciergeState
+from app.agents.concierge.state import ConciergeState
 
 
 def test_concierge_state_uses_add_messages_reducer() -> None:

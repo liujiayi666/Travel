@@ -10,8 +10,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from langgraph.types import Interrupt as LangGraphInterrupt
 
-from app.concierge import studio
-from app.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge import studio
+from app.agents.concierge.planner_adapter import BudgetDecision
 from app.llm_langchain.errors import LangChainNotConfiguredError
 
 
