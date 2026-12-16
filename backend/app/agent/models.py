@@ -20,11 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base
 
 AgentRunStatus = Literal[
-    "running",
-    "completed",
-    "failed",
-    "cancelled",
-    "max_steps_reached",
+    "running", "completed", "failed", "cancelled", "max_steps_reached", "interrupted"
 ]
 
 
@@ -96,7 +92,7 @@ class AgentRun(Base):
             "id",
         ),
         CheckConstraint(
-            "status in ('running', 'completed', 'failed', 'cancelled', 'max_steps_reached')",
+            "status in ('running', 'completed', 'failed', 'cancelled', 'max_steps_reached','interrupted')",
             name="status_valid",
         ),
         CheckConstraint(

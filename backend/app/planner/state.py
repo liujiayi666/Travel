@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import NotRequired, TypedDict
 
 from langchain_core.messages import BaseMessage
@@ -24,3 +25,6 @@ class TravelState(TypedDict):
     plan: NotRequired[TravelPlan | None]
     plan_issues: NotRequired[tuple[ValidationIssue, ...] | None]
     final_message: NotRequired[str | None]
+    plan_repair_attempts: NotRequired[int]
+    budget_override: NotRequired[Decimal | None]
+    prioritize_low_cost: NotRequired[bool]

@@ -1,17 +1,18 @@
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import SimpleChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
 from app.concierge.context import ConciergeContext
 from app.concierge.graph import build_concierge_graph
+from app.concierge.planning import TurnRouteDecision
 
 DEFAULT_USER_ID = uuid.UUID("9fcc7b9e-06a0-4dc4-9868-d27f5748674f")
 
@@ -20,6 +21,29 @@ class RecordingChatModel(SimpleChatModel):
     model_name: str = "recording-chat-model"
     seen_messages: list[tuple[BaseMessage, ...]] = Field(default_factory=list)
     response_text: str = "九州适合偏好自然风光、节奏舒缓的旅行。"
+    route_decision: Literal["respond", "plan"] = "respond"
+
+    def with_structured_output(
+        self,
+        schema,
+        **kwargs: Any,
+    ) -> Any:
+        del kwargs
+        if schema is not TurnRouteDecision:
+            raise NotImplementedError(f"RecordingChatModel does not support schema {schema!r}")
+
+        async def invoke(
+            messages: list[BaseMessage],
+            **invoke_kwargs: Any,
+        ) -> dict[str, Any]:
+            del messages, invoke_kwargs
+            return {
+                "raw": AIMessage(content=""),
+                "parsed": TurnRouteDecision(route=self.route_decision),
+                "parsing_error": None,
+            }
+
+        return RunnableLambda(invoke)
 
     def bind_tools(
         self,

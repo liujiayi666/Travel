@@ -13,6 +13,7 @@ def test_planner_settings_provide_local_defaults() -> None:
     assert settings.default_travelers == 2
     assert settings.default_travel_style == "balanced"
     assert settings.default_currency == "CNY"
+    assert settings.max_plan_repair_attempts == 2
 
 
 def test_planner_settings_accept_explicit_local_overrides() -> None:
@@ -53,6 +54,8 @@ def test_default_provider_output_limits_cover_planner_tasks() -> None:
         ("default_travelers", MAX_TRAVELERS + 1),
         ("default_travel_style", "fast"),
         ("default_currency", "cny"),
+        ("max_plan_repair_attempts", -1),
+        ("max_plan_repair_attempts", 6),
     ],
 )
 def test_planner_settings_reject_invalid_local_values(

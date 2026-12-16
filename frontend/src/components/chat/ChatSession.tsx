@@ -10,6 +10,7 @@ import { useChatDraft } from "@/components/chat/draft";
 import { useChatRuntime } from "@/hooks/chat";
 import { ChatHeader } from "./ChatHeader";
 import { ChatLayout } from "./ChatLayout";
+import { BudgetConflictCard } from "./BudgetConflictCard";
 import {
   Composer,
   type ComposerActions,
@@ -76,6 +77,16 @@ export const ChatSession = ({
     }
   }
   const visibleMessages = [...runtime.messages, ...pendingMessages];
+  const interruptPrompt =
+    runtime.isAwaitingInput && runtime.interrupts?.length
+      ? runtime.interrupts.map((interrupt) => (
+          <BudgetConflictCard
+            key={interrupt.id}
+            interrupt={interrupt}
+            onResolve={runtime.resumeInterrupt}
+          />
+        ))
+      : null;
   const olderMessages: OlderMessagesState = !runtime.hasOlderMessages
     ? { status: "unavailable" }
     : runtime.isLoadingOlderMessages
@@ -94,6 +105,7 @@ export const ChatSession = ({
           : latestToolActivity?.status === "failed"
             ? `${latestToolActivity.toolName} failed.`
             : null;
+  const activeStatus = runtime.run?.activeStepLabel ?? toolStatus;
   const historyError = invalidConversationId || runtime.historyState.status === "error";
   const sendError = runtime.error;
   const errorTitle = runtime.syncFailed
@@ -119,7 +131,7 @@ export const ChatSession = ({
             ? "error"
             : runtime.syncFailed
               ? "error"
-              : runtime.isSending
+                : runtime.isSending || runtime.isAwaitingInput
                 ? "sending"
                 : "ready";
 
@@ -155,7 +167,8 @@ export const ChatSession = ({
     messages: visibleMessages,
     olderMessages,
     isSending: runtime.isSending && runtime.streamingText.length === 0,
-    toolStatus,
+    toolStatus: activeStatus,
+    interruptPrompt,
     sendError,
     errorTitle,
     onRetry: runtime.syncFailed ? runtime.retrySync : undefined,

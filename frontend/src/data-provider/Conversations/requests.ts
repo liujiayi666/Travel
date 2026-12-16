@@ -1,4 +1,5 @@
 import type { RunAgentInput } from "@ag-ui/client";
+import type { ResumeEntry } from "@ag-ui/core";
 import { getJson, postJson } from "@/shared/api/client";
 import {
   conversationListResponseSchema,
@@ -55,8 +56,18 @@ export const sendMessage = async (
     sendMessageResponse,
   );
 
+export type ConversationStreamRequest =
+  | {
+      kind: "message";
+      content: string;
+    }
+  | {
+      kind: "resume";
+      entry: ResumeEntry;
+    };
+
 export function streamMessage(
-  payload: MessageSendRequest,
+  payload: ConversationStreamRequest,
   conversationId: string,
   options?: StreamMessageOptions,
 ): ReturnType<typeof runAgent> {
@@ -64,21 +75,33 @@ export function streamMessage(
     `/api/v1/conversations/${conversationId}/messages/stream`,
   );
 
-  const input: RunAgentInput = {
-    threadId: conversationId,
-    runId: crypto.randomUUID(),
-    messages: [
-      {
-        id: crypto.randomUUID(),
-        role: "user",
-        content: payload.content,
-      },
-    ],
-    tools: [],
-    context: [],
-    state: {},
-    forwardedProps: {},
-  };
+  const input: RunAgentInput =
+    payload.kind === "message"
+      ? {
+          threadId: conversationId,
+          runId: crypto.randomUUID(),
+          messages: [
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              content: payload.content,
+            },
+          ],
+          tools: [],
+          context: [],
+          state: {},
+          forwardedProps: {},
+        }
+      : {
+          threadId: conversationId,
+          runId: crypto.randomUUID(),
+          messages: [],
+          tools: [],
+          context: [],
+          state: {},
+          forwardedProps: {},
+          resume: [payload.entry],
+        };
 
   return runAgent(agent, input, options?.signal);
 }

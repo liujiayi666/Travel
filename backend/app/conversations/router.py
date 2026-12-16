@@ -5,13 +5,24 @@ from typing import Annotated
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.trace_service import get_agent_run
 from app.auth.dependencies import get_current_user, require_trusted_origin
 from app.auth.models import User
-from app.conversations.ag_ui_service import latest_ag_ui_user_content, stream_planner_ag_ui
+from app.concierge.ag_ui_service import (
+    ConciergeResumeConflictError,
+    ConciergeResumeInputError,
+    latest_ag_ui_user_content,
+    load_concierge_resume_input,
+    stream_concierge_ag_ui,
+)
+from app.concierge.dependencies import require_owned_conversation
+from app.concierge.service import (
+    prepare_concierge_resume_run,
+    prepare_concierge_run,
+)
 from app.conversations.pagination import InvalidMessageCursorError
 from app.conversations.planner_service import send_planner_message
 from app.conversations.run_presenter import to_agent_run_response
@@ -29,12 +40,11 @@ from app.conversations.service import (
     create_conversation,
     list_conversations,
     list_messages,
-    prepare_conversation_run,
 )
 from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.factory import ChatRuntime
-from app.planner.streaming import cancel_on_close
+from app.planner.streaming import ClosingStreamingResponse, cancel_on_close
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 
@@ -165,7 +175,10 @@ async def send_conversation_message(
 @router.post(
     "/{conversation_id}/messages/stream",
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_trusted_origin)],
+    dependencies=[
+        Depends(require_trusted_origin),
+        Depends(require_owned_conversation),
+    ],
 )
 async def stream_conversation_message(
     session: Annotated[AsyncSession, Depends(get_db)],
@@ -175,6 +188,12 @@ async def stream_conversation_message(
     request: Request,
     chat_runtime: Annotated[ChatRuntime, Depends(get_chat_runtime)],
 ):
+    graph = getattr(request.app.state, "concierge_graph", None)
+    if graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Travel concierge is not configured.",
+        )
     if payload.thread_id != str(conversation_id):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -187,45 +206,87 @@ async def stream_conversation_message(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="runId must be between 1 and 200 characters.",
         )
+    payload = payload.model_copy(update={"run_id": protocol_run_id})
+    resume_command: Command | None = None
 
-    try:
-        content = latest_ag_ui_user_content(payload)
-    except (ValueError, AttributeError):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid AG-UI run input.",
-        ) from None
-
-    graph = request.app.state.travel_planner_graph
-    if graph is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Travel planner is not configured.",
+    if payload.resume:
+        try:
+            resume_input = await load_concierge_resume_input(
+                graph,
+                user_id=user.id,
+                input_data=payload,
+            )
+        except ConciergeResumeConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from None
+        except ConciergeResumeInputError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from None
+        active = await prepare_concierge_resume_run(
+            session,
+            user_id=user.id,
+            conversation_id=conversation_id,
+            content=resume_input.content,
+            user_message_id=resume_input.user_message_id,
+            provider_name=chat_runtime.provider,
+            model=chat_runtime.model.model_name,
         )
-    prepared = await prepare_conversation_run(
-        session,
-        user_id=user.id,
-        conversation_id=conversation_id,
-        content=content,
-    )
+        resume_command = Command(
+            resume=resume_input.resume_value,
+        )
+    else:
+        try:
+            content = latest_ag_ui_user_content(payload)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid AG-UI run input.",
+            ) from None
+
+        active = await prepare_concierge_run(
+            session,
+            user_id=user.id,
+            conversation_id=conversation_id,
+            content=content,
+            provider_name=chat_runtime.provider,
+            model=chat_runtime.model.model_name,
+        )
+
+    weather_provider = getattr(request.app.state, "concierge_weather_provider", None)
+    places_provider = getattr(request.app.state, "concierge_places_provider", None)
+    mcp_tools = getattr(request.app.state, "concierge_mcp_tools", ())
     encoder = EventEncoder(accept=request.headers.get("accept", "text/event-stream"))
 
     async def event_stream():
         async with aclosing(
             cancel_on_close(
-                stream_planner_ag_ui(
+                stream_concierge_ag_ui(
                     session,
-                    chat_runtime=chat_runtime,
-                    prepared=prepared,
                     graph=graph,
-                    protocol_run_id=protocol_run_id,
+                    conversation_id=conversation_id,
+                    user_id=user.id,
+                    input_data=payload,
+                    chat_runtime=chat_runtime,
+                    concierge_prepared_run=active,
+                    places_provider=places_provider,
+                    weather_provider=weather_provider,
+                    mcp_tools=mcp_tools,
+                    resume_command=resume_command,
                 )
             )
         ) as events:
             async for event in events:
                 yield encoder.encode(event)
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         event_stream(),
         media_type=encoder.get_content_type(),
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )

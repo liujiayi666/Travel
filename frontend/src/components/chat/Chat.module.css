@@ -251,6 +251,73 @@
   border-radius: var(--radius-surface);
 }
 
+.interruptCard {
+  display: grid;
+  width: 100%;
+  max-width: var(--chat-content-max);
+  padding: var(--space-4);
+  margin-inline: auto;
+  box-sizing: border-box;
+  gap: var(--space-3);
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--shadow-surface);
+}
+
+.interruptHeader {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.interruptTitle {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-body);
+}
+
+.interruptMessage {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-body-small);
+  line-height: var(--line-height-body-small);
+}
+
+.interruptFacts {
+  display: grid;
+  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-2);
+}
+
+.interruptFact {
+  display: grid;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-half);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-control);
+}
+
+.interruptFact dt {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+}
+
+.interruptFact dd {
+  margin: 0;
+  font-size: var(--font-size-body-small);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-body-small);
+}
+
+.interruptActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .loadOlderButton {
   align-self: center;
   min-height: var(--touch-target);

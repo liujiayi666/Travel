@@ -14,7 +14,12 @@ from app.agent.context import AgentRuntimeContext
 from app.agent.errors import AgentTokenBudgetExceededError
 from app.agent.tools.errors import ToolError
 from app.agent.trace import AgentRunTrace
-from app.agent.trace_service import cancel_agent_run, complete_agent_run, fail_agent_run
+from app.agent.trace_service import (
+    cancel_agent_run,
+    complete_agent_run,
+    fail_agent_run,
+    interrupt_agent_run,
+)
 from app.conversations.errors import ConversationBusyError, ConversationNotFoundError
 from app.conversations.models import Conversation, Message
 from app.conversations.pagination import (
@@ -518,6 +523,44 @@ async def persist_failed_run_safely(
                     "run_id": agent_run_id,
                     "failure_code": failure_code_value,
                 },
+            )
+
+
+async def persist_interrupted_run_safely(
+    session: AsyncSession,
+    *,
+    agent_run_id: uuid.UUID | None,
+    trace: AgentRunTrace,
+    duration_ms: int,
+    estimated_cost_usd: Decimal | None,
+) -> None:
+    if agent_run_id is None:
+        return
+
+    with CancelScope(shield=True):
+        try:
+            finalized = await interrupt_agent_run(
+                session,
+                agent_run_id=agent_run_id,
+                trace=trace,
+                duration_ms=duration_ms,
+                estimated_cost_usd=estimated_cost_usd,
+            )
+
+            if not finalized:
+                await session.rollback()
+                logger.warning(
+                    "Agent run was already terminal",
+                    extra={"run_id": agent_run_id},
+                )
+                return
+
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            logger.exception(
+                "Failed to persist interrupted agent run",
+                extra={"run_id": agent_run_id},
             )
 
 

@@ -42,6 +42,24 @@ describe("chatRuntimeStore", () => {
     );
   });
 
+  it("tracks and clears the active AG-UI step label", () => {
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage("conversation-1", "北京到云南");
+    const store = useChatRuntimeStore.getState();
+
+    store.claimForSending(runId);
+    store.setActiveStepLabel(runId, "Planning your itinerary…");
+    expect(
+      useChatRuntimeStore.getState().runsById[runId].activeStepLabel,
+    ).toBe("Planning your itinerary…");
+
+    store.setActiveStepLabel(runId, null);
+    expect(
+      useChatRuntimeStore.getState().runsById[runId].activeStepLabel,
+    ).toBeNull();
+  });
+
   it("retries a failed send without creating a new run", () => {
     const runId = useChatRuntimeStore
       .getState()
@@ -162,5 +180,63 @@ describe("chatRuntimeStore", () => {
         conversationId: "conversation-b",
       }),
     ]);
+  });
+
+  it("stores an interrupt and moves the run to awaiting-input", () => {
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage("conversation-1", "帮我规划成都三天");
+    const store = useChatRuntimeStore.getState();
+    const interrupt = {
+      id: "budget-interrupt-1",
+      reason: "budget_conflict",
+      message: "当前方案超出预算。",
+      responseSchema: {
+        type: "object",
+        properties: {
+          action: {
+            enum: ["raise_budget", "keep_budget", "cancel"],
+          },
+        },
+      },
+      metadata: {
+        budget: "5000",
+        estimated_total: "6200",
+      },
+    };
+
+    store.claimForSending(runId);
+    store.markInterrupted(runId, [interrupt]);
+
+    expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
+      phase: "awaiting-input",
+      interrupts: [interrupt],
+    });
+  });
+
+  it("lets only one caller begin resuming an interrupted run", () => {
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage("conversation-1", "帮我规划成都三天");
+    const store = useChatRuntimeStore.getState();
+    const interrupt = {
+      id: "budget-interrupt-1",
+      reason: "budget_conflict",
+      message: "当前方案超出预算。",
+    };
+
+    store.claimForSending(runId);
+    store.markInterrupted(runId, [interrupt]);
+
+    expect(
+      useChatRuntimeStore.getState().beginResume(runId),
+    ).toBe(true);
+    expect(
+      useChatRuntimeStore.getState().beginResume(runId),
+    ).toBe(false);
+    expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
+      phase: "sending",
+      interrupts: [],
+    });
   });
 });

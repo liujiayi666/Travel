@@ -1,4 +1,5 @@
 import unicodedata
+from decimal import Decimal
 
 from pydantic import ValidationError
 
@@ -10,6 +11,8 @@ from app.planner.models import (
     MIN_ACTIVITIES_PER_DAY,
     MIN_TRAVELERS,
     MIN_TRIP_DAYS,
+    BudgetInclusion,
+    CostCategory,
     DayPlanDraft,
     RequestAssumption,
     RequirementGateResult,
@@ -30,6 +33,22 @@ _CLARIFICATION_BY_ISSUE = {
     "date_range_invalid": "结束日期不能早于开始日期，请确认旅行日期。",
     "date_range_incomplete": "请同时提供开始和结束日期，或只提供开始日期与旅行天数。",
     "date_days_mismatch": "出行天数与起止日期不一致，请确认保留哪一组信息。",
+}
+
+_BUDGET_INCLUSION_CATEGORIES: dict[BudgetInclusion, CostCategory] = {
+    "round_trip_transport": "round_trip_transport",
+    "accommodation": "accommodation",
+    "meals": "meals",
+    "local_transport": "transport",
+    "activities": "activities",
+}
+
+_BUDGET_INCLUSION_LABELS: dict[BudgetInclusion, str] = {
+    "round_trip_transport": "往返大交通",
+    "accommodation": "住宿",
+    "meals": "餐饮",
+    "local_transport": "当地交通",
+    "activities": "活动",
 }
 
 
@@ -133,7 +152,17 @@ def evaluate_travel_request(
             )
         )
 
-    if draft.budget is not None and draft.budget <= 0:
+    budget = draft.budget
+    if budget is not None and draft.budget_scope == "per_person":
+        budget *= travelers
+        assumptions.append(
+            RequestAssumption(
+                code="budget_per_person_converted",
+                message=(f"按 {travelers} 人将人均预算换算为 {budget:.2f} 元的整趟行程总预算。"),
+            )
+        )
+
+    if budget is not None and budget <= 0:
         issues.append(
             ValidationIssue(
                 code="budget_invalid",
@@ -194,6 +223,7 @@ def evaluate_travel_request(
             destination=destination,
             days=days,
             travelers=travelers,
+            budget=budget,
             currency=currency,
             travel_style=travel_style,
         )
@@ -232,6 +262,7 @@ def _build_travel_request(
     destination: str,
     days: int,
     travelers: int,
+    budget: Decimal | None,
     currency: str,
     travel_style: TravelStyle,
 ) -> TravelRequest:
@@ -239,8 +270,9 @@ def _build_travel_request(
         destination=destination,
         days=days,
         travelers=travelers,
-        budget=draft.budget,
+        budget=budget,
         currency=currency,
+        budget_includes=draft.budget_includes,
         departure_city=draft.departure_city,
         start_date=draft.start_date,
         end_date=draft.end_date,
@@ -338,6 +370,18 @@ def validate_travel_plan(
                 message="计划没有任何费用分项，无法验证预算。",
             )
         )
+
+    positive_cost_categories = {item.category for item in plan.cost_items if item.amount > 0}
+    for inclusion in request.budget_includes:
+        required_category = _BUDGET_INCLUSION_CATEGORIES[inclusion]
+        if required_category not in positive_cost_categories:
+            label = _BUDGET_INCLUSION_LABELS[inclusion]
+            issues.append(
+                ValidationIssue(
+                    code="budget_inclusion_missing",
+                    message=(f"用户要求预算包含{label}，但计划费用分项中没有对应的正数费用估算。"),
+                )
+            )
 
     if request.budget is not None and currency_matches and plan.estimated_total > request.budget:
         issues.append(

@@ -36,10 +36,13 @@ const makeRuntime = (overrides: Record<string, unknown> = {}) => ({
   loadOlderMessages: vi.fn().mockResolvedValue(undefined),
   isBusy: false,
   isSending: false,
+  isAwaitingInput: false,
+  interrupts: [],
   syncFailed: false,
   error: null,
   streamingText: "",
   submitMessage: vi.fn().mockResolvedValue(true),
+  resumeInterrupt: vi.fn().mockResolvedValue(true),
   stop: vi.fn(),
   retrySync: vi.fn(),
   ...overrides,
@@ -174,6 +177,31 @@ describe("ChatSession", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the active planner step while waiting for a response", () => {
+    runtimeMock.mockReturnValue(
+      makeRuntime({
+        run: {
+          id: "run-1",
+          conversationId: "conversation-1",
+          content: "北京到云南",
+          phase: "sending",
+          error: null,
+          streamingText: "",
+          activeStepLabel: "Planning your itinerary…",
+        },
+        streamingText: "",
+        isBusy: true,
+        isSending: true,
+      }),
+    );
+
+    renderChatSession();
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Planning your itinerary…",
+    );
+  });
+
   it("renders streamed assistant text without the waiting placeholder", () => {
     runtimeMock.mockReturnValue(
       makeRuntime({
@@ -199,6 +227,70 @@ describe("ChatSession", () => {
     expect(
       screen.getByRole("button", { name: "Stop generating" }),
     ).toBeEnabled();
+  });
+
+  it("renders a budget conflict card and submits the chosen decision", async () => {
+    const user = userEvent.setup();
+    const runtime = makeRuntime({
+      run: {
+        id: "run-1",
+        conversationId: "conversation-1",
+        content: "帮我规划成都三天",
+        phase: "awaiting-input",
+        error: null,
+        streamingText: "",
+        interrupts: [
+          {
+            id: "budget-interrupt-1",
+            reason: "budget_conflict",
+            message: "当前方案超出预算。",
+            metadata: {
+              budget: "5000",
+              currency: "CNY",
+              estimated_total: "6200",
+              over_by: "1200",
+            },
+          },
+        ],
+      },
+      isBusy: true,
+      isAwaitingInput: true,
+      interrupts: [
+        {
+          id: "budget-interrupt-1",
+          reason: "budget_conflict",
+          message: "当前方案超出预算。",
+          metadata: {
+            budget: "5000",
+            currency: "CNY",
+            estimated_total: "6200",
+            over_by: "1200",
+          },
+        },
+      ],
+    });
+    runtimeMock.mockReturnValue(runtime);
+    const view = renderChatSession();
+
+    expect(
+      screen.getByText("Budget decision required"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("5000 CNY")).toBeInTheDocument();
+    expect(view.input).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Keep budget",
+      }),
+    );
+
+    expect(runtime.resumeInterrupt).toHaveBeenCalledWith(
+      "budget-interrupt-1",
+      "resolved",
+      {
+        action: "keep_budget",
+      },
+    );
   });
 
   it("stops the active stream from the Composer", async () => {

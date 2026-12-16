@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import AgentRun
 from app.auth.dependencies import get_current_user
-from app.concierge.dependencies import require_owned_conversation
 from app.concierge.service import prepare_concierge_run
 from app.conversations.models import Message
 from app.conversations.service import release_conversation_lease_safely
@@ -52,7 +51,6 @@ async def make_client(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=database.user_id)
-    app.dependency_overrides[require_owned_conversation] = lambda: None
     app.dependency_overrides[get_chat_runtime] = lambda: SimpleNamespace(
         provider="deepseek",
         model=RecordingChatModel(),
@@ -78,7 +76,7 @@ async def test_concierge_api_streams_and_persists_exchange(
 
     async with make_client(concierge_db, graph=graph) as client:
         response = await client.post(
-            f"/api/v1/concierge/conversations/{concierge_db.conversation_id}/agent",
+            f"/api/v1/conversations/{concierge_db.conversation_id}/messages/stream",
             headers={"origin": settings.frontend_origin},
             json={
                 "threadId": str(concierge_db.conversation_id),
@@ -134,7 +132,7 @@ async def test_concierge_api_returns_503_when_graph_is_not_configured(
 ) -> None:
     async with make_client(concierge_db, graph=None) as client:
         response = await client.post(
-            f"/api/v1/concierge/conversations/{concierge_db.conversation_id}/agent",
+            f"/api/v1/conversations/{concierge_db.conversation_id}/messages/stream",
             headers={"origin": settings.frontend_origin},
             json={
                 "threadId": str(concierge_db.conversation_id),
@@ -160,7 +158,7 @@ async def test_concierge_api_rejects_mismatched_thread_id(
 
     async with make_client(concierge_db, graph=graph) as client:
         response = await client.post(
-            f"/api/v1/concierge/conversations/{concierge_db.conversation_id}/agent",
+            f"/api/v1/conversations/{concierge_db.conversation_id}/messages/stream",
             headers={"origin": settings.frontend_origin},
             json={
                 "threadId": str(uuid.uuid4()),
@@ -185,7 +183,7 @@ async def test_concierge_api_rejects_blank_run_id(
 ) -> None:
     async with make_client(concierge_db, graph=FakeConciergeGraph()) as client:
         response = await client.post(
-            f"/api/v1/concierge/conversations/{concierge_db.conversation_id}/agent",
+            f"/api/v1/conversations/{concierge_db.conversation_id}/messages/stream",
             headers={"origin": settings.frontend_origin},
             json={
                 "threadId": str(concierge_db.conversation_id),
@@ -222,7 +220,7 @@ async def test_concierge_api_returns_409_when_conversation_is_leased(
     try:
         async with make_client(concierge_db, graph=graph) as client:
             response = await client.post(
-                f"/api/v1/concierge/conversations/{concierge_db.conversation_id}/agent",
+                f"/api/v1/conversations/{concierge_db.conversation_id}/messages/stream",
                 headers={"origin": settings.frontend_origin},
                 json={
                     "threadId": str(concierge_db.conversation_id),

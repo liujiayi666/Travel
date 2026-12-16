@@ -36,7 +36,6 @@ def build_travel_planner_graph(*, checkpointer=None, store=None):
         {"finalize": "finalize", "generate_itinerary": "generate_itinerary"},
     )
     builder.add_edge("generate_itinerary", "validate_plan")
-    builder.add_edge("validate_plan", "finalize")
     builder.add_edge("finalize", END)
     return builder.compile(checkpointer=checkpointer, store=store)
 

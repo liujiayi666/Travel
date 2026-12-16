@@ -15,6 +15,7 @@ _FAILED_TERMINAL_STATUSES: frozenset[AgentRunStatus] = frozenset(
         "failed",
         "cancelled",
         "max_steps_reached",
+        "interrupted",
     }
 )
 
@@ -107,6 +108,25 @@ async def cancel_agent_run(
         session,
         agent_run_id=agent_run_id,
         status="cancelled",
+        failure_code=None,
+        trace=trace,
+        duration_ms=duration_ms,
+        estimated_cost_usd=estimated_cost_usd,
+    )
+
+
+async def interrupt_agent_run(
+    session: AsyncSession,
+    *,
+    agent_run_id: uuid.UUID,
+    trace: AgentRunTrace,
+    duration_ms: int,
+    estimated_cost_usd: Decimal | None,
+) -> bool:
+    return await _finalize_failed_agent_run(
+        session,
+        agent_run_id=agent_run_id,
+        status="interrupted",
         failure_code=None,
         trace=trace,
         duration_ms=duration_ms,

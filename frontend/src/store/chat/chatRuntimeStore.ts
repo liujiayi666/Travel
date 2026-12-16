@@ -1,9 +1,11 @@
+import type { Interrupt as AGUIInterrupt } from "@ag-ui/core";
 import { create } from "zustand";
 
 export type ChatRunPhase =
   | "creating-conversation" // Conversation 创建请求进行中，客户端还没有 conversationId。
   | "awaiting-send" // Conversation 已创建并绑定 ID，等待页面认领并发送首条 Message。
   | "sending" // Message 发送请求进行中。
+  | "awaiting-input" // 当前 Run 已暂停，等待用户回答 Interrupt。
   | "syncing-history" // Message 已发送成功，正在重新拉取服务端历史。
   | "sync-failed" // Message 已发送成功，但历史刷新失败；保留 run，只允许重试同步。
   | "cancelled"
@@ -26,7 +28,9 @@ export interface ChatRun {
   phase: ChatRunPhase;
   error: string | null;
   streamingText: string;
+  interrupts?: AGUIInterrupt[];
   toolActivities?: ChatToolActivity[];
+  activeStepLabel?: string | null;
 }
 
 export interface ChatRuntimeState {
@@ -58,12 +62,28 @@ export interface ChatRuntimeState {
   claimForSending(runId: string): boolean;
 
   /**
+   * AG-UI 返回 RUN_FINISHED(outcome=interrupt) 后，
+   * sending -> awaiting-input，并保存服务端下发的 Interrupt。
+   */
+  markInterrupted(
+    runId: string,
+    interrupts: AGUIInterrupt[],
+  ): void;
+
+  /**
+   * 原子认领一次恢复操作：awaiting-input -> sending。
+   * 只有第一个调用成功，防止重复提交同一个 ResumeEntry。
+   */
+  beginResume(runId: string): boolean;
+
+  /**
    * Message 发送成功、开始刷新服务端历史时调用：sending -> syncing-history。
    */
   markSyncing(runId: string): void;
 
   appendStreamingText(runId: string, delta: string): void;
   upsertToolActivity(runId: string, activity: ChatToolActivity): void;
+  setActiveStepLabel(runId: string, label: string | null): void;
 
   /**
    * Message 已发送但历史刷新失败时调用：syncing-history -> sync-failed。
@@ -148,7 +168,9 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             content,
             phase: "creating-conversation",
             streamingText: "",
+            interrupts: [],
             error: null,
+            activeStepLabel: null,
           },
         },
       };
@@ -180,8 +202,9 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             content,
             phase: "awaiting-send",
             streamingText: "",
-
+            interrupts: [],
             error: null,
+            activeStepLabel: null,
           },
         },
       };
@@ -232,12 +255,66 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             phase: "sending",
             error: null,
             streamingText: "",
+            interrupts: [],
             toolActivities: [],
+            activeStepLabel: null,
           },
         },
       };
     });
     return claimed;
+  },
+
+  markInterrupted: (
+    runId: string,
+    interrupts: AGUIInterrupt[],
+  ) => {
+    set((state) => {
+      const run = state.runsById[runId];
+      if (!run || run.phase !== "sending") return state;
+
+      return {
+        runsById: {
+          ...state.runsById,
+          [runId]: {
+            ...run,
+            phase: "awaiting-input",
+            error: null,
+            streamingText: "",
+            interrupts,
+            toolActivities: [],
+            activeStepLabel: null,
+          },
+        },
+      };
+    });
+  },
+
+  beginResume: (runId: string) => {
+    let started = false;
+
+    set((state) => {
+      const run = state.runsById[runId];
+      if (!run || run.phase !== "awaiting-input") return state;
+
+      started = true;
+      return {
+        runsById: {
+          ...state.runsById,
+          [runId]: {
+            ...run,
+            phase: "sending",
+            error: null,
+            streamingText: "",
+            interrupts: [],
+            toolActivities: [],
+            activeStepLabel: null,
+          },
+        },
+      };
+    });
+
+    return started;
   },
 
   appendStreamingText: (runId: string, delta: string) => {
@@ -281,6 +358,20 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
     });
   },
 
+  setActiveStepLabel: (runId, label) => {
+    set((state) => {
+      const run = state.runsById[runId];
+      if (!run || run.phase !== "sending") return state;
+
+      return {
+        runsById: {
+          ...state.runsById,
+          [runId]: { ...run, activeStepLabel: label },
+        },
+      };
+    });
+  },
+
   markSyncing: (runId: string) => {
     set((state) => {
       const run = state.runsById[runId];
@@ -289,7 +380,13 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
       return {
         runsById: {
           ...state.runsById,
-          [runId]: { ...run, phase: "syncing-history", streamingText: "" },
+          [runId]: {
+            ...run,
+            phase: "syncing-history",
+            streamingText: "",
+            interrupts: [],
+            activeStepLabel: null,
+          },
         },
       };
     });
@@ -321,6 +418,8 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             ...run,
             phase: "cancelled",
             error: null,
+            interrupts: [],
+            activeStepLabel: null,
           },
         },
       };
@@ -354,7 +453,13 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
       return {
         runsById: {
           ...state.runsById,
-          [runId]: { ...run, phase: "failed", error },
+          [runId]: {
+            ...run,
+            phase: "failed",
+            error,
+            interrupts: [],
+            activeStepLabel: null,
+          },
         },
       };
     });
@@ -373,6 +478,7 @@ export const useChatRuntimeStore = create<ChatRuntimeState>((set) => ({
             phase: run.conversationId ? "awaiting-send" : "creating-conversation",
             error: null,
             streamingText: "",
+            interrupts: [],
           },
         },
       };

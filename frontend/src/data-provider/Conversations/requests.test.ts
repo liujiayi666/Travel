@@ -2,7 +2,10 @@ import { EventType } from "@ag-ui/core";
 import { firstValueFrom, toArray } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getConversationMessageList, streamMessage } from "./requests";
+import {
+  getConversationMessageList,
+  streamMessage,
+} from "./requests";
 
 const fetchMock = vi.fn();
 const encoder = new TextEncoder();
@@ -72,7 +75,7 @@ describe("streamMessage", () => {
     const controller = new AbortController();
     const events = await firstValueFrom(
       streamMessage(
-        { content: "杭州玩两天" },
+        { kind: "message", content: "杭州玩两天" },
         conversationId,
         { signal: controller.signal },
       ).pipe(toArray()),
@@ -109,6 +112,88 @@ describe("streamMessage", () => {
         role: "user",
         content: "杭州玩两天",
       }),
+    ]);
+  });
+});
+
+describe("streamMessage resume input", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends a resume entry on the same thread with a new run id", async () => {
+    fetchMock.mockResolvedValue(
+      streamResponse(
+        [
+          sse({
+            type: EventType.RUN_STARTED,
+            threadId: conversationId,
+            runId: "server-run-2",
+          }),
+          sse({
+            type: EventType.RUN_FINISHED,
+            threadId: conversationId,
+            runId: "server-run-2",
+          }),
+        ].join(""),
+      ),
+    );
+
+    const events = await firstValueFrom(
+      streamMessage(
+        {
+          kind: "resume",
+          entry: {
+            interruptId: "budget-interrupt-1",
+            status: "resolved",
+            payload: {
+              action: "raise_budget",
+              new_budget: "6200",
+            },
+          },
+        },
+        conversationId,
+      ).pipe(toArray()),
+    );
+
+    expect(events.map((event) => event.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.RUN_FINISHED,
+    ]);
+
+    const [url, init] = fetchMock.mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe(
+      `/api/v1/conversations/${conversationId}/messages/stream`,
+    );
+    expect(init.method).toBe("POST");
+
+    const body = JSON.parse(String(init.body)) as {
+      threadId: string;
+      runId: string;
+      messages: unknown[];
+      resume: unknown[];
+    };
+
+    expect(body.threadId).toBe(conversationId);
+    expect(body.runId).toEqual(expect.any(String));
+    expect(body.messages).toEqual([]);
+    expect(body.resume).toEqual([
+      {
+        interruptId: "budget-interrupt-1",
+        status: "resolved",
+        payload: {
+          action: "raise_budget",
+          new_budget: "6200",
+        },
+      },
     ]);
   });
 });

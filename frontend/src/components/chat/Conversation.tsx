@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 
 import type { AuthState } from "@/components/auth";
 import styles from "./Chat.module.css";
@@ -25,6 +31,7 @@ interface ConversationProps {
   olderMessages?: OlderMessagesState;
   isSending?: boolean;
   toolStatus?: string | null;
+  interruptPrompt?: ReactNode;
   sendError?: string | null;
   errorTitle?: string;
   onRetry?: () => void;
@@ -39,6 +46,7 @@ export const Conversation = ({
   olderMessages = NO_OLDER_MESSAGES,
   isSending = false,
   toolStatus = null,
+  interruptPrompt = null,
   sendError = null,
   errorTitle = "Message not sent. Your draft is restored so you can edit and try again.",
   onRetry,
@@ -338,6 +346,8 @@ export const Conversation = ({
               </div>
             </article>
           ))}
+
+        {!historyError && interruptPrompt}
 
         {!historyError && isSending && (
           <p className={styles.status} role="status">
