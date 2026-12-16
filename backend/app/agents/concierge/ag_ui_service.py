@@ -3,9 +3,10 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pprint import pprint
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -49,7 +50,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from langgraph.types import Interrupt as LangGraphInterrupt
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.concierge.context import ConciergeContext
@@ -83,6 +84,16 @@ logger = logging.getLogger(__name__)
 
 PLANNER_STEP_NAME = "travel_planning"
 PLANNER_STEP_LABEL = "Planning your itinerary…"
+USER_FACING_STREAM_NODES = frozenset({"respond", "present_planner_result"})
+
+
+def _is_user_facing_stream_metadata(metadata: object) -> bool:
+    """Allow only graph nodes that produce output intended for the user."""
+    if not isinstance(metadata, Mapping):
+        return False
+
+    node_name = metadata.get("langgraph_node")
+    return isinstance(node_name, str) and node_name in USER_FACING_STREAM_NODES
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,7 +635,32 @@ async def stream_concierge_ag_ui(
                 if stream_mode != "messages":
                     continue
 
-                chunk, _metadata = payload
+                chunk, metadata = payload
+                print("========== CHUNK TYPE ==========")
+                print(type(chunk))
+
+                print("========== CHUNK FULL ==========")
+                if isinstance(chunk, BaseModel):
+                    pprint(
+                        chunk.model_dump(mode="python"),
+                        width=120,
+                        sort_dicts=False,
+                    )
+                else:
+                    pprint(chunk, width=120, sort_dicts=False)
+
+                print("========== METADATA TYPE ==========")
+                print(type(metadata))
+
+                print("========== METADATA FULL ==========")
+                pprint(
+                    metadata,
+                    width=120,
+                    sort_dicts=False,
+                )
+                if not _is_user_facing_stream_metadata(metadata):
+                    continue
+
                 if isinstance(chunk, BaseMessage):
                     for tool_event in _tool_stream_events(
                         chunk,

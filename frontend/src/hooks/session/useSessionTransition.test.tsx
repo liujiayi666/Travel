@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { authKeys } from "@/data-provider/Auth";
-import { useChatRuntimeStore } from "@/store/chat";
+import { clearAll, useChatRuntimeStore } from "@/store/chat";
 import { useSessionLifecycleStore } from "@/store/session";
 import { useSessionTransition } from "./useSessionTransition";
 
@@ -42,7 +42,7 @@ const createWrapper = () => {
 
 describe("useSessionTransition", () => {
   beforeEach(() => {
-    useChatRuntimeStore.getState().clearAll();
+    useChatRuntimeStore.getState().dispatch(clearAll());
     useSessionLifecycleStore.getState().enableQueries();
   });
 
@@ -58,20 +58,14 @@ describe("useSessionTransition", () => {
       result.current.begin();
     });
 
-    expect(
-      useSessionLifecycleStore.getState().queriesEnabled,
-    ).toBe(false);
+    expect(useSessionLifecycleStore.getState().queriesEnabled).toBe(false);
 
     act(() => {
       result.current.commit(userB);
     });
 
-    expect(
-      useSessionLifecycleStore.getState().queriesEnabled,
-    ).toBe(true);
-    expect(queryClient.getQueryData(authKeys.currentUser())).toEqual(
-      userB,
-    );
+    expect(useSessionLifecycleStore.getState().queriesEnabled).toBe(true);
+    expect(queryClient.getQueryData(authKeys.currentUser())).toEqual(userB);
   });
 
   it("aborts a transition and restores queries", async () => {
@@ -85,8 +79,6 @@ describe("useSessionTransition", () => {
       result.current.abort();
     });
 
-    expect(
-      useSessionLifecycleStore.getState().queriesEnabled,
-    ).toBe(true);
+    expect(useSessionLifecycleStore.getState().queriesEnabled).toBe(true);
   });
 });

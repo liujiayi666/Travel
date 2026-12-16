@@ -42,19 +42,16 @@ export const getConversationMessageList = async (
 //创建会话
 export const createConversation = async (
   payload: ConversationCreateRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<ConversationCreateResponse> =>
-  postJson("/api/v1/conversations", payload, conversationResponseSchema);
+  postJson("/api/v1/conversations", payload, conversationResponseSchema, options);
 
 //发送单条消息
 export const sendMessage = async (
   payload: MessageSendRequest,
   conversationId: string,
 ): Promise<MessageSendResponse> =>
-  postJson(
-    `/api/v1/conversations/${conversationId}/messages`,
-    payload,
-    sendMessageResponse,
-  );
+  postJson(`/api/v1/conversations/${conversationId}/messages`, payload, sendMessageResponse);
 
 export type ConversationStreamRequest =
   | {
@@ -71,9 +68,7 @@ export function streamMessage(
   conversationId: string,
   options?: StreamMessageOptions,
 ): ReturnType<typeof runAgent> {
-  const agent = createAgentClient(
-    `/api/v1/conversations/${conversationId}/messages/stream`,
-  );
+  const agent = createAgentClient(`/api/v1/conversations/${conversationId}/messages/stream`);
 
   const input: RunAgentInput =
     payload.kind === "message"

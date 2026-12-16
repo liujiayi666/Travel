@@ -44,6 +44,7 @@ from sqlalchemy import select
 
 from app.agents.concierge.ag_ui_service import (
     ConciergeGraph,
+    _is_user_facing_stream_metadata,
     latest_ag_ui_user_content,
     stream_concierge_ag_ui,
 )
@@ -123,7 +124,7 @@ class MessageSequenceConciergeGraph:
         del args
         assert kwargs["stream_mode"] == ["messages", "updates"]
         for message in self.messages:
-            yield "messages", (message, {})
+            yield "messages", (message, {"langgraph_node": "respond"})
 
     async def aupdate_state(
         self,
@@ -225,6 +226,23 @@ def test_latest_ag_ui_user_content_rejects_blank_message() -> None:
         latest_ag_ui_user_content(payload)
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"langgraph_node": "respond"}, True),
+        ({"langgraph_node": "present_planner_result"}, True),
+        ({"langgraph_node": "extract_memory"}, False),
+        ("history", False),
+        (None, False),
+    ],
+)
+def test_user_facing_stream_metadata_requires_a_visible_node(
+    metadata: object,
+    expected: bool,
+) -> None:
+    assert _is_user_facing_stream_metadata(metadata) is expected
+
+
 @pytest.mark.anyio
 async def test_stream_persists_exchange_completes_run_and_releases_lease(
     concierge_db: ConciergeTestDatabase,
@@ -299,6 +317,45 @@ async def test_stream_persists_exchange_completes_run_and_releases_lease(
             "createdAt": messages[1].created_at.isoformat(),
         },
     ]
+
+
+@pytest.mark.anyio
+async def test_stream_hides_internal_structured_output_from_users(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    graph = FakeConciergeGraph(
+        chunks=(
+            '{"preferences":null,"facts":null,"history":null}',
+            '{"selected_ids":["fact:home_city","fact:travelers"]}',
+            '{"route":"plan"}',
+            "最终回答。",
+        ),
+        message_nodes=(
+            "extract_memory",
+            "retrieve_memory",
+            "analyze_turn",
+            "respond",
+        ),
+    )
+    session, active = await prepare_active(concierge_db)
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, graph),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    text = "".join(event.delta for event in events if isinstance(event, TextMessageContentEvent))
+    assert text == "最终回答。"
+    assert sum(isinstance(event, TextMessageStartEvent) for event in events) == 1
 
 
 @pytest.mark.anyio

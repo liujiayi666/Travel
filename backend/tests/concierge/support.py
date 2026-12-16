@@ -11,11 +11,13 @@ class FakeConciergeGraph:
         error: BaseException | None = None,
         state_error: Exception | None = None,
         chunks: tuple[str, ...] = ("推荐九州，", "适合自然风光。"),
+        message_nodes: tuple[str, ...] = (),
         updates: tuple[dict[str, dict[str, Any]], ...] = (),
     ) -> None:
         self.error = error
         self.state_error = state_error
         self.chunks = chunks
+        self.message_nodes = message_nodes
         self.updates = updates
         self.inputs: list[dict[str, Any]] = []
         self.configs: list[dict[str, Any]] = []
@@ -40,7 +42,7 @@ class FakeConciergeGraph:
         for update in self.updates:
             yield "updates", update
 
-        for delta in self.chunks:
+        for index, delta in enumerate(self.chunks):
             yield (
                 "messages",
                 (
@@ -48,7 +50,13 @@ class FakeConciergeGraph:
                         id="assistant-1",
                         content=delta,
                     ),
-                    {},
+                    {
+                        "langgraph_node": (
+                            self.message_nodes[index]
+                            if index < len(self.message_nodes)
+                            else "respond"
+                        ),
+                    },
                 ),
             )
 
