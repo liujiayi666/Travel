@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.agent.models import AgentRun, AgentToolCall
+from app.agents.models import AgentRun, AgentToolCall
 from app.auth.models import User
 from app.conversations.models import Conversation
 from app.core.config import settings

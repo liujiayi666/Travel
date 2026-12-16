@@ -5,16 +5,15 @@ from typing import Any, cast
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.agent.trace import AgentRunTrace
-from app.concierge.planner_adapter import (
+from app.agents.concierge.planner_adapter import (
     BudgetConflict,
     LangGraphPlannerRunner,
     PlannerRequest,
     planner_request_from_messages,
 )
-from app.planner.config import PlannerSettings
-from app.planner.context import PlannerContext
-from app.planner.models import (
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.context import PlannerContext
+from app.agents.planner.models import (
     ItineraryActivity,
     ItineraryDay,
     RequestAssumption,
@@ -23,6 +22,7 @@ from app.planner.models import (
     TravelRequest,
     ValidationIssue,
 )
+from app.agents.trace import AgentRunTrace
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 

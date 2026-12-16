@@ -4,31 +4,34 @@ from typing import Annotated
 
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.trace_service import get_agent_run
-from app.auth.dependencies import get_current_user, require_trusted_origin
-from app.auth.models import User
-from app.concierge.ag_ui_service import (
+from app.agents.concierge.ag_ui_service import (
     ConciergeResumeConflictError,
     ConciergeResumeInputError,
     latest_ag_ui_user_content,
     load_concierge_resume_input,
     stream_concierge_ag_ui,
 )
-from app.concierge.dependencies import require_owned_conversation
-from app.concierge.service import (
+from app.agents.concierge.dependencies import require_owned_conversation
+from app.agents.concierge.service import (
     prepare_concierge_resume_run,
     prepare_concierge_run,
 )
+from app.agents.planner.streaming import ClosingStreamingResponse, cancel_on_close
+from app.agents.run_registry import RunControl
+from app.agents.trace_service import get_agent_run
+from app.auth.dependencies import get_current_user, require_trusted_origin
+from app.auth.models import User
 from app.conversations.pagination import InvalidMessageCursorError
 from app.conversations.planner_service import send_planner_message
 from app.conversations.run_presenter import to_agent_run_response
 from app.conversations.run_schemas import AgentRunResponse
 from app.conversations.schemas import (
     AssistantMessageResponse,
+    CancelRunResponse,
     ConversationCreateRequest,
     ConversationResponse,
     MessagePageResponse,
@@ -44,7 +47,6 @@ from app.conversations.service import (
 from app.core.db import get_db
 from app.llm_langchain.dependencies import get_chat_runtime
 from app.llm_langchain.factory import ChatRuntime
-from app.planner.streaming import ClosingStreamingResponse, cancel_on_close
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
 
@@ -128,6 +130,46 @@ async def get_conversation_run(
         run_id=run_id,
     )
     return to_agent_run_response(agent_run, tool_calls)
+
+
+@router.post(
+    "/{conversation_id}/runs/{run_id}/cancel",
+    response_model=CancelRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(require_trusted_origin),
+        Depends(require_owned_conversation),
+    ],
+)
+async def cancel_conversation_run(
+    conversation_id: uuid.UUID,
+    run_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+    response: Response,
+):
+    agent_run, _ = await get_agent_run(
+        session,
+        user_id=user.id,
+        conversation_id=conversation_id,
+        run_id=run_id,
+    )
+    if agent_run.status != "running":
+        response.status_code = status.HTTP_200_OK
+        return CancelRunResponse(run_id=run_id, status=agent_run.status)
+
+    registry = request.app.state.run_registry
+    if not registry.request_cancel(str(run_id)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Run is already completing.",
+        )
+
+    return CancelRunResponse(
+        run_id=run_id,
+        status="cancel_requested",
+    )
 
 
 @router.post(
@@ -260,27 +302,38 @@ async def stream_conversation_message(
     places_provider = getattr(request.app.state, "concierge_places_provider", None)
     mcp_tools = getattr(request.app.state, "concierge_mcp_tools", ())
     encoder = EventEncoder(accept=request.headers.get("accept", "text/event-stream"))
+    run_control = request.app.state.run_registry.register(
+        RunControl(
+            agent_run_id=str(active.agent_run.id),
+            conversation_id=str(conversation_id),
+            user_id=str(user.id),
+        )
+    )
 
     async def event_stream():
-        async with aclosing(
-            cancel_on_close(
-                stream_concierge_ag_ui(
-                    session,
-                    graph=graph,
-                    conversation_id=conversation_id,
-                    user_id=user.id,
-                    input_data=payload,
-                    chat_runtime=chat_runtime,
-                    concierge_prepared_run=active,
-                    places_provider=places_provider,
-                    weather_provider=weather_provider,
-                    mcp_tools=mcp_tools,
-                    resume_command=resume_command,
+        try:
+            async with aclosing(
+                cancel_on_close(
+                    stream_concierge_ag_ui(
+                        session,
+                        graph=graph,
+                        conversation_id=conversation_id,
+                        user_id=user.id,
+                        input_data=payload,
+                        chat_runtime=chat_runtime,
+                        concierge_prepared_run=active,
+                        places_provider=places_provider,
+                        weather_provider=weather_provider,
+                        mcp_tools=mcp_tools,
+                        resume_command=resume_command,
+                        run_control=run_control,
+                    )
                 )
-            )
-        ) as events:
-            async for event in events:
-                yield encoder.encode(event)
+            ) as events:
+                async for event in events:
+                    yield encoder.encode(event)
+        finally:
+            request.app.state.run_registry.remove(str(active.agent_run.id))
 
     return ClosingStreamingResponse(
         event_stream(),

@@ -7,20 +7,20 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.planner_adapter import (
     BudgetConflict,
     BudgetDecision,
     PlannerOutcome,
     PlannerRequest,
 )
-from app.concierge.planning import (
+from app.agents.concierge.planning import (
     BUDGET_PLANNING_CANCELLED_MESSAGE,
     TurnRouteDecision,
 )
-from app.concierge.state import ConciergeState
-from tests.concierge.test_graph import DEFAULT_USER_ID
+from app.agents.concierge.state import ConciergeState
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
+from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 from tests.concierge.test_turn_routing import RoutingChatModel
 
 
@@ -97,7 +97,10 @@ async def test_budget_conflict_pauses_and_replans_with_higher_budget() -> None:
             make_success_outcome(),
         ]
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config = make_config()
     context = make_context(runner)
 
@@ -152,7 +155,10 @@ async def test_budget_conflict_can_keep_budget_and_prioritize_low_cost() -> None
             make_success_outcome(),
         ]
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config = make_config()
     context = make_context(runner)
 
@@ -179,7 +185,10 @@ async def test_budget_conflict_cancel_skips_second_planner_call() -> None:
             make_conflict_outcome(),
         ]
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config = make_config()
     context = make_context(runner)
 
@@ -207,7 +216,10 @@ async def test_budget_conflict_does_not_pause_again_after_resolution_limit() -> 
             make_conflict_outcome(),
         ]
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config = make_config()
     context = make_context(runner, max_resolutions=1)
 
@@ -237,7 +249,10 @@ async def test_budget_conflict_presents_without_pausing_when_feature_disabled() 
             make_conflict_outcome(),
         ]
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config = make_config()
     context = make_context(runner, max_resolutions=0)
 

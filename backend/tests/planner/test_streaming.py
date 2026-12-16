@@ -4,7 +4,7 @@ from contextlib import aclosing
 import pytest
 from starlette.requests import ClientDisconnect
 
-from app.planner.streaming import ClosingStreamingResponse
+from app.agents.planner.streaming import ClosingStreamingResponse
 
 
 @pytest.mark.anyio

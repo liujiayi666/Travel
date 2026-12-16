@@ -7,9 +7,19 @@ from typing import Literal, cast
 from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.errors import attach_agent_run_id
-from app.agent.trace import AgentRunTrace
-from app.agent.trace_service import create_agent_run
+from app.agents.errors import attach_agent_run_id
+from app.agents.planner.config import planner_settings
+from app.agents.planner.context import PlannerContext
+from app.agents.planner.messages import bound_conversation_messages
+from app.agents.planner.models import (
+    RequestAssumption,
+    RequirementGateResult,
+    TravelPlan,
+    ValidationIssue,
+)
+from app.agents.planner.state import TravelState
+from app.agents.trace import AgentRunTrace
+from app.agents.trace_service import create_agent_run
 from app.conversations.models import Message
 from app.conversations.service import (
     PreparedConversationRun,
@@ -27,16 +37,6 @@ from app.core.config import settings
 from app.llm_langchain.errors import LangChainTimeoutError
 from app.llm_langchain.factory import ChatRuntime
 from app.llm_langchain.usage import LlmUsage
-from app.planner.config import planner_settings
-from app.planner.context import PlannerContext
-from app.planner.messages import bound_conversation_messages
-from app.planner.models import (
-    RequestAssumption,
-    RequirementGateResult,
-    TravelPlan,
-    ValidationIssue,
-)
-from app.planner.state import TravelState
 
 logger = logging.getLogger(__name__)
 type PlanningStatus = Literal[

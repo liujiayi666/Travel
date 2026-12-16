@@ -10,8 +10,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from langgraph.types import Interrupt as LangGraphInterrupt
 
-from app.concierge import studio
-from app.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge import studio
+from app.agents.concierge.planner_adapter import BudgetDecision
 from app.llm_langchain.errors import LangChainNotConfiguredError
 
 
@@ -45,7 +45,11 @@ async def test_studio_graph_builds_concierge_context_and_closes_client(
         return chat_runtime
 
     monkeypatch.setattr(studio, "create_chat_runtime", fake_create_chat_runtime)
-    monkeypatch.setattr(studio, "studio_concierge_graph", production_graph)
+    monkeypatch.setattr(
+        studio,
+        "build_concierge_graph",
+        lambda **_kwargs: production_graph,
+    )
 
     result = await studio.build_studio_graph().ainvoke(
         {
@@ -183,8 +187,8 @@ async def test_studio_graph_bridges_interrupt_and_resume(
     )
     monkeypatch.setattr(
         studio,
-        "studio_concierge_graph",
-        production_graph,
+        "build_concierge_graph",
+        lambda **_kwargs: production_graph,
     )
 
     graph = studio.build_studio_graph(

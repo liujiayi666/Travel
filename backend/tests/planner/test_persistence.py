@@ -1,5 +1,5 @@
-from app.planner.light_models import DurableTravelPreferences
-from app.planner.persistence import checkpoint_serializer, normalize_postgres_dsn
+from app.agents.planner.persistence import checkpoint_serializer, normalize_postgres_dsn
+from app.agents.planner.schemas import DurableTravelPreferences
 
 
 def test_normalize_postgres_dsn_removes_sqlalchemy_driver() -> None:

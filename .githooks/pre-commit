@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 
+"$(git rev-parse --show-toplevel)/scripts/format-staged.sh"
 exec "$(git rev-parse --show-toplevel)/scripts/check.sh" quick

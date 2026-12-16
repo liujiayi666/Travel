@@ -3,8 +3,8 @@ from decimal import Decimal
 
 import pytest
 
-from app.planner.config import PlannerSettings
-from app.planner.models import (
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.models import (
     CostItem,
     DayPlanDraft,
     ItineraryActivity,
@@ -13,7 +13,7 @@ from app.planner.models import (
     TravelRequest,
     TravelRequestDraft,
 )
-from app.planner.validation import (
+from app.agents.planner.validation import (
     evaluate_travel_request,
     validate_day_plan,
     validate_travel_plan,

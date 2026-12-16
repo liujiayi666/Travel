@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import type { AuthState } from "@/components/auth";
 import styles from "./Chat.module.css";
@@ -69,7 +63,7 @@ export const Conversation = ({
     olderMessages.status === "unavailable" ? undefined : olderMessages.load;
   const latestMessage = messages.at(-1);
   const latestMessageKey = latestMessage
-    ? latestMessage.id ?? `${latestMessage.role}:${latestMessage.content}`
+    ? (latestMessage.id ?? `${latestMessage.role}:${latestMessage.content}`)
     : null;
   const previousLatestMessageKeyRef = useRef<string | null>(null);
 
@@ -103,10 +97,7 @@ export const Conversation = ({
       return;
     }
 
-    if (
-      previousLatestMessageKey !== null &&
-      !shouldStickToBottomRef.current
-    ) {
+    if (previousLatestMessageKey !== null && !shouldStickToBottomRef.current) {
       return;
     }
 
@@ -115,11 +106,7 @@ export const Conversation = ({
       top: conversation.scrollHeight,
       behavior: "auto",
     });
-  }, [
-    isLoadingOlderMessages,
-    latestMessageKey,
-    messages.length,
-  ]);
+  }, [isLoadingOlderMessages, latestMessageKey, messages.length]);
 
   const beginLoadingOlderMessages = () => {
     const conversation = conversationRef.current;
@@ -156,13 +143,11 @@ export const Conversation = ({
     }
   };
 
-  const requestOlderMessagesFromEffect = useEffectEvent(
-    () => {
-      if (!olderMessagesError) {
-        beginLoadingOlderMessages();
-      }
-    },
-  );
+  const requestOlderMessagesFromEffect = useEffectEvent(() => {
+    if (!olderMessagesError) {
+      beginLoadingOlderMessages();
+    }
+  });
 
   useEffect(() => {
     const conversation = conversationRef.current;
@@ -203,11 +188,7 @@ export const Conversation = ({
     const observer = new ResizeObserver(() => {
       const conversation = conversationRef.current;
 
-      if (
-        !conversation ||
-        isLoadingOlderMessages ||
-        !shouldStickToBottomRef.current
-      ) {
+      if (!conversation || isLoadingOlderMessages || !shouldStickToBottomRef.current) {
         return;
       }
 
@@ -234,9 +215,7 @@ export const Conversation = ({
         }
 
         shouldStickToBottomRef.current =
-          conversation.scrollHeight -
-            conversation.scrollTop -
-            conversation.clientHeight <
+          conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight <
           BOTTOM_STICK_THRESHOLD_PX;
       }}
     >
@@ -246,21 +225,15 @@ export const Conversation = ({
             <strong>Could not load this conversation.</strong>
             <span>Please try again.</span>
             {onRetryHistory && (
-              <button
-                type="button"
-                className={styles.retryButton}
-                onClick={onRetryHistory}
-              >
+              <button type="button" className={styles.retryButton} onClick={onRetryHistory}>
                 Try again
               </button>
             )}
           </div>
         ) : (
-          showWelcome && messages.length === 0 && (
-            <div
-              className={`${styles.messageRow} ${styles.welcomeRow}`}
-              data-role="assistant"
-            >
+          showWelcome &&
+          messages.length === 0 && (
+            <div className={`${styles.messageRow} ${styles.welcomeRow}`} data-role="assistant">
               <div
                 className={`${styles.messageBubble} ${styles.assistantMessage} ${styles.welcomeMessage}`}
               >
@@ -273,9 +246,7 @@ export const Conversation = ({
                       ? `Hi, ${auth.user.displayName}. Where are you thinking of going?`
                       : "Where are you thinking of going?"}
                   </p>
-                  <small>
-                    Planning is easier when you start with a feeling.
-                  </small>
+                  <small>Planning is easier when you start with a feeling.</small>
                 </div>
               </div>
             </div>
@@ -295,11 +266,7 @@ export const Conversation = ({
 
         {!historyError && olderMessages.status !== "unavailable" && (
           <>
-            <div
-              ref={historySentinelRef}
-              className={styles.historySentinel}
-              aria-hidden="true"
-            />
+            <div ref={historySentinelRef} className={styles.historySentinel} aria-hidden="true" />
             {olderMessagesError && (
               <p className={styles.loadOlderError} role="alert">
                 Could not load older messages. Try again.
@@ -326,23 +293,15 @@ export const Conversation = ({
               key={message.id ?? `${message.role}-${index}`}
               className={styles.messageRow}
               data-role={message.role}
-              aria-label={
-                message.role === "assistant"
-                  ? "Assistant message"
-                  : "Your message"
-              }
+              aria-label={message.role === "assistant" ? "Assistant message" : "Your message"}
             >
               <div
                 className={`${styles.messageBubble} ${
-                  message.role === "assistant"
-                    ? styles.assistantMessage
-                    : styles.userMessage
+                  message.role === "assistant" ? styles.assistantMessage : styles.userMessage
                 }`}
               >
-                <MessageContent
-                  role={message.role}
-                  content={message.content}
-                />
+                <MessageContent role={message.role} content={message.content} />
+                {message.status === "cancelled" && <small>Generation stopped</small>}
               </div>
             </article>
           ))}
@@ -360,11 +319,7 @@ export const Conversation = ({
             <strong>{errorTitle}</strong>
             <span>{sendError}</span>
             {onRetry && (
-              <button
-                type="button"
-                className={styles.retryButton}
-                onClick={onRetry}
-              >
+              <button type="button" className={styles.retryButton} onClick={onRetry}>
                 Refresh conversation
               </button>
             )}

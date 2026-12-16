@@ -3,10 +3,10 @@ import uuid
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import PlannerOutcome, PlannerRequest
-from app.concierge.planning import TurnRouteDecision
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.planner_adapter import PlannerOutcome, PlannerRequest
+from app.agents.concierge.planning import TurnRouteDecision
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 from tests.concierge.test_turn_routing import RoutingChatModel
 
@@ -48,7 +48,7 @@ async def test_graph_routes_planning_request_to_planner() -> None:
         message="成都三天行程已生成。",
     )
     runner = RecordingPlannerRunner(outcome)
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
 
     result = await graph.ainvoke(
         {
@@ -82,7 +82,7 @@ async def test_graph_routes_regular_question_to_respond_without_planner() -> Non
             message="不应被调用。",
         )
     )
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
 
     result = await graph.ainvoke(
         {
@@ -105,7 +105,7 @@ async def test_graph_fails_when_plan_route_has_no_planner_runner() -> None:
     model = RoutingChatModel(
         decision=TurnRouteDecision(route="plan"),
     )
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
 
     with pytest.raises(RuntimeError, match="planner_runner"):
         await graph.ainvoke(

@@ -19,22 +19,16 @@ const message = (
   conversationId,
   role,
   content,
+  status: "completed",
   createdAt,
 });
 
 describe("mergeCompletedExchange", () => {
   it("creates the first cache page for a new conversation", () => {
     const userMessage = message("user-1", "user", "2026-12-03T00:00:00Z");
-    const assistantMessage = message(
-      "assistant-1",
-      "assistant",
-      "2026-12-03T00:00:01Z",
-    );
+    const assistantMessage = message("assistant-1", "assistant", "2026-12-03T00:00:01Z");
 
-    const cache = mergeCompletedExchange(undefined, [
-      userMessage,
-      assistantMessage,
-    ]);
+    const cache = mergeCompletedExchange(undefined, [userMessage, assistantMessage]);
 
     expect(cache).toEqual({
       pages: [
@@ -55,20 +49,12 @@ describe("mergeCompletedExchange", () => {
       "2026-12-03T00:00:00Z",
       "Old optimistic content",
     );
-    const existingAssistant = message(
-      "assistant-old",
-      "assistant",
-      "2026-12-03T00:00:01Z",
-    );
+    const existingAssistant = message("assistant-old", "assistant", "2026-12-03T00:00:01Z");
     const confirmedUser = {
       ...existingUser,
       content: "Persisted content",
     };
-    const confirmedAssistant = message(
-      "assistant-new",
-      "assistant",
-      "2026-12-03T00:00:02Z",
-    );
+    const confirmedAssistant = message("assistant-new", "assistant", "2026-12-03T00:00:02Z");
     const cache: MessageHistoryCache = {
       pages: [
         {
@@ -77,10 +63,7 @@ describe("mergeCompletedExchange", () => {
           nextCursor: "older",
         },
         {
-          items: [
-            message("older-user", "user", "2026-12-02T00:00:00Z"),
-            confirmedAssistant,
-          ],
+          items: [message("older-user", "user", "2026-12-02T00:00:00Z"), confirmedAssistant],
           hasMore: false,
           nextCursor: null,
         },
@@ -88,19 +71,10 @@ describe("mergeCompletedExchange", () => {
       pageParams: [null, "older"],
     };
 
-    const merged = mergeCompletedExchange(cache, [
-      confirmedUser,
-      confirmedAssistant,
-    ]);
+    const merged = mergeCompletedExchange(cache, [confirmedUser, confirmedAssistant]);
 
-    expect(merged.pages[0].items).toEqual([
-      confirmedUser,
-      existingAssistant,
-      confirmedAssistant,
-    ]);
-    expect(merged.pages[1].items.map((item) => item.id)).toEqual([
-      "older-user",
-    ]);
+    expect(merged.pages[0].items).toEqual([confirmedUser, existingAssistant, confirmedAssistant]);
+    expect(merged.pages[1].items.map((item) => item.id)).toEqual(["older-user"]);
     expect(merged.pageParams).toEqual([null, "older"]);
     expect(new Set(merged.pages.flatMap((page) => page.items.map(({ id }) => id))).size).toBe(
       merged.pages.flatMap((page) => page.items).length,
@@ -110,12 +84,7 @@ describe("mergeCompletedExchange", () => {
         .reverse()
         .flatMap((page) => page.items)
         .map((message) => message.id),
-    ).toEqual([
-      "older-user",
-      "user-1",
-      "assistant-old",
-      "assistant-new",
-    ]);
+    ).toEqual(["older-user", "user-1", "assistant-old", "assistant-new"]);
   });
 
   it("uses the message id to order equal timestamps", () => {

@@ -6,8 +6,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.store.memory import InMemoryStore
 from pydantic import ValidationError
 
-from app.concierge.graph import build_concierge_graph
-from app.concierge.memory import (
+from app.memory import (
     TravelFacts,
     TravelHistory,
     TravelPreferences,
@@ -19,6 +18,7 @@ from app.concierge.memory import (
     save_travel_profile,
     travel_profile_namespace,
 )
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
 from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel, make_context
 
 
@@ -158,7 +158,10 @@ async def test_graph_injects_structured_travel_profile_as_untrusted_json() -> No
         profile=make_profile(),
     )
     model = RecordingChatModel()
-    graph = build_concierge_graph(store=store)
+    graph = build_concierge_graph(
+        chat_model=model,
+        store=store,
+    )
 
     await graph.ainvoke(
         {"messages": [HumanMessage(content="推荐一个日本目的地。")]},

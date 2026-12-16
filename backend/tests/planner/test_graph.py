@@ -10,17 +10,17 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.messages.ai import UsageMetadata
 from langchain_core.runnables import RunnableLambda
 
-from app.agent.trace import AgentRunTrace
-from app.planner.config import PlannerSettings
-from app.planner.context import PlannerContext
-from app.planner.graph import build_travel_planner_graph
-from app.planner.light_models import ItineraryChunkDraft, PlannerAnalysis
-from app.planner.models import (
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.context import PlannerContext
+from app.agents.planner.graph import build_travel_planner_graph
+from app.agents.planner.models import (
     CostItem,
     DayPlanDraft,
     ItineraryActivity,
     TravelRequestDraft,
 )
+from app.agents.planner.schemas import ItineraryChunkDraft, PlannerAnalysis
+from app.agents.trace import AgentRunTrace
 
 
 class FakeStructuredChatModel:

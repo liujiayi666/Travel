@@ -2,6 +2,7 @@ import type { RunAgentInput } from "@ag-ui/client";
 import type { ResumeEntry } from "@ag-ui/core";
 import { getJson, postJson } from "@/shared/api/client";
 import {
+  cancelRunResponseSchema,
   conversationListResponseSchema,
   conversationMessagesResponse,
   conversationResponseSchema,
@@ -9,6 +10,7 @@ import {
 } from "./schemas";
 import {
   type ConversationCreateRequest,
+  type CancelRunResponse,
   type ConversationCreateResponse,
   type ConversationListResponse,
   type ConversationMessagesRequest,
@@ -42,18 +44,27 @@ export const getConversationMessageList = async (
 //创建会话
 export const createConversation = async (
   payload: ConversationCreateRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<ConversationCreateResponse> =>
-  postJson("/api/v1/conversations", payload, conversationResponseSchema);
+  postJson("/api/v1/conversations", payload, conversationResponseSchema, options);
 
 //发送单条消息
 export const sendMessage = async (
   payload: MessageSendRequest,
   conversationId: string,
 ): Promise<MessageSendResponse> =>
+  postJson(`/api/v1/conversations/${conversationId}/messages`, payload, sendMessageResponse);
+
+export const cancelConversationRun = async (
+  conversationId: string,
+  runId: string,
+  options?: { signal?: AbortSignal },
+): Promise<CancelRunResponse> =>
   postJson(
-    `/api/v1/conversations/${conversationId}/messages`,
-    payload,
-    sendMessageResponse,
+    `/api/v1/conversations/${conversationId}/runs/${runId}/cancel`,
+    {},
+    cancelRunResponseSchema,
+    options,
   );
 
 export type ConversationStreamRequest =
@@ -71,9 +82,7 @@ export function streamMessage(
   conversationId: string,
   options?: StreamMessageOptions,
 ): ReturnType<typeof runAgent> {
-  const agent = createAgentClient(
-    `/api/v1/conversations/${conversationId}/messages/stream`,
-  );
+  const agent = createAgentClient(`/api/v1/conversations/${conversationId}/messages/stream`);
 
   const input: RunAgentInput =
     payload.kind === "message"

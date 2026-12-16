@@ -4,7 +4,7 @@ import pytest
 from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
 
-from app.agent.tools.errors import (
+from app.agents.tools.errors import (
     McpCallError,
     McpConnectionError,
     McpInvalidResultError,
@@ -16,7 +16,7 @@ from app.agent.tools.errors import (
     ToolNotAllowedError,
     ToolTimeoutError,
 )
-from app.agent.tools.exception_handlers import install_tool_error_handler
+from app.agents.tools.exception_handlers import install_tool_error_handler
 
 
 @pytest.mark.parametrize(

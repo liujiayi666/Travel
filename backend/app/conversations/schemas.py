@@ -4,8 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.agents.planner.models import RequestAssumption, TravelPlan, ValidationIssue
 from app.llm_langchain.usage import LlmUsage
-from app.planner.models import RequestAssumption, TravelPlan, ValidationIssue
 
 MAX_TEXT_CHARS_PER_MESSAGE = 4000
 
@@ -74,6 +74,7 @@ class MessageResponse(BaseModel):
     conversation_id: uuid.UUID
     role: Literal["user", "assistant"]
     content: str
+    status: Literal["completed", "cancelled"]
     created_at: datetime
 
 
@@ -83,3 +84,18 @@ class MessagePageResponse(BaseModel):
     items: list[MessageResponse]
     has_more: bool
     next_cursor: str | None
+
+
+class CancelRunResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: uuid.UUID
+    status: Literal[
+        "cancel_requested",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "max_steps_reached",
+        "interrupted",
+    ]

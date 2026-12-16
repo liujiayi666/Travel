@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  conversationMessagesResponse,
-  sendMessageResponse,
-} from "./schemas";
+import { conversationMessagesResponse, sendMessageResponse } from "./schemas";
 
 describe("sendMessageResponse", () => {
   it("keeps the run id and assistant message", () => {
@@ -48,6 +45,7 @@ describe("conversation message pagination", () => {
           conversationId: "conversation-1",
           role: "user",
           content: "杭州玩两天",
+          status: "completed",
           createdAt: "2026-12-03T00:00:00Z",
         },
       ],

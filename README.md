@@ -29,3 +29,19 @@ git config core.hooksPath .githooks
 docker compose up -d db
 ./scripts/check.sh full
 ```
+
+## Windows
+
+Git hooks 使用仓库内的 shell 脚本。Windows 上请用 Git Bash（Git for Windows 自带）或 WSL 执行 Git 操作：
+
+```bash
+git config core.hooksPath .githooks
+cd frontend && npm install
+```
+
+如果要手动执行格式化或检查脚本，同样在 Git Bash 中运行：
+
+```bash
+./scripts/format-staged.sh
+./scripts/check.sh quick
+```

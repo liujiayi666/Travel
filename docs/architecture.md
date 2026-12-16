@@ -151,13 +151,15 @@ app/
   itinerary/            结构化行程
   attachments/          文件元数据和对象存储
   collaboration/        WebSocket 房间
-  agent/
+  agents/
     context.py          可信请求级运行上下文
     contracts.py        ToolCall / ToolDefinition / ToolResult 服务端契约
     trace.py            AgentRun 观测收集器
     trace_service.py    AgentRun 持久化生命周期
-    tools/              Weather、MCP 与 ToolRegistry
-  planner/              Graph、Node、状态与旅行领域规则
+    concierge/          Concierge Graph、Node、状态与记忆编排
+    planner/            Planner Graph、Node、状态与旅行领域规则
+  tools/                Weather、Places、MCP 与 ToolRegistry
+  memory/               跨 Agent 复用的旅行画像读写与候选筛选
   llm_langchain/        LangChain Provider、结构化输出、错误与 usage 边界
 ```
 
@@ -214,13 +216,15 @@ data: {"runId":"run_123","messageId":"msg_456","delta":"东京"}
 - 区分 transport error、Agent error 和 tool error。
 - 关闭或刷新整个浏览器页面时，浏览器会断开连接；后端必须把 disconnect 传播为上游 LLM 请求取消。
 
-A8 学习级 baseline 的 Stop 语义是“客户端冻结、服务端丢弃”：
+当前 Stop 使用显式服务端取消握手，并与传输断开区分：
 
-- 用户点击 Stop 后，客户端保留已经显示的用户消息和已收到的增量文本，不把整页回滚，也不刷新完整历史。
-- 服务端只在完整生成成功后持久化本轮 user/assistant 消息；中途取消或断开不会保存半轮 exchange。
-- 取消后的临时文本属于当前客户端 ChatRun，刷新页面后消失；再次发送新消息时也会被新 run 替换。
-
-后续需要“完整刷新后仍保留 stopped exchange”时，再引入显式取消握手：Message 增加 completed/cancelled 状态，SSE 增加 `run.cancelled`，新增 `POST /api/v1/conversations/{id}/runs/{runId}/cancel` 和活跃 Run registry，由服务端原子保存 user 与 partial assistant。该优化不属于当前 A8 baseline。
+- 前端点击 Stop 后保留当前画面并进入 `cancelling`，调用 `POST /api/v1/conversations/{id}/runs/{agentRunId}/cancel`；它不先中止 SSE，继续等待服务端确认和持久化快照。
+- 单个 Uvicorn 进程内的 `RunRegistry` 保存 `agentRunId → RunControl`。取消接口只发控制信号，实际执行 run 的 task 是唯一写入者。
+- Run Owner 取消当前 graph/provider/tool 调用，冻结服务端累计的 partial text，并在一个事务中保存 user Message、可选的 cancelled assistant Message、更新 `AgentRun=cancelled` 与释放 Conversation lease。
+- `Message.status` 区分 `completed/cancelled`。历史展示包含取消的半轮；后续 LLM 上下文排除 cancelled assistant，只保留 user 消息。
+- 持久化成功后发送 `MESSAGES_SNAPSHOT` 和 `RUN_FINISHED(outcome=cancelled)`，前端刷新历史并移除临时 ChatRun。
+- 普通网络断开仍会取消上游资源，但不等同于用户明确的 Stop，不擅自把临时 partial 写成用户取消的持久化回答。
+- 该保证以当前单 API 进程部署为前提；进程崩溃或发布重建时，尚未落库的 partial 无法恢复，多实例部署需要跨进程取消协调。
 
 A7.4.1 的正常完成路径直接消费 `run.completed` 中持久化的 user/assistant Message，并按 ID 合并到 infinite query 缓存；streaming 文本仍只属于 ChatRun，确认 `run.completed` 后才进入服务端状态缓存。正常发送不重新 GET 完整历史；仅缓存应用失败时保留同步失败提示，并通过显式重试重新读取服务端历史。
 
@@ -301,12 +305,12 @@ DeepSeek / GLM                  Open-Meteo（测试中替换为 fake client）
 
 ```text
 app/
-  agent/
+  agents/
     contracts.py            ToolDefinition、ToolCall、ToolResult
-    tools/
-      base.py               Tool Protocol 与只读工具边界
-      registry.py           工具白名单
-      weather.py            天气输入 Schema、结构化结果和 Open-Meteo adapter
+  tools/
+    base.py                 Tool Protocol 与只读工具边界
+    registry.py             工具白名单
+    weather.py              天气输入 Schema、结构化结果和 Open-Meteo adapter
   llm_langchain/
     results.py              LangChain 结果、usage 与错误归一化
 ```
@@ -319,8 +323,8 @@ A9.1 的历史入口是 `POST /api/v1/conversations/{id}/messages`。工具调�
 
 - 当前保留现有 `core/db`、`alembic`、`chat`、`conversations` 和测试布局；它们不是 A9.1 的改动范围。
 - 暂不增加 Repository；现有 Service 的查询没有跨用例复用证据。
-- `agent/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
-- `agent/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
+- `agents/context/`、`summarizer.py`、`prompts/` 等在 A10/A12 出现真实预算、prompt 复用或压缩需求时再提取。
+- `agents/tools/executor.py` 在需要统一鉴权、trace、取消或 error envelope 时再加入；当前 Registry 与 Tool 接口足够。
 - `llm_langchain/` 当前只实现 DeepSeek 与 GLM；新增真实 Provider 差异时再扩展配置与能力矩阵。
 - 新测试先放 `tests/agent/`；已有扁平测试不需要为目录美观整体迁移。
 
@@ -346,7 +350,7 @@ LangChain ChatModel                 ToolRegistry
 - 在最后一次允许的决策中，如果模型仍提议工具，服务端先校验工具名，但不执行该工具，以 `max_steps_reached` 终止。这样可以避免没有后续回答预算时执行未来可能带副作用的工具。
 - 工具执行成功后，按顺序把匹配的 assistant ToolCall 与 tool ToolResult 加入下一轮请求；可恢复的领域错误以 `ToolResult(status="error")` 交给模型，技术型 Tool/Provider 失败保持原有错误边界。
 - 整个循环共享一个 Run deadline；用户取消必须停止循环并沿 Provider/Tool 调用链传播，不能留下永久 running 状态。
-- `completed`、`failed`、`cancelled`、`max_steps_reached` 是运行终态，不是 HTTP 状态。Conversation 只在获得完整最终回答后原子保存本轮 Message。
+- `completed`、`failed`、`cancelled`、`max_steps_reached` 是运行终态，不是 HTTP 状态。正常完成原子保存完整 user/assistant；显式用户取消原子保存 user 与已产生的 partial assistant；技术失败不保存半轮 exchange。
 
 A10 按以下顺序演进：
 
@@ -411,7 +415,7 @@ LLM
 - Trace 只记录规范化工具名、状态、耗时和错误码，不记录工具参数、结果正文、认证头或完整 MCP 消息。
 - 首切片不支持 MCP `resources`、`prompts`、sampling、elicitation、OAuth 或由模型动态发现新 Server。
 
-客户端文件边界固定在 `app/agent/tools/mcp/`：
+客户端文件边界固定在 `app/agents/tools/mcp/`：
 
 - `client.py` 定义应用侧 `McpClient` 接口、归一化描述符和调用结果，并包装 SDK `Client`；SDK 类型不能越过此文件。
 - `manager.py` 负责应用生命周期、连接配置、工具发现、allowlist、应用工具名映射和资源关闭。
@@ -484,7 +488,7 @@ Graph 要逐步长大，而不是先写一个依赖固定城市或固定返回�
 
 当前运行规则：
 
-- `app/planner/` 是唯一 Agent 领域实现；Conversation use case、AG-UI 适配与公开 API 位于 `app/conversations/`。
+- `app/agents/planner/` 与 `app/agents/concierge/` 是 Agent 领域实现；Conversation use case、AG-UI 适配与公开 API 位于 `app/conversations/`。
 - `/api/v1/conversations` 是唯一 Conversation API；旧 `/api/conversations` 与 `/api/runs` 已删除。
 - 手写 Orchestrator、应用自定义 LLM Request/Response 与供应商适配器已删除，不保留 Legacy 开关或双 Runtime。
 - Tool Registry、MCP、AgentRun Trace、Conversation Service 和 AG-UI SSE 继续由应用拥有。
@@ -563,12 +567,27 @@ Conversation Service 直接调用 Planner Graph；不再保留旧 Agent 回退�
 建议模块边界：
 
 ```text
-backend/app/agent/
+backend/app/agents/
   context.py                  可信的请求级运行上下文
   contracts.py                Tool 契约
   trace.py                    Run 观测收集器
   trace_service.py            AgentRun 生命周期
-  tools/                      现有 Tool、Registry 和 MCP Adapter
+  tools/                      Agent 侧 Tool 错误契约与异常映射
+
+backend/app/agents/concierge/
+  state.py                    ConciergeState 与一次对话执行数据
+  context.py                  Graph 运行依赖与可信上下文
+  graph.py                    StateGraph 组装与记忆/规划/中断边
+  nodes.py                    响应与记忆节点
+  planning.py                 路由、Planner 调用与预算冲突恢复
+  planner_adapter.py          Concierge 到 Planner 的边界与结果映射
+  service.py                  Run 准备、lease 与 Conversation 生命周期协作
+  ag_ui_service.py            AG-UI stream、事件映射与异常终态
+
+backend/app/memory/
+  schemas.py                  旅行画像、patch 和候选/选择契约
+  retrieval.py                稳定候选 ID、过滤与空 MemoryContext
+  store.py                    LangGraph Store 读写与画像 patch 合并
 
 backend/app/conversations/
   router.py                   唯一 Conversation API
@@ -576,7 +595,7 @@ backend/app/conversations/
   planner_service.py          Planner JSON use case
   ag_ui_service.py            AG-UI stream 与持久化闭环
 
-backend/app/planner/
+backend/app/agents/planner/
   state.py                    TravelState 与字段职责
   context.py                  Graph 运行依赖与可信上下文
   config.py                   Planner 本地默认配置与不可变配置快照
@@ -594,7 +613,7 @@ backend/app/llm_langchain/
 backend/langgraph.json        LangGraph CLI 与 Studio 配置
 ```
 
-`planner/models.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制 Runtime 生命周期，也不要为了未来换框架提前创建抽象层。
+`agents/planner/models.py` 和 `validation.py` 是 LangGraph 无关的领域/模型边界；Graph 节点调用它们。`planner` 不复制 Runtime 生命周期，也不要为了未来换框架提前创建抽象层。`memory/` 只拥有可复用的画像数据与存储规则，不调用 LLM、HTTP 或 Conversation API。
 
 #### 8.8.2 基础设施复用清单
 

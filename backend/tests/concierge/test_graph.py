@@ -10,9 +10,9 @@ from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planning import TurnRouteDecision
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.planning import TurnRouteDecision
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
 
 DEFAULT_USER_ID = uuid.UUID("9fcc7b9e-06a0-4dc4-9868-d27f5748674f")
 
@@ -89,7 +89,7 @@ def make_context(
 @pytest.mark.anyio
 async def test_graph_appends_ai_message_and_injects_system_context() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
 
     result = await graph.ainvoke(
         {"messages": [HumanMessage(content="我想去日本看自然风光。")]},
@@ -108,7 +108,7 @@ async def test_graph_appends_ai_message_and_injects_system_context() -> None:
 @pytest.mark.anyio
 async def test_graph_injects_trusted_current_time_in_configured_timezone() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
 
     await graph.ainvoke(
         {"messages": [HumanMessage(content="明天适合去哪里？")]},
@@ -130,7 +130,7 @@ async def test_graph_injects_trusted_current_time_in_configured_timezone() -> No
 @pytest.mark.anyio
 async def test_messages_reducer_appends_instead_of_overwriting_history() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
     existing_messages = [
         HumanMessage(content="我喜欢自然风光。"),
         AIMessage(content="你更倾向几月出发？"),
@@ -149,7 +149,7 @@ async def test_messages_reducer_appends_instead_of_overwriting_history() -> None
 @pytest.mark.anyio
 async def test_graph_receives_full_history_on_the_third_turn() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=model)
     context = make_context(model)
 
     first_turn = await graph.ainvoke(
@@ -189,7 +189,10 @@ async def test_graph_receives_full_history_on_the_third_turn() -> None:
 @pytest.mark.anyio
 async def test_checkpointer_restores_history_for_the_same_thread() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        checkpointer=InMemorySaver(),
+    )
     config: RunnableConfig = {"configurable": {"thread_id": "japan-trip"}}
     context = make_context(model)
 
@@ -221,7 +224,10 @@ async def test_checkpointer_restores_history_for_the_same_thread() -> None:
 @pytest.mark.anyio
 async def test_checkpointer_isolates_messages_between_threads() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        checkpointer=InMemorySaver(),
+    )
     context = make_context(model)
     japan_config: RunnableConfig = {"configurable": {"thread_id": "japan-trip"}}
     kyushu_config: RunnableConfig = {"configurable": {"thread_id": "kyushu-trip"}}
@@ -247,7 +253,10 @@ async def test_checkpointer_isolates_messages_between_threads() -> None:
 @pytest.mark.anyio
 async def test_checkpointer_requires_a_thread_configuration() -> None:
     model = RecordingChatModel()
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        checkpointer=InMemorySaver(),
+    )
 
     with pytest.raises(ValueError, match="Checkpointer requires"):
         await graph.ainvoke(

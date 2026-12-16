@@ -11,6 +11,7 @@ from ag_ui.core import (
     MessagesSnapshotEvent,
     RunAgentInput,
     RunErrorEvent,
+    RunFinishedCancelledOutcome,
     RunFinishedEvent,
     StepFinishedEvent,
     StepStartedEvent,
@@ -42,21 +43,28 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Interrupt as LangGraphInterrupt
 from sqlalchemy import select
 
-from app.agent.models import AgentRun
-from app.concierge.ag_ui_service import (
+from app.agents.concierge.ag_ui_service import (
     ConciergeGraph,
+    _is_user_facing_stream_metadata,
     latest_ag_ui_user_content,
     stream_concierge_ag_ui,
 )
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import BudgetDecision
-from app.concierge.planning import TurnRouteDecision
-from app.concierge.service import prepare_concierge_run
+from app.agents.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge.planning import TurnRouteDecision
+from app.agents.concierge.service import prepare_concierge_run
+from app.agents.models import AgentRun
+from app.agents.run_registry import RunControl
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
 from app.llm_langchain.factory import ChatRuntime
+from app.tools.registry import CONCIERGE_TOOLS
 from tests.concierge.conftest import ConciergeTestDatabase
-from tests.concierge.support import FakeConciergeGraph
+from tests.concierge.support import (
+    FakeConciergeGraph,
+)
+from tests.concierge.support import (
+    build_test_concierge_graph as build_concierge_graph,
+)
 from tests.concierge.test_function_calling import ScriptedToolCallingChatModel
 from tests.concierge.test_graph import RecordingChatModel
 from tests.concierge.test_weather_tool import FakeWeatherProvider, make_forecast
@@ -121,9 +129,9 @@ class MessageSequenceConciergeGraph:
 
     async def astream(self, *args, **kwargs):
         del args
-        assert kwargs["stream_mode"] == ["messages", "updates"]
+        assert kwargs["stream_mode"] == ["messages", "updates", "custom"]
         for message in self.messages:
-            yield "messages", (message, {})
+            yield "messages", (message, {"langgraph_node": "respond"})
 
     async def aupdate_state(
         self,
@@ -225,6 +233,23 @@ def test_latest_ag_ui_user_content_rejects_blank_message() -> None:
         latest_ag_ui_user_content(payload)
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"langgraph_node": "respond"}, True),
+        ({"langgraph_node": "present_planner_result"}, True),
+        ({"langgraph_node": "extract_memory"}, False),
+        ("history", False),
+        (None, False),
+    ],
+)
+def test_user_facing_stream_metadata_requires_a_visible_node(
+    metadata: object,
+    expected: bool,
+) -> None:
+    assert _is_user_facing_stream_metadata(metadata) is expected
+
+
 @pytest.mark.anyio
 async def test_stream_persists_exchange_completes_run_and_releases_lease(
     concierge_db: ConciergeTestDatabase,
@@ -293,12 +318,53 @@ async def test_stream_persists_exchange_completes_run_and_releases_lease(
         {
             "conversationId": str(concierge_db.conversation_id),
             "createdAt": messages[0].created_at.isoformat(),
+            "status": "completed",
         },
         {
             "conversationId": str(concierge_db.conversation_id),
             "createdAt": messages[1].created_at.isoformat(),
+            "status": "completed",
         },
     ]
+
+
+@pytest.mark.anyio
+async def test_stream_hides_internal_structured_output_from_users(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    graph = FakeConciergeGraph(
+        chunks=(
+            '{"preferences":null,"facts":null,"history":null}',
+            '{"selected_ids":["fact:home_city","fact:travelers"]}',
+            '{"route":"plan"}',
+            "最终回答。",
+        ),
+        message_nodes=(
+            "extract_memory",
+            "retrieve_memory",
+            "analyze_turn",
+            "respond",
+        ),
+    )
+    session, active = await prepare_active(concierge_db)
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, graph),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    text = "".join(event.delta for event in events if isinstance(event, TextMessageContentEvent))
+    assert text == "最终回答。"
+    assert sum(isinstance(event, TextMessageStartEvent) for event in events) == 1
 
 
 @pytest.mark.anyio
@@ -494,6 +560,99 @@ async def test_stream_cancellation_marks_run_cancelled_and_releases_lease(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("partial", ["先去西湖。", None])
+async def test_user_stop_persists_partial_exchange_and_emits_cancelled_outcome(
+    concierge_db: ConciergeTestDatabase,
+    partial: str | None,
+) -> None:
+    class BlockingConciergeGraph:
+        def __init__(self) -> None:
+            self.stream_ready = asyncio.Event()
+
+        async def astream(self, *args: Any, **kwargs: Any):
+            del args, kwargs
+            if partial is not None:
+                yield (
+                    "messages",
+                    (
+                        AIMessageChunk(content=partial),
+                        {"langgraph_node": "respond"},
+                    ),
+                )
+            self.stream_ready.set()
+            await asyncio.Event().wait()
+
+        async def aget_state(self, config: RunnableConfig):
+            del config
+            return SimpleNamespace(values={})
+
+    graph = BlockingConciergeGraph()
+    session, active = await prepare_active(concierge_db)
+    control = RunControl(
+        agent_run_id=str(active.agent_run.id),
+        conversation_id=str(concierge_db.conversation_id),
+        user_id=str(concierge_db.user_id),
+    )
+
+    async def collect_events():
+        return [
+            event
+            async for event in stream_concierge_ag_ui(
+                session,
+                cast(ConciergeGraph, graph),
+                conversation_id=concierge_db.conversation_id,
+                user_id=concierge_db.user_id,
+                input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+                chat_runtime=make_chat_runtime(RecordingChatModel()),
+                concierge_prepared_run=active,
+                run_control=control,
+            )
+        ]
+
+    consumer = asyncio.create_task(collect_events())
+    await asyncio.wait_for(graph.stream_ready.wait(), timeout=2)
+    assert control.request_cancel() is True
+    events = await asyncio.wait_for(consumer, timeout=5)
+    await session.close()
+
+    async with concierge_db.session_factory() as verify_session:
+        agent_run = await verify_session.get(AgentRun, active.agent_run.id)
+        conversation = await verify_session.get(Conversation, concierge_db.conversation_id)
+        messages = list(
+            (
+                await verify_session.scalars(
+                    select(Message)
+                    .where(Message.conversation_id == concierge_db.conversation_id)
+                    .order_by(Message.created_at.asc(), Message.id.asc())
+                )
+            ).all()
+        )
+
+    assert agent_run is not None
+    assert agent_run.status == "cancelled"
+    assert agent_run.user_message_id == messages[0].id
+    assert agent_run.assistant_message_id == (messages[1].id if partial is not None else None)
+    assert conversation is not None
+    assert conversation.processing_token is None
+    expected_messages = [
+        ("user", "推荐一个日本目的地。", "completed"),
+    ]
+    if partial is not None:
+        expected_messages.append(("assistant", partial, "cancelled"))
+    assert [(message.role, message.content, message.status) for message in messages] == (
+        expected_messages
+    )
+    assert isinstance(events[-1], RunFinishedEvent)
+    assert isinstance(events[-1].outcome, RunFinishedCancelledOutcome)
+    snapshot = next(event for event in events if isinstance(event, MessagesSnapshotEvent))
+    expected_statuses = ["completed"] + (["cancelled"] if partial is not None else [])
+    assert [
+        message.metadata["status"] if message.metadata is not None else None
+        for message in snapshot.messages
+    ] == expected_statuses
+
+
+@pytest.mark.anyio
 async def test_stream_falls_back_to_final_message_once(
     concierge_db: ConciergeTestDatabase,
 ) -> None:
@@ -516,10 +675,9 @@ async def test_stream_falls_back_to_final_message_once(
 
     assert sum(isinstance(event, TextMessageStartEvent) for event in events) == 1
     assert sum(isinstance(event, TextMessageEndEvent) for event in events) == 1
-    assert (
-        "".join(event.delta for event in events if isinstance(event, TextMessageContentEvent))
-        == "推荐九州，适合自然风光。"
-    )
+    content_events = [event for event in events if isinstance(event, TextMessageContentEvent)]
+    assert len(content_events) > 1
+    assert "".join(event.delta for event in content_events) == "推荐九州，适合自然风光。"
 
 
 @pytest.mark.anyio
@@ -554,9 +712,13 @@ async def test_real_graph_streams_through_ag_ui(
             return RunnableLambda(invoke)
 
     model = ToolBindableGenericFakeChatModel(
-        messages=iter([AIMessage(content="推荐九州。")]),
+        messages=iter([AIMessage(content="推荐 九州。")]),
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        tools=(),
+        checkpointer=InMemorySaver(),
+    )
     session, active = await prepare_active(concierge_db)
 
     events = [
@@ -573,8 +735,10 @@ async def test_real_graph_streams_through_ag_ui(
     ]
     await session.close()
 
-    text = "".join(event.delta for event in events if isinstance(event, TextMessageContentEvent))
-    assert text == "推荐九州。"
+    content_events = [event for event in events if isinstance(event, TextMessageContentEvent)]
+    text = "".join(event.delta for event in content_events)
+    assert len(content_events) > 1
+    assert text == "推荐 九州。"
 
 
 @pytest.mark.anyio
@@ -591,7 +755,11 @@ async def test_real_graph_executes_weather_tool_through_ag_ui(
         },
         final_text="福冈 12 月 20 日约 6 到 13°C，降水概率 20%。",
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        tools=CONCIERGE_TOOLS,
+        checkpointer=InMemorySaver(),
+    )
     session, active = await prepare_active(
         concierge_db,
         content="福冈 12 月 20 日天气怎么样？",
@@ -620,18 +788,21 @@ async def test_real_graph_executes_weather_tool_through_ag_ui(
     ]
     await session.close()
 
-    assert [event.type for event in events] == [
+    event_types = [event.type for event in events]
+    assert event_types[:6] == [
         EventType.RUN_STARTED,
         EventType.TOOL_CALL_START,
         EventType.TOOL_CALL_ARGS,
         EventType.TOOL_CALL_END,
         EventType.TOOL_CALL_RESULT,
         EventType.TEXT_MESSAGE_START,
-        EventType.TEXT_MESSAGE_CONTENT,
+    ]
+    assert event_types[-3:] == [
         EventType.TEXT_MESSAGE_END,
         EventType.MESSAGES_SNAPSHOT,
         EventType.RUN_FINISHED,
     ]
+    assert all(event_type == EventType.TEXT_MESSAGE_CONTENT for event_type in event_types[6:-3])
     assert len(provider.queries) == 1
     assert provider.queries[0].destination == "福冈"
 
@@ -653,7 +824,11 @@ async def test_real_graph_executes_places_tool_through_ag_ui(
         tool_args={"query": "福冈"},
         final_text="我找到了日本福冈市。",
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        tools=CONCIERGE_TOOLS,
+        checkpointer=InMemorySaver(),
+    )
     session, active = await prepare_active(
         concierge_db,
         content="帮我确认福冈在哪里。",
@@ -682,18 +857,21 @@ async def test_real_graph_executes_places_tool_through_ag_ui(
     ]
     await session.close()
 
-    assert [event.type for event in events] == [
+    event_types = [event.type for event in events]
+    assert event_types[:6] == [
         EventType.RUN_STARTED,
         EventType.TOOL_CALL_START,
         EventType.TOOL_CALL_ARGS,
         EventType.TOOL_CALL_END,
         EventType.TOOL_CALL_RESULT,
         EventType.TEXT_MESSAGE_START,
-        EventType.TEXT_MESSAGE_CONTENT,
+    ]
+    assert event_types[-3:] == [
         EventType.TEXT_MESSAGE_END,
         EventType.MESSAGES_SNAPSHOT,
         EventType.RUN_FINISHED,
     ]
+    assert all(event_type == EventType.TEXT_MESSAGE_CONTENT for event_type in event_types[6:-3])
     assert len(provider.queries) == 1
     assert provider.queries[0].query == "福冈"
 
@@ -905,7 +1083,10 @@ async def test_stale_checkpoint_is_rebuilt_from_database_before_run(
         await session.commit()
 
     model = RecordingChatModel()
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=model,
+        checkpointer=InMemorySaver(),
+    )
     config: RunnableConfig = {
         "configurable": {
             "thread_id": f"concierge:{concierge_db.conversation_id}",
@@ -1014,7 +1195,7 @@ async def test_snapshot_failure_after_commit_keeps_run_successful(
         raise RuntimeError("snapshot query failed")
 
     monkeypatch.setattr(
-        "app.concierge.ag_ui_service._load_db_snapshot_messages",
+        "app.agents.concierge.ag_ui_service._load_db_snapshot_messages",
         fail_snapshot,
     )
 

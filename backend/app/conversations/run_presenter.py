@@ -1,4 +1,4 @@
-from app.agent.models import AgentRun, AgentToolCall
+from app.agents.models import AgentRun, AgentToolCall
 from app.conversations.run_schemas import AgentRunResponse, ToolCallTraceResponse
 
 

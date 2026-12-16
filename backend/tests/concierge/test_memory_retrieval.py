@@ -1,4 +1,4 @@
-from app.concierge.memory import (
+from app.memory import (
     TravelFacts,
     TravelHistory,
     TravelPreferences,

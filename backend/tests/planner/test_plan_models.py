@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from app.planner.models import DayPlanDraft
+from app.agents.planner.models import DayPlanDraft
 
 
 def make_day_plan_payload(

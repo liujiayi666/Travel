@@ -3,7 +3,7 @@ import uuid
 import pytest
 from langgraph.store.memory import InMemoryStore
 
-from app.concierge.memory import (
+from app.memory import (
     TravelFacts,
     TravelFactsPatch,
     TravelHistory,

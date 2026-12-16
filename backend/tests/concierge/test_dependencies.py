@@ -5,8 +5,8 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agents.concierge.dependencies import require_owned_conversation
 from app.auth.models import User
-from app.concierge.dependencies import require_owned_conversation
 from app.conversations.errors import ConversationNotFoundError
 from app.conversations.models import Conversation
 from app.core.config import settings

@@ -5,9 +5,9 @@
   ],
   "env": ".env",
   "graphs": {
-    "travel_planner": "./app/planner/graph.py:travel_planner_graph",
-    "travel_planner_studio": "./app/planner/studio.py:studio_travel_planner_runner",
-    "concierge": "./app/concierge/graph.py:concierge_graph",
-    "concierge_studio": "./app/concierge/studio.py:studio_concierge_runner"
+    "travel_planner": "./app/agents/planner/graph.py:travel_planner_graph",
+    "travel_planner_studio": "./app/agents/planner/studio.py:studio_travel_planner_runner",
+    "concierge": "./app/agents/concierge/graph.py:concierge_graph",
+    "concierge_studio": "./app/agents/concierge/studio.py:studio_concierge_runner"
   }
 }

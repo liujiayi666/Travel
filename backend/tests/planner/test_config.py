@@ -1,9 +1,9 @@
 import pytest
 from pydantic import ValidationError
 
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.models import MAX_TRAVELERS, MAX_TRIP_DAYS
 from app.core.config import Settings
-from app.planner.config import PlannerSettings
-from app.planner.models import MAX_TRAVELERS, MAX_TRIP_DAYS
 
 
 def test_planner_settings_provide_local_defaults() -> None:

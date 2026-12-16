@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agents.planner import studio
 from app.llm_langchain.errors import LangChainNotConfiguredError
-from app.planner import studio
 
 
 @pytest.mark.anyio

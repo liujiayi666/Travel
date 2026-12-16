@@ -11,17 +11,14 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.runnables.config import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agent.trace import AgentRunTrace
-from app.concierge.context import ConciergeContext
-from app.concierge.graph import build_concierge_graph
-from app.concierge.planner_adapter import (
+from app.agents.concierge.context import ConciergeContext
+from app.agents.concierge.planner_adapter import (
     LangGraphPlannerRunner,
     get_concierge_planner_graph,
 )
-from app.concierge.planning import TurnRouteDecision
-from app.planner.config import PlannerSettings
-from app.planner.light_models import ItineraryChunkDraft, PlannerAnalysis
-from app.planner.models import (
+from app.agents.concierge.planning import TurnRouteDecision
+from app.agents.planner.config import PlannerSettings
+from app.agents.planner.models import (
     BudgetInclusion,
     BudgetScope,
     CostItem,
@@ -29,7 +26,10 @@ from app.planner.models import (
     ItineraryActivity,
     TravelRequestDraft,
 )
-from tests.concierge.test_graph import DEFAULT_USER_ID
+from app.agents.planner.schemas import ItineraryChunkDraft, PlannerAnalysis
+from app.agents.trace import AgentRunTrace
+from tests.concierge.support import build_test_concierge_graph as build_concierge_graph
+from tests.concierge.test_graph import DEFAULT_USER_ID, RecordingChatModel
 
 
 class ScriptedPlannerModel:
@@ -179,7 +179,7 @@ async def test_real_concierge_graph_delegates_to_real_planner_graph() -> None:
         memory_retrieval_enabled=False,
         planner_runner=runner,
     )
-    graph = build_concierge_graph()
+    graph = build_concierge_graph(chat_model=RecordingChatModel())
 
     result = await graph.ainvoke(
         {
@@ -235,7 +235,10 @@ async def test_real_concierge_graph_uses_included_costs_for_budget_hitl() -> Non
         planner_runner=runner,
         max_budget_conflict_resolutions=1,
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config: RunnableConfig = {
         "configurable": {
             "thread_id": str(uuid.uuid4()),
@@ -291,7 +294,10 @@ async def test_real_concierge_graph_pauses_for_real_planner_budget_conflict() ->
         planner_runner=runner,
         max_budget_conflict_resolutions=1,
     )
-    graph = build_concierge_graph(checkpointer=InMemorySaver())
+    graph = build_concierge_graph(
+        chat_model=RecordingChatModel(),
+        checkpointer=InMemorySaver(),
+    )
     config: RunnableConfig = {
         "configurable": {
             "thread_id": str(uuid.uuid4()),
