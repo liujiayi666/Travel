@@ -31,6 +31,7 @@ class AgentRunResponse(BaseModel):
         "failed",
         "cancelled",
         "max_steps_reached",
+        "interrupted",
     ]
     provider_name: str
     model: str

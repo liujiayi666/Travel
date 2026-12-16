@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
@@ -7,7 +7,7 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool, tool
 from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
@@ -15,6 +15,7 @@ from pydantic import Field
 
 from app.concierge.context import ConciergeContext
 from app.concierge.nodes import respond
+from app.concierge.planning import TurnRouteDecision
 from app.concierge.state import ConciergeState
 from app.tools.budget import estimate_trip_budget
 from app.tools.errors import (
@@ -78,6 +79,31 @@ class ScriptedToolCallingChatModel(BaseChatModel):
     final_text: str
     bound_tools: list[str] = Field(default_factory=list)
     call_count: int = 0
+    route_decision: Literal["respond", "plan"] = "respond"
+
+    def with_structured_output(
+        self,
+        schema,
+        **kwargs: Any,
+    ) -> Runnable:
+        del kwargs
+        if schema is not TurnRouteDecision:
+            raise NotImplementedError(
+                f"ScriptedToolCallingChatModel does not support schema {schema!r}"
+            )
+
+        async def invoke(
+            messages: list[BaseMessage],
+            **invoke_kwargs: Any,
+        ) -> dict[str, Any]:
+            del messages, invoke_kwargs
+            return {
+                "raw": AIMessage(content=""),
+                "parsed": TurnRouteDecision(route=self.route_decision),
+                "parsing_error": None,
+            }
+
+        return RunnableLambda(invoke)
 
     def bind_tools(
         self,

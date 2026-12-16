@@ -4,16 +4,21 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from ag_ui.core import (
     BaseEvent,
     MessagesSnapshotEvent,
+    ResumeEntry,
     RunAgentInput,
     RunErrorEvent,
     RunFinishedEvent,
     RunStartedEvent,
+    StepFinishedEvent,
+    StepStartedEvent,
     TextMessageContentEvent,
     TextMessageEndEvent,
     TextMessageStartEvent,
@@ -42,10 +47,19 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
+from langgraph.types import Interrupt as LangGraphInterrupt
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.trace import AgentRunTrace
 from app.concierge.context import ConciergeContext
+from app.concierge.interrupts import build_interrupt_finish_event
+from app.concierge.planner_adapter import (
+    BudgetDecision,
+    LangGraphPlannerRunner,
+    get_concierge_planner_graph,
+)
 from app.concierge.service import ActiveConciergeRun
 from app.concierge.state import ConciergeState
 from app.conversations.models import Message
@@ -55,15 +69,146 @@ from app.conversations.service import (
     persist_cancelled_run_safely,
     persist_exchange,
     persist_failed_run_safely,
+    persist_interrupted_run_safely,
     release_conversation_lease_safely,
 )
 from app.core.config import settings
 from app.llm_langchain.factory import ChatRuntime, structured_output_config
+from app.planner.config import planner_settings
 from app.tools.places import PlacesProvider
 from app.tools.registry import CONCIERGE_TOOLS
 from app.tools.weather import WeatherProvider
 
 logger = logging.getLogger(__name__)
+
+PLANNER_STEP_NAME = "travel_planning"
+PLANNER_STEP_LABEL = "Planning your itinerary…"
+
+
+@dataclass(frozen=True, slots=True)
+class ConciergeResumeInput:
+    content: str
+    user_message_id: uuid.UUID
+    resume_value: Any
+
+
+class ConciergeResumeError(ValueError):
+    pass
+
+
+class ConciergeResumeConflictError(ConciergeResumeError):
+    pass
+
+
+class ConciergeResumeInputError(ConciergeResumeError):
+    pass
+
+
+ConciergeGraph = CompiledStateGraph[
+    ConciergeState,  # state
+    ConciergeContext,
+    ConciergeState,  # input
+    ConciergeState,  # output
+]
+
+
+def _interrupt_reason(
+    interrupt: LangGraphInterrupt,
+) -> str | None:
+    raw = interrupt.value
+    if not isinstance(raw, dict):
+        return None
+    reason = raw.get("reason")
+    return reason if isinstance(reason, str) else None
+
+
+def _resume_value_from_entry(
+    entry: ResumeEntry,
+    interrupt: LangGraphInterrupt,
+) -> Any:
+    reason = _interrupt_reason(interrupt)
+
+    if entry.status == "cancelled":
+        if reason != "budget_conflict":
+            raise ConciergeResumeInputError("Cancelled resume is not supported for this interrupt")
+
+        return {"action": "cancel"}
+
+    payload = entry.payload
+
+    if reason == "budget_conflict":
+        if payload is None:
+            raise ConciergeResumeInputError("Budget conflict requires a resume payload")
+
+        try:
+            BudgetDecision.model_validate(payload)
+        except ValidationError as exc:
+            raise ConciergeResumeInputError("Invalid budget decision") from exc
+
+    return payload
+
+
+async def load_concierge_resume_input(
+    graph: ConciergeGraph,
+    *,
+    user_id: uuid.UUID,
+    input_data: RunAgentInput,
+) -> ConciergeResumeInput:
+    entries = list(input_data.resume or ())
+    if not entries:
+        raise ConciergeResumeInputError("Resume entries are required")
+
+    config = _run_config(
+        user_id=user_id,
+        client_thread_id=input_data.thread_id,
+        run_id=input_data.run_id,
+    )
+    snapshot = await graph.aget_state(config)
+    interrupts = tuple(
+        getattr(snapshot, "interrupts", ()),
+    )
+
+    if not interrupts:
+        raise ConciergeResumeConflictError("No active interrupt exists for this conversation")
+
+    if len(interrupts) != 1 or len(entries) != 1:
+        raise ConciergeResumeInputError(
+            "Exactly one active interrupt and one resume entry are supported"
+        )
+
+    active_interrupt = interrupts[0]
+    entry = entries[0]
+
+    if entry.interrupt_id != active_interrupt.id:
+        raise ConciergeResumeConflictError("interruptId does not match the active interrupt")
+
+    resume_value = _resume_value_from_entry(
+        entry,
+        active_interrupt,
+    )
+
+    values = snapshot.values if isinstance(snapshot.values, dict) else {}
+    messages = values.get("messages", ())
+    if not isinstance(messages, (list, tuple)):
+        messages = ()
+
+    for message in reversed(messages):
+        if not isinstance(message, HumanMessage):
+            continue
+        content = message.content
+        if not isinstance(content, str) or not content.strip():
+            break
+        try:
+            user_message_id = uuid.UUID(str(message.id))
+        except (TypeError, ValueError):
+            break
+        return ConciergeResumeInput(
+            content=content,
+            user_message_id=user_message_id,
+            resume_value=resume_value,
+        )
+
+    raise ConciergeResumeInputError("Interrupted checkpoint has no resumable user message")
 
 
 def latest_ag_ui_user_content(input_data: RunAgentInput) -> str:
@@ -111,14 +256,6 @@ def _latest_assistant_message(
     raise RuntimeError("Concierge graph completed without an assistant message")
 
 
-ConciergeGraph = CompiledStateGraph[
-    ConciergeState,  # state
-    ConciergeContext,
-    ConciergeState,  # input
-    ConciergeState,  # output
-]
-
-
 def _db_message_to_langchain(message: Message) -> BaseMessage:
     if message.role == "user":
         return HumanMessage(
@@ -158,7 +295,23 @@ async def _load_db_snapshot_messages(
         limit=settings.chat_context_max_messages,
     )
 
-    return langchain_messages_to_agui([_db_message_to_langchain(message) for message in page.items])
+    messages = langchain_messages_to_agui(
+        [_db_message_to_langchain(message) for message in page.items]
+    )
+    if len(messages) != len(page.items):
+        raise RuntimeError("AG-UI snapshot conversion changed the message count")
+
+    return [
+        message.model_copy(
+            update={
+                "metadata": {
+                    "conversationId": str(conversation_id),
+                    "createdAt": db_message.created_at.isoformat(),
+                }
+            }
+        )
+        for message, db_message in zip(messages, page.items, strict=True)
+    ]
 
 
 def _chunk_text(chunk: AIMessageChunk) -> str:
@@ -351,16 +504,34 @@ async def stream_concierge_ag_ui(
     places_provider: PlacesProvider | None = None,
     weather_provider: WeatherProvider | None = None,
     mcp_tools: Sequence[BaseTool] = (),
+    resume_command: Command | None = None,
 ) -> AsyncGenerator[BaseEvent, None]:
-    content = latest_ag_ui_user_content(input_data)
     chat_model = chat_runtime.model
     client_thread_id = input_data.thread_id
     run_id = input_data.run_id
     agent_run = concierge_prepared_run.agent_run
     prepared = concierge_prepared_run.prepared
+    content = (
+        prepared.content if resume_command is not None else latest_ag_ui_user_content(input_data)
+    )
     assistant_message_id = concierge_prepared_run.assistant_message_id
     user_message_id = concierge_prepared_run.user_message_id
     structured_output = structured_output_config(chat_runtime.provider)
+    current_time = datetime.now(ZoneInfo(settings.app_timezone))
+    trace = AgentRunTrace()
+    planner_runner = LangGraphPlannerRunner(
+        graph=get_concierge_planner_graph(),
+        chat_model=chat_model,
+        langchain_provider=chat_runtime.provider,
+        current_time=current_time,
+        timezone=settings.app_timezone,
+        trace=trace,
+        user_id=user_id,
+        planner_settings=planner_settings,
+        max_context_chars=settings.chat_context_max_chars,
+        max_output_tokens=chat_runtime.max_output_tokens,
+        max_total_tokens=settings.agent_max_total_tokens,
+    )
 
     config = _run_config(user_id=user_id, client_thread_id=client_thread_id, run_id=run_id)
     context = ConciergeContext(
@@ -378,6 +549,8 @@ async def stream_concierge_ag_ui(
         ),
         places_provider=places_provider,
         weather_provider=weather_provider,
+        planner_runner=planner_runner,
+        max_budget_conflict_resolutions=1,
     )
 
     stream_message_id = str(assistant_message_id)
@@ -385,7 +558,7 @@ async def stream_concierge_ag_ui(
     text_emitted = False
     open_tool_calls: set[str] = set()
     tool_call_ids_by_index: dict[int, str] = {}
-    trace = AgentRunTrace()
+    planning_step_started = False
     started = time.perf_counter()
 
     yield RunStartedEvent(
@@ -395,26 +568,63 @@ async def stream_concierge_ag_ui(
         metadata={"agentRunId": str(agent_run.id)},
     )
 
-    current_message = HumanMessage(
-        id=str(user_message_id),
-        content=content,
-    )
-
     try:
-        graph_input = await _build_graph_input(
-            graph,
-            config=config,
-            prepared=prepared,
-            current_message=current_message,
-        )
+        if resume_command is not None:
+            graph_input = resume_command
+        else:
+            current_message = HumanMessage(
+                id=str(user_message_id),
+                content=content,
+            )
+            graph_input = await _build_graph_input(
+                graph,
+                config=config,
+                prepared=prepared,
+                current_message=current_message,
+            )
 
         async with asyncio.timeout(settings.agent_run_timeout):
-            async for chunk, _metadata in graph.astream(
+            async for stream_mode, payload in graph.astream(
                 input=graph_input,
                 config=config,
                 context=context,
-                stream_mode="messages",
+                stream_mode=["messages", "updates"],
             ):
+                if stream_mode == "updates":
+                    if not isinstance(payload, dict):
+                        continue
+
+                    for node_name, node_update in payload.items():
+                        if not isinstance(node_update, dict):
+                            continue
+
+                        should_start = (
+                            node_name == "analyze_turn" and node_update.get("route") == "plan"
+                        )
+                        if node_name == "resolve_budget_conflict":
+                            resolution = node_update.get("budget_resolution")
+                            should_start = (
+                                isinstance(resolution, BudgetDecision)
+                                and resolution.action != "cancel"
+                            )
+
+                        if should_start and not planning_step_started:
+                            planning_step_started = True
+                            yield StepStartedEvent(
+                                step_name=PLANNER_STEP_NAME,
+                                metadata={"label": PLANNER_STEP_LABEL},
+                            )
+                        elif node_name == "invoke_planner" and planning_step_started:
+                            planning_step_started = False
+                            yield StepFinishedEvent(
+                                step_name=PLANNER_STEP_NAME,
+                            )
+                    continue
+
+                if stream_mode != "messages":
+                    continue
+
+                chunk, _metadata = payload
                 if isinstance(chunk, BaseMessage):
                     for tool_event in _tool_stream_events(
                         chunk,
@@ -446,7 +656,37 @@ async def stream_concierge_ag_ui(
         for call_id in tuple(open_tool_calls):
             open_tool_calls.discard(call_id)
             yield ToolCallEndEvent(tool_call_id=call_id)
+
         snapshot = await graph.aget_state(config)
+        interrupts = tuple(
+            getattr(snapshot, "interrupts", ()),
+        )
+
+        if interrupts:
+            duration_ms = max(
+                0,
+                round((time.perf_counter() - started) * 1000),
+            )
+            await persist_interrupted_run_safely(
+                session,
+                agent_run_id=agent_run.id,
+                trace=trace,
+                duration_ms=duration_ms,
+                estimated_cost_usd=None,
+            )
+
+            if message_started:
+                yield TextMessageEndEvent(
+                    message_id=stream_message_id,
+                )
+
+            yield build_interrupt_finish_event(
+                thread_id=input_data.thread_id,
+                run_id=input_data.run_id,
+                interrupts=interrupts,
+            )
+            return
+
         values = snapshot.values or {}
 
         state_messages = [
@@ -523,7 +763,10 @@ async def stream_concierge_ag_ui(
             )
 
         if snapshot_messages is not None:
-            yield MessagesSnapshotEvent(messages=snapshot_messages)
+            yield MessagesSnapshotEvent(
+                messages=snapshot_messages,
+                metadata={"source": "conversation-service"},
+            )
 
         yield RunFinishedEvent(
             thread_id=input_data.thread_id,
@@ -535,6 +778,13 @@ async def stream_concierge_ag_ui(
         duration_ms = max(
             0,
             round((time.perf_counter() - started) * 1000),
+        )
+        # Release the conversation first so an immediate retry does not race
+        # the cancelled run's trace persistence.
+        await release_conversation_lease_safely(
+            session,
+            conversation_id=conversation_id,
+            lease_token=prepared.lease_token,
         )
         await persist_cancelled_run_safely(
             session,

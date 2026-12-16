@@ -11,10 +11,12 @@ class FakeConciergeGraph:
         error: BaseException | None = None,
         state_error: Exception | None = None,
         chunks: tuple[str, ...] = ("推荐九州，", "适合自然风光。"),
+        updates: tuple[dict[str, dict[str, Any]], ...] = (),
     ) -> None:
         self.error = error
         self.state_error = state_error
         self.chunks = chunks
+        self.updates = updates
         self.inputs: list[dict[str, Any]] = []
         self.configs: list[dict[str, Any]] = []
         self.contexts: list[Any] = []
@@ -25,9 +27,9 @@ class FakeConciergeGraph:
         *,
         config: dict[str, Any],
         context: Any,
-        stream_mode: str,
+        stream_mode: list[str],
     ):
-        assert stream_mode == "messages"
+        assert stream_mode == ["messages", "updates"]
         self.inputs.append(input)
         self.configs.append(config)
         self.contexts.append(context)
@@ -35,13 +37,19 @@ class FakeConciergeGraph:
         if self.error is not None:
             raise self.error
 
+        for update in self.updates:
+            yield "updates", update
+
         for delta in self.chunks:
             yield (
-                AIMessageChunk(
-                    id="assistant-1",
-                    content=delta,
+                "messages",
+                (
+                    AIMessageChunk(
+                        id="assistant-1",
+                        content=delta,
+                    ),
+                    {},
                 ),
-                {},
             )
 
     async def aget_state(self, config: dict[str, Any]):

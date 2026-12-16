@@ -24,8 +24,17 @@ MAX_ASSEMBLED_PLANNING_NOTES = MAX_TRIP_DAYS * MAX_PLANNING_NOTES_PER_DAY + 1
 PlannerStatus = Literal["needs_clarification", "request_ready"]
 
 ItineraryTime = Literal["morning", "afternoon", "evening", "flexible"]
+BudgetScope = Literal["total", "per_person"]
+BudgetInclusion = Literal[
+    "round_trip_transport",
+    "accommodation",
+    "meals",
+    "local_transport",
+    "activities",
+]
 CostCategory = Literal[
     "transport",  # 交通
+    "round_trip_transport",  # 跨城往返交通
     "accommodation",  # 住宿
     "meals",  # 进餐
     "activities",  # 活动
@@ -67,7 +76,28 @@ class TravelRequestDraft(DomainModel):
 
     days: int | None = None
     travelers: int | None = None
-    budget: Decimal | None = None
+    budget: Decimal | None = Field(
+        default=None,
+        description=(
+            "The numeric budget as stated. Keep the per-person amount when "
+            "budget_scope is per_person, and the whole-party total when budget_scope is total."
+        ),
+    )
+    budget_scope: BudgetScope | None = Field(
+        default=None,
+        description=(
+            "Set total when the budget covers the whole party (例如 一共/总共/两人合计), "
+            "per_person when it is per person (例如 每人/人均), and null when unclear."
+        ),
+    )
+    budget_includes: tuple[BudgetInclusion, ...] = Field(
+        default=(),
+        description=(
+            "Cost categories the user explicitly says the budget must include. "
+            "For example, '包含往返住宿' means ['round_trip_transport', 'accommodation']. "
+            "Leave empty when inclusion is not explicitly stated."
+        ),
+    )
     currency: str | None = Field(default=None, max_length=8)
 
     departure_city: str | None = Field(default=None, max_length=120)
@@ -113,6 +143,14 @@ class TravelRequestDraft(DomainModel):
         normalized = (item.strip() for item in value)
         return tuple(dict.fromkeys(item for item in normalized if item))
 
+    @field_validator("budget_includes", mode="after")
+    @classmethod
+    def normalize_budget_includes(
+        cls,
+        value: tuple[BudgetInclusion, ...],
+    ) -> tuple[BudgetInclusion, ...]:
+        return tuple(dict.fromkeys(value))
+
 
 class PlannerScopeDecision(DomainModel):
     is_travel_planning: bool
@@ -135,6 +173,7 @@ class TravelRequest(DomainModel):
         max_length=3,
         pattern=r"^[A-Z]{3}$",
     )
+    budget_includes: tuple[BudgetInclusion, ...] = ()
 
     departure_city: str | None = Field(default=None, max_length=120)
     start_date: date | None = None

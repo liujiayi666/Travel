@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
+from app.concierge.planner_adapter import PlannerRunner
 from app.tools.places import PlacesProvider
 from app.tools.weather import WeatherProvider
 
@@ -43,6 +44,8 @@ class ConciergeContext:
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     max_agent_model_calls: int = 6
     max_agent_tool_calls: int = 4
+    planner_runner: PlannerRunner | None = None
+    max_budget_conflict_resolutions: int = 0
 
     def __post_init__(self) -> None:
         if not self.system_prompt.strip():
@@ -57,6 +60,9 @@ class ConciergeContext:
             raise ValueError("max_agent_tool_calls must be at least 1")
         if self.tools and self.max_agent_model_calls < 2:
             raise ValueError("max_agent_model_calls must be at least 2 when tools are enabled")
+        if self.max_budget_conflict_resolutions < 0:
+            raise ValueError("max_budget_conflict_resolutions must be at least 0")
+
         try:
             ZoneInfo(self.timezone)
         except ZoneInfoNotFoundError as exc:

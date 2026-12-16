@@ -3,8 +3,11 @@ import type {
   BaseEvent,
   Message as AGUIMessage,
   MessagesSnapshotEvent,
+  ResumeEntry,
   RunErrorEvent,
+  RunFinishedEvent,
   RunStartedEvent,
+  StepStartedEvent,
   TextMessageContentEvent,
   ToolCallResultEvent,
   ToolCallStartEvent,
@@ -40,6 +43,8 @@ const AgUiEventType = {
   TOOL_CALL_START: "TOOL_CALL_START",
   TOOL_CALL_RESULT: "TOOL_CALL_RESULT",
   MESSAGES_SNAPSHOT: "MESSAGES_SNAPSHOT",
+  STEP_STARTED: "STEP_STARTED",
+  STEP_FINISHED: "STEP_FINISHED",
   RUN_FINISHED: "RUN_FINISHED",
   RUN_ERROR: "RUN_ERROR",
 } as const;
@@ -50,6 +55,29 @@ const isNotFound = (error: unknown) => error instanceof ApiError && error.status
 
 const getRuntimeErrorMessage = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
+
+const BUSY_RETRY_DELAYS_MS = [150, 300, 600] as const;
+
+const isConversationBusy = (error: unknown) => {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    error.status === 409
+  ) {
+    return true;
+  }
+
+  return (
+    error instanceof Error &&
+    error.message.includes("Conversation is busy")
+  );
+};
+
+const wait = (milliseconds: number) =>
+  new Promise<void>((resolve) => {
+    window.setTimeout(resolve, milliseconds);
+  });
 
 const findRunForConversation = (runs: Record<string, ChatRun>, conversationId: string | null) => {
   const matchingRuns = Object.values(runs).filter((run) => run.conversationId === conversationId);
@@ -188,12 +216,34 @@ export const useChatRuntime = (
     }
 
     try {
+      const queryKey = conversationKeys.messages(
+        userId ?? "anonymous",
+        pendingRun.conversationId,
+      );
       await queryClient.invalidateQueries(
         {
-          queryKey: conversationKeys.messages(userId ?? "anonymous", pendingRun.conversationId),
+          queryKey,
         },
         { throwOnError: true },
       );
+      const syncedMessages = flattenMessageHistory(
+        queryClient.getQueryData<MessageHistoryCache>(queryKey),
+      );
+      const completedExchangeSaved = syncedMessages.some(
+        (message, index) =>
+          message.role === "user" &&
+          message.content === pendingRun.content &&
+          syncedMessages[index + 1]?.role === "assistant",
+      );
+      if (!completedExchangeSaved) {
+        useChatRuntimeStore
+          .getState()
+          .markSyncFailed(
+            pendingRun.id,
+            "The response finished, but its messages were not saved.",
+          );
+        return;
+      }
       void queryClient.invalidateQueries({
         queryKey: conversationKeys.lists(userId ?? "anonymous"),
       });
@@ -219,7 +269,10 @@ export const useChatRuntime = (
     }
   };
 
-  const deliverPendingRun = async (pendingRun: ChatRun) => {
+  const deliverPendingRun = async (
+    pendingRun: ChatRun,
+    resumeEntry?: ResumeEntry,
+  ) => {
     if (!pendingRun.conversationId) {
       return;
     }
@@ -255,16 +308,34 @@ export const useChatRuntime = (
     const controller = createRunStreamController(pendingRun.id, streamingTextBuffer.flush);
 
     try {
-      await new Promise<void>((resolve) => {
-        streamMessage(
-          {
-            content: pendingRun.content,
-          },
-          activeConversationId,
-          {
-            signal: controller.signal,
-          },
-        ).subscribe({
+      for (
+        let attempt = 0;
+        attempt <= BUSY_RETRY_DELAYS_MS.length;
+        attempt += 1
+      ) {
+        streamState.serverRunId = null;
+        streamState.terminalEvent = null;
+        streamState.completedMessages = null;
+        streamState.streamError = null;
+
+        await new Promise<void>((resolve) => {
+          const stream = streamMessage(
+            resumeEntry === undefined
+              ? {
+                  kind: "message",
+                  content: pendingRun.content,
+                }
+              : {
+                  kind: "resume",
+                  entry: resumeEntry,
+                },
+            activeConversationId,
+            {
+              signal: controller.signal,
+            },
+          );
+
+          stream.subscribe({
           next(event) {
             if (streamState.terminalEvent !== null) {
               return;
@@ -363,6 +434,20 @@ export const useChatRuntime = (
                 break;
               }
 
+              case AgUiEventType.STEP_STARTED: {
+                const stepEvent = event as StepStartedEvent;
+                const label =
+                  typeof stepEvent.metadata?.label === "string"
+                    ? stepEvent.metadata.label
+                    : "Working…";
+                store.setActiveStepLabel(pendingRun.id, label);
+                break;
+              }
+
+              case AgUiEventType.STEP_FINISHED:
+                store.setActiveStepLabel(pendingRun.id, null);
+                break;
+
               case AgUiEventType.RUN_FINISHED:
               case AgUiEventType.RUN_ERROR:
                 streamState.terminalEvent = event;
@@ -379,8 +464,22 @@ export const useChatRuntime = (
           complete() {
             resolve();
           },
+          });
         });
-      });
+
+        if (
+          !isConversationBusy(streamState.streamError) ||
+          controller.signal.aborted ||
+          attempt >= BUSY_RETRY_DELAYS_MS.length
+        ) {
+          break;
+        }
+
+        await wait(BUSY_RETRY_DELAYS_MS[attempt]);
+        if (controller.signal.aborted) {
+          break;
+        }
+      }
     } catch (error) {
       streamState.streamError = error;
     } finally {
@@ -402,6 +501,15 @@ export const useChatRuntime = (
     if (terminalEvent?.type === AgUiEventType.RUN_FINISHED) {
       if (serverRunId === null) {
         store.markFailed(pendingRun.id, "The response completed before streaming started.");
+        return;
+      }
+
+      const finishedEvent = terminalEvent as RunFinishedEvent;
+      if (finishedEvent.outcome?.type === "interrupt") {
+        store.markInterrupted(
+          pendingRun.id,
+          finishedEvent.outcome.interrupts,
+        );
         return;
       }
 
@@ -431,6 +539,14 @@ export const useChatRuntime = (
 
       if (isNotFound(streamError)) {
         store.markFailed(pendingRun.id, "This conversation is no longer available.");
+        return;
+      }
+
+      if (isConversationBusy(streamError)) {
+        store.markFailed(
+          pendingRun.id,
+          "This conversation is still busy. Please try again in a moment.",
+        );
         return;
       }
 
@@ -465,6 +581,48 @@ export const useChatRuntime = (
     flushRunStreamText(currentRunId);
     useChatRuntimeStore.getState().markCancelled(currentRunId);
     abortRunStream(currentRunId);
+  };
+
+  const resumeInterrupt = async (
+    interruptId: string,
+    status: ResumeEntry["status"],
+    payload?: unknown,
+  ) => {
+    const currentRunId = run?.id;
+    if (!currentRunId) {
+      return false;
+    }
+
+    const store = useChatRuntimeStore.getState();
+    const currentRun = store.runsById[currentRunId];
+    if (
+      !currentRun ||
+      currentRun.phase !== "awaiting-input" ||
+      !currentRun.conversationId ||
+      !store.beginResume(currentRunId)
+    ) {
+      return false;
+    }
+
+    const sendingRun = useChatRuntimeStore.getState().runsById[currentRunId];
+    if (!sendingRun) {
+      return false;
+    }
+
+    const entry: ResumeEntry =
+      status === "cancelled"
+        ? {
+            interruptId,
+            status: "cancelled",
+          }
+        : {
+            interruptId,
+            status: "resolved",
+            payload,
+          };
+
+    await deliverPendingRun(sendingRun, entry);
+    return true;
   };
 
   const sendPendingRun = useEffectEvent(deliverPendingRun);
@@ -622,7 +780,10 @@ export const useChatRuntime = (
       run?.phase === "sending" ||
       run?.phase === "syncing-history",
     error: run?.phase === "failed" || run?.phase === "sync-failed" ? run.error : null,
+    isAwaitingInput: run?.phase === "awaiting-input",
+    interrupts: run?.interrupts ?? [],
     submitMessage,
+    resumeInterrupt,
     stop,
     streamingText: run?.streamingText ?? "",
     retrySync: () => {

@@ -11,6 +11,9 @@ from ag_ui.core import (
     MessagesSnapshotEvent,
     RunAgentInput,
     RunErrorEvent,
+    RunFinishedEvent,
+    StepFinishedEvent,
+    StepStartedEvent,
     TextMessageContentEvent,
     TextMessageEndEvent,
     TextMessageStartEvent,
@@ -34,8 +37,9 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Interrupt as LangGraphInterrupt
 from sqlalchemy import select
 
 from app.agent.models import AgentRun
@@ -45,6 +49,8 @@ from app.concierge.ag_ui_service import (
     stream_concierge_ag_ui,
 )
 from app.concierge.graph import build_concierge_graph
+from app.concierge.planner_adapter import BudgetDecision
+from app.concierge.planning import TurnRouteDecision
 from app.concierge.service import prepare_concierge_run
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
@@ -89,7 +95,7 @@ class HangingConciergeGraph:
         del args, kwargs
         while True:
             await asyncio.sleep(0.01)
-            yield AIMessageChunk(content=""), {}
+            yield "messages", (AIMessageChunk(content=""), {})
 
 
 class MessageSequenceConciergeGraph:
@@ -115,9 +121,9 @@ class MessageSequenceConciergeGraph:
 
     async def astream(self, *args, **kwargs):
         del args
-        assert kwargs["stream_mode"] == "messages"
+        assert kwargs["stream_mode"] == ["messages", "updates"]
         for message in self.messages:
-            yield message, {}
+            yield "messages", (message, {})
 
     async def aupdate_state(
         self,
@@ -278,10 +284,59 @@ async def test_stream_persists_exchange_completes_run_and_releases_lease(
 
     snapshot_event = events[5]
     assert isinstance(snapshot_event, MessagesSnapshotEvent)
+    assert snapshot_event.metadata == {"source": "conversation-service"}
     assert [message.id for message in snapshot_event.messages] == [
         str(messages[0].id),
         str(messages[1].id),
     ]
+    assert [message.metadata for message in snapshot_event.messages] == [
+        {
+            "conversationId": str(concierge_db.conversation_id),
+            "createdAt": messages[0].created_at.isoformat(),
+        },
+        {
+            "conversationId": str(concierge_db.conversation_id),
+            "createdAt": messages[1].created_at.isoformat(),
+        },
+    ]
+
+
+@pytest.mark.anyio
+async def test_stream_emits_planner_step_progress_events(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    graph = FakeConciergeGraph(
+        updates=(
+            {"analyze_turn": {"route": "plan"}},
+            {"invoke_planner": {"planner_outcome": {}}},
+        ),
+    )
+    session, active = await prepare_active(concierge_db)
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, graph),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    step_events = [
+        event for event in events if isinstance(event, (StepStartedEvent, StepFinishedEvent))
+    ]
+    assert len(step_events) == 2
+    assert isinstance(step_events[0], StepStartedEvent)
+    assert step_events[0].step_name == "travel_planning"
+    assert step_events[0].metadata == {"label": "Planning your itinerary…"}
+    assert isinstance(step_events[1], StepFinishedEvent)
+    assert step_events[1].step_name == "travel_planning"
+    assert events.index(step_events[0]) < events.index(step_events[1])
 
 
 @pytest.mark.anyio
@@ -475,6 +530,28 @@ async def test_real_graph_streams_through_ag_ui(
         def bind_tools(self, tools, **kwargs: Any) -> Any:
             del tools, kwargs
             return self
+
+        def with_structured_output(
+            self,
+            schema,
+            **kwargs: Any,
+        ) -> Any:
+            del kwargs
+            if schema is not TurnRouteDecision:
+                raise NotImplementedError(f"Unsupported schema {schema!r}")
+
+            async def invoke(
+                messages: list[BaseMessage],
+                **invoke_kwargs: Any,
+            ) -> dict[str, Any]:
+                del messages, invoke_kwargs
+                return {
+                    "raw": AIMessage(content=""),
+                    "parsed": TurnRouteDecision(route="respond"),
+                    "parsing_error": None,
+                }
+
+            return RunnableLambda(invoke)
 
     model = ToolBindableGenericFakeChatModel(
         messages=iter([AIMessage(content="推荐九州。")]),
@@ -1015,5 +1092,128 @@ async def test_concierge_timeout_marks_run_failed_and_releases_lease(
     assert agent_run is not None
     assert agent_run.status == "failed"
     assert agent_run.failure_code == "agent_timeout"
+    assert conversation is not None
+    assert conversation.processing_token is None
+
+
+class InterruptingConciergeGraph:
+    def __init__(self, interrupt: LangGraphInterrupt) -> None:
+        self.interrupt = interrupt
+
+    async def aget_state(self, config: RunnableConfig):
+        del config
+        return SimpleNamespace(
+            values={
+                "messages": [
+                    HumanMessage(
+                        id="user-1",
+                        content="帮我规划成都三天，预算五千。",
+                    ),
+                ]
+            },
+            interrupts=(self.interrupt,),
+        )
+
+    async def astream(self, *args: Any, **kwargs: Any):
+        del args, kwargs
+        if False:
+            yield "messages", (AIMessageChunk(content=""), {})
+
+    async def aupdate_state(
+        self,
+        config: RunnableConfig,
+        values: dict[str, Any],
+    ) -> None:
+        del config, values
+
+
+@pytest.mark.anyio
+async def test_interrupted_graph_emits_agui_interrupt_outcome(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    interrupt = LangGraphInterrupt(
+        id="budget-interrupt-1",
+        value={
+            "reason": "budget_conflict",
+            "message": "当前方案估算 6200 CNY，超过预算 5000 CNY。",
+            "budget": "5000",
+            "currency": "CNY",
+            "estimated_total": "6200",
+            "over_by": "1200",
+            "options": [
+                {
+                    "action": "raise_budget",
+                    "new_budget": "6200",
+                },
+                {
+                    "action": "keep_budget",
+                },
+                {
+                    "action": "cancel",
+                },
+            ],
+        },
+        response_schema=BudgetDecision.model_json_schema(),
+    )
+    session, active = await prepare_active(
+        concierge_db,
+        content="帮我规划成都三天，预算五千。",
+    )
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, InterruptingConciergeGraph(interrupt)),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(
+                thread_id=str(concierge_db.conversation_id),
+                messages=[
+                    UserMessage(
+                        id="user-1",
+                        content="帮我规划成都三天，预算五千。",
+                    )
+                ],
+            ),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    assert [event.type for event in events] == [
+        EventType.RUN_STARTED,
+        EventType.RUN_FINISHED,
+    ]
+    finished = events[-1]
+    assert isinstance(finished, RunFinishedEvent)
+    assert finished.outcome is not None
+    assert finished.outcome.type == "interrupt"
+    assert len(finished.outcome.interrupts) == 1
+    agui_interrupt = finished.outcome.interrupts[0]
+    assert agui_interrupt.id == "budget-interrupt-1"
+    assert agui_interrupt.reason == "budget_conflict"
+    assert agui_interrupt.response_schema is not None
+
+    async with concierge_db.session_factory() as verify_session:
+        agent_run = await verify_session.get(AgentRun, active.agent_run.id)
+        conversation = await verify_session.get(
+            Conversation,
+            concierge_db.conversation_id,
+        )
+        messages = list(
+            (
+                await verify_session.scalars(
+                    select(Message).where(Message.conversation_id == concierge_db.conversation_id)
+                )
+            ).all()
+        )
+
+    assert agent_run is not None
+    assert agent_run.status == "interrupted"
+    assert agent_run.finished_at is not None
+    assert agent_run.duration_ms is not None
+    assert messages == []
     assert conversation is not None
     assert conversation.processing_token is None

@@ -197,6 +197,48 @@ def test_missing_budget_currency_uses_default_currency() -> None:
     assert "currency_defaulted" in {assumption.code for assumption in result.assumptions}
 
 
+def test_per_person_budget_is_normalized_to_whole_party_total() -> None:
+    result = evaluate_travel_request(
+        TravelRequestDraft(
+            destination="云南",
+            days=3,
+            travelers=2,
+            budget=Decimal(1000),
+            budget_scope="per_person",
+            currency="CNY",
+        ),
+        PlannerSettings(),
+    )
+
+    assert result.status == "request_ready"
+    assert result.request is not None
+    assert result.request.budget == Decimal(2000)
+    assert "budget_per_person_converted" in {assumption.code for assumption in result.assumptions}
+
+
+def test_explicit_budget_inclusions_are_propagated_to_the_request() -> None:
+    result = evaluate_travel_request(
+        TravelRequestDraft(
+            destination="云南",
+            days=3,
+            travelers=2,
+            budget=Decimal(1000),
+            budget_scope="total",
+            budget_includes=("round_trip_transport", "accommodation"),
+            currency="CNY",
+        ),
+        PlannerSettings(),
+    )
+
+    assert result.status == "request_ready"
+    assert result.request is not None
+    assert result.request.budget == Decimal(1000)
+    assert result.request.budget_includes == (
+        "round_trip_transport",
+        "accommodation",
+    )
+
+
 @pytest.mark.parametrize(
     ("currency", "expected"),
     [
@@ -339,3 +381,53 @@ def test_global_plan_accepts_cost_equal_to_budget_and_normalized_title_match() -
     )
 
     assert validate_travel_plan(request, plan) == ()
+
+
+def test_global_plan_requires_positive_costs_for_requested_budget_inclusions() -> None:
+    request = TravelRequest(
+        destination="云南",
+        departure_city="北京",
+        days=3,
+        travelers=2,
+        budget=Decimal(1000),
+        currency="CNY",
+        budget_includes=("round_trip_transport", "accommodation"),
+        travel_style="balanced",
+    )
+    plan = TravelPlan(
+        title="云南三日计划",
+        summary="昆明市区游览",
+        currency="CNY",
+        days=(
+            ItineraryDay(
+                day_number=1,
+                title="昆明",
+                activities=(
+                    ItineraryActivity(
+                        title="翠湖公园",
+                        description="市区步行。",
+                        location="翠湖",
+                        time_of_day="morning",
+                    ),
+                ),
+            ),
+        ),
+        cost_items=(
+            CostItem(
+                category="activities",
+                label="市内活动",
+                amount=Decimal(100),
+                basis="粗略估算。",
+            ),
+        ),
+        estimated_total=Decimal(100),
+    )
+
+    issues = validate_travel_plan(request, plan)
+
+    missing_inclusion_issues = [
+        issue for issue in issues if issue.code == "budget_inclusion_missing"
+    ]
+    assert len(missing_inclusion_issues) == 2
+    assert any("往返大交通" in issue.message for issue in missing_inclusion_issues)
+    assert any("住宿" in issue.message for issue in missing_inclusion_issues)

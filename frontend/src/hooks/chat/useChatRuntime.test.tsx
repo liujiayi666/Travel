@@ -125,6 +125,41 @@ const runFinishedEvent = {
   runId: "server-run-1",
 } satisfies MessageStreamEvent;
 
+const plannerStepStartedEvent = {
+  type: EventType.STEP_STARTED,
+  stepName: "travel_planning",
+  metadata: {
+    label: "Planning your itinerary…",
+  },
+} satisfies MessageStreamEvent;
+
+const plannerStepFinishedEvent = {
+  type: EventType.STEP_FINISHED,
+  stepName: "travel_planning",
+} satisfies MessageStreamEvent;
+
+const budgetInterruptEvent = {
+  type: EventType.RUN_FINISHED,
+  threadId: conversationId,
+  runId: "server-run-1",
+  outcome: {
+    type: "interrupt",
+    interrupts: [
+      {
+        id: "budget-interrupt-1",
+        reason: "budget_conflict",
+        message: "当前方案超出预算。",
+        metadata: {
+          budget: "5000",
+          currency: "CNY",
+          estimated_total: "6200",
+          over_by: "1200",
+        },
+      },
+    ],
+  },
+} satisfies MessageStreamEvent;
+
 function successfulStream(): Observable<MessageStreamEvent> {
   return eventStream([
     runStartedEvent,
@@ -329,6 +364,67 @@ describe("useChatRuntime", () => {
     expect(getConversationMessageListMock).toHaveBeenCalledTimes(1);
   });
 
+  it("exposes planner progress before assistant text arrives", async () => {
+    const stream = new Subject<MessageStreamEvent>();
+    streamMessageMock.mockReturnValue(stream.asObservable());
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "北京到云南");
+    const { Wrapper } = createWrapper();
+
+    renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+    await waitFor(() => {
+      expect(streamMessageMock).toHaveBeenCalledOnce();
+    });
+
+    act(() => {
+      stream.next(runStartedEvent);
+      stream.next(plannerStepStartedEvent);
+    });
+    await waitFor(() => {
+      expect(
+        useChatRuntimeStore.getState().runsById[runId].activeStepLabel,
+      ).toBe("Planning your itinerary…");
+    });
+
+    act(() => {
+      stream.next(plannerStepFinishedEvent);
+      stream.next(textDeltaEvent("先去西湖。"));
+      stream.next(canonicalSnapshotEvent);
+      stream.next(runFinishedEvent);
+      stream.complete();
+    });
+    await waitFor(() => {
+      expect(useChatRuntimeStore.getState().runsById).toEqual({});
+    });
+  });
+
+  it("keeps the run visible when a completed response is absent from history", async () => {
+    streamMessageMock.mockReturnValue(
+      eventStream([runStartedEvent, runFinishedEvent]),
+    );
+    const runId = useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "北京到云南");
+    const { Wrapper } = createWrapper();
+
+    renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(useChatRuntimeStore.getState().runsById[runId]).toMatchObject({
+        phase: "sync-failed",
+        content: "北京到云南",
+        error: "The response finished, but its messages were not saved.",
+      });
+    });
+  });
+
   it("keeps the conversation and retries the same run after a send failure", async () => {
     createConversationMock.mockResolvedValue(createdConversation);
     streamMessageMock
@@ -497,6 +593,11 @@ describe("useChatRuntime", () => {
     });
     expect(streamMessageMock).toHaveBeenCalledTimes(1);
 
+    getConversationMessageListMock.mockResolvedValue({
+      items: [userMessage, assistantMessage],
+      hasMore: false,
+      nextCursor: null,
+    });
     act(() => {
       result.current.retrySync();
     });
@@ -676,6 +777,95 @@ describe("useChatRuntime", () => {
       userMessage,
       assistantMessage,
     ]);
+  });
+
+  it("pauses on an interrupt and resumes the same run with a resume entry", async () => {
+    streamMessageMock
+      .mockImplementationOnce(() =>
+        eventStream([runStartedEvent, budgetInterruptEvent]),
+      )
+      .mockImplementationOnce(successfulStream);
+
+    useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "杭州玩两天");
+    const { Wrapper } = createWrapper();
+
+    const { result } = renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.isAwaitingInput).toBe(true);
+      expect(result.current.isBusy).toBe(true);
+      expect(result.current.interrupts).toHaveLength(1);
+    });
+
+    await act(async () => {
+      await result.current.resumeInterrupt(
+        "budget-interrupt-1",
+        "resolved",
+        {
+          action: "keep_budget",
+        },
+      );
+    });
+
+    await waitFor(() => {
+      expect(streamMessageMock).toHaveBeenCalledTimes(2);
+    });
+    expect(streamMessageMock).toHaveBeenNthCalledWith(
+      2,
+      {
+        kind: "resume",
+        entry: {
+          interruptId: "budget-interrupt-1",
+          status: "resolved",
+          payload: {
+            action: "keep_budget",
+          },
+        },
+      },
+      conversationId,
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(useChatRuntimeStore.getState().runsById).toEqual({});
+    });
+  });
+
+  it("retries a transient conversation-busy response", async () => {
+    const busyError = Object.assign(
+      new Error(
+        'HTTP 409: {"detail":"Conversation is busy"}',
+      ),
+      { status: 409 },
+    );
+    streamMessageMock
+      .mockImplementationOnce(() => failingStream(busyError))
+      .mockImplementationOnce(successfulStream);
+
+    useChatRuntimeStore
+      .getState()
+      .enqueueConversationMessage(conversationId, "杭州玩两天");
+    const { Wrapper } = createWrapper();
+
+    renderHook(
+      () => useChatRuntime("user-1", conversationId, vi.fn()),
+      { wrapper: Wrapper },
+    );
+
+    await waitFor(
+      () => {
+        expect(streamMessageMock).toHaveBeenCalledTimes(2);
+        expect(useChatRuntimeStore.getState().runsById).toEqual({});
+      },
+      { timeout: 2000 },
+    );
   });
 
   it("ignores an in-flight send that returns after session reset", async () => {

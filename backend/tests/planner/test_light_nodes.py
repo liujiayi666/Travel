@@ -39,6 +39,7 @@ class FakeStructuredChatModel:
     def __init__(self, payloads: dict[type, Any]) -> None:
         self.payloads = payloads
         self.schemas: list[type] = []
+        self.inputs: list[tuple[BaseMessage, ...]] = []
 
     def with_structured_output(self, schema, **kwargs):
         del kwargs
@@ -48,7 +49,8 @@ class FakeStructuredChatModel:
             messages: Sequence[BaseMessage],
             **invoke_kwargs: Any,
         ) -> dict[str, Any]:
-            del messages, invoke_kwargs
+            del invoke_kwargs
+            self.inputs.append(tuple(messages))
             payload = self.payloads[schema]
             if isinstance(payload, Exception):
                 raise payload
@@ -250,6 +252,56 @@ async def test_saved_preferences_are_used_only_for_missing_request_fields() -> N
     )
 
     assert update["request_draft"].travelers == 3
+
+
+@pytest.mark.anyio
+async def test_analyze_request_combines_follow_up_with_confirmed_history() -> None:
+    model = FakeStructuredChatModel(
+        {
+            PlannerAnalysis: PlannerAnalysis(
+                is_travel_planning=True,
+                request=TravelRequestDraft(
+                    destination="云南",
+                    departure_city="北京",
+                    days=7,
+                    travelers=2,
+                    budget=Decimal(2000),
+                    currency="CNY",
+                ),
+            )
+        }
+    )
+    context = make_context(model)
+
+    result = await analyze_request(
+        {
+            "user_message": "总共",
+            "history": (
+                HumanMessage(
+                    content="北京到云南两个人 7天包含往返住宿 预算2000 能行吗",
+                ),
+                AIMessage(
+                    content="这个预算可以去昆明、大理或丽江，具体取决于你的偏好。",
+                ),
+            ),
+        },
+        cast(Any, SimpleNamespace(context=context, store=None)),
+    )
+
+    draft = result["request_draft"]
+    assert draft.destination == "云南"
+    assert draft.departure_city == "北京"
+    assert draft.destination_ambiguous is False
+    assert draft.budget == Decimal(2000)
+
+    sent_messages = model.inputs[0]
+    assert sent_messages[-1].content == "总共"
+    assert any("北京到云南" in str(message.content) for message in sent_messages)
+    assert any("昆明、大理或丽江" in str(message.content) for message in sent_messages)
+    system_prompt = str(sent_messages[0].content)
+    assert "Only user messages establish trip constraints" in system_prompt
+    assert "Assistant suggestions, estimates, and alternatives" in system_prompt
+    assert 'departure_city="北京"' in system_prompt
 
 
 @pytest.mark.anyio
