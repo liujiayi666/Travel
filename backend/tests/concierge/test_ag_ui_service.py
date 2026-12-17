@@ -2,6 +2,7 @@ import asyncio
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
@@ -49,10 +50,17 @@ from app.agents.concierge.ag_ui_service import (
     latest_ag_ui_user_content,
     stream_concierge_ag_ui,
 )
-from app.agents.concierge.planner_adapter import BudgetDecision
+from app.agents.concierge.planner_adapter import BudgetDecision, PlannerOutcome
 from app.agents.concierge.planning import TurnRouteDecision
 from app.agents.concierge.service import prepare_concierge_run
 from app.agents.models import AgentRun
+from app.agents.planner.models import (
+    ItineraryActivity,
+    ItineraryDay,
+    RequirementGateResult,
+    TravelPlan,
+    TravelRequest,
+)
 from app.agents.run_registry import RunControl
 from app.conversations.models import Conversation, Message
 from app.core.config import settings
@@ -326,6 +334,96 @@ async def test_stream_persists_exchange_completes_run_and_releases_lease(
             "status": "completed",
         },
     ]
+
+
+@pytest.mark.anyio
+async def test_stream_persists_itinerary_preview_artifact(
+    concierge_db: ConciergeTestDatabase,
+) -> None:
+    plan = TravelPlan(
+        title="京都三日",
+        summary="以寺庙和老街为主。",
+        currency="CNY",
+        days=(
+            ItineraryDay(
+                day_number=1,
+                title="东山漫步",
+                activities=(
+                    ItineraryActivity(
+                        title="清水寺",
+                        description="从清水舞台俯瞰京都。",
+                        location="清水寺",
+                        time_of_day="morning",
+                    ),
+                ),
+            ),
+        ),
+        cost_items=(),
+        estimated_total=Decimal(3200),
+    )
+    request = TravelRequest(
+        destination="京都",
+        days=1,
+        travelers=2,
+        budget=Decimal(5000),
+        currency="CNY",
+        travel_style="balanced",
+    )
+    requirements = RequirementGateResult(
+        request=request,
+        assumptions=(),
+        warnings=(),
+        issues=(),
+        clarification_question=None,
+        status="request_ready",
+    )
+    outcome = PlannerOutcome(
+        status="completed",
+        message="京都行程已生成。",
+        plan=plan,
+    )
+    graph = FakeConciergeGraph(
+        chunks=("京都行程已生成。",),
+        values={
+            "messages": [
+                HumanMessage(id="user-1", content="帮我规划京都三天。"),
+                AIMessage(id="assistant-1", content=outcome.message),
+            ],
+            "requirements": requirements,
+            "planner_outcome": outcome,
+        },
+    )
+    session, active = await prepare_active(concierge_db)
+
+    events = [
+        event
+        async for event in stream_concierge_ag_ui(
+            session,
+            cast(ConciergeGraph, graph),
+            conversation_id=concierge_db.conversation_id,
+            user_id=concierge_db.user_id,
+            input_data=make_input(thread_id=str(concierge_db.conversation_id)),
+            chat_runtime=make_chat_runtime(RecordingChatModel()),
+            concierge_prepared_run=active,
+        )
+    ]
+    await session.close()
+
+    snapshot = next(event for event in events if isinstance(event, MessagesSnapshotEvent))
+    assistant = snapshot.messages[-1]
+    assert assistant.metadata is not None
+    artifact = assistant.metadata["artifact"]
+    assert artifact["type"] == "itinerary_preview"
+    assert artifact["map_status"] == "unavailable"
+    assert artifact["days"][0]["stops"][0]["location_label"] == "清水寺"
+
+    async with concierge_db.session_factory() as verify_session:
+        stored = await verify_session.get(
+            Message,
+            uuid.UUID(assistant.id),
+        )
+    assert stored is not None
+    assert stored.artifact == artifact
 
 
 @pytest.mark.anyio

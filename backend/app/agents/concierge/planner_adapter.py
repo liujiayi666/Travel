@@ -18,6 +18,7 @@ from app.agents.planner.models import (
     RequestAssumption,
     RequirementGateResult,
     TravelPlan,
+    TravelRequest,
     ValidationIssue,
 )
 from app.agents.planner.state import TravelState
@@ -93,6 +94,7 @@ class PlannerOutcome(DomainModel):
     status: PlannerOutcomeStatus
     message: str = Field(min_length=1, max_length=20_000)
     plan: TravelPlan | None = None
+    request: TravelRequest | None = None
     assumptions: tuple[RequestAssumption, ...] = ()
     warnings: tuple[ValidationIssue, ...] = ()
     budget_conflict: BudgetConflict | None = None
@@ -194,6 +196,7 @@ def _map_planner_outcome(
         status="completed_with_warnings" if warnings else "completed",
         message=final_message,
         plan=plan,
+        request=request,
         assumptions=requirements.assumptions,
         warnings=warnings,
         budget_conflict=budget_conflict,

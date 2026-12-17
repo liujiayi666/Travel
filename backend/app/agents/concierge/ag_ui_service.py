@@ -58,11 +58,13 @@ from app.agents.concierge.interrupts import build_interrupt_finish_event
 from app.agents.concierge.planner_adapter import (
     BudgetDecision,
     LangGraphPlannerRunner,
+    PlannerOutcome,
     get_concierge_planner_graph,
 )
 from app.agents.concierge.service import ActiveConciergeRun
 from app.agents.concierge.state import ConciergeState
 from app.agents.planner.config import planner_settings
+from app.agents.planner.preview import ItineraryPreviewArtifact, build_itinerary_preview
 from app.agents.run_registry import RunControl
 from app.agents.trace import AgentRunTrace
 from app.conversations.models import Message
@@ -323,6 +325,9 @@ async def _load_db_snapshot_messages(
                     "conversationId": str(conversation_id),
                     "createdAt": db_message.created_at.isoformat(),
                     "status": db_message.status,
+                    **(
+                        {"artifact": db_message.artifact} if db_message.artifact is not None else {}
+                    ),
                 }
             }
         )
@@ -746,6 +751,21 @@ async def stream_concierge_ag_ui(
 
         graph_assistant = _latest_assistant_message(state_messages)
         assistant_text = str(graph_assistant.text)
+        assistant_artifact: ItineraryPreviewArtifact | None = None
+        planner_outcome = values.get("planner_outcome")
+        if isinstance(planner_outcome, PlannerOutcome) and planner_outcome.plan is not None:
+            request = planner_outcome.request
+            assistant_artifact = await build_itinerary_preview(
+                plan=planner_outcome.plan,
+                destination=(
+                    request.destination if request is not None else planner_outcome.plan.title
+                ),
+                travelers=request.travelers if request is not None else None,
+                budget=request.budget if request is not None else None,
+                warnings=planner_outcome.warnings,
+                places_provider=places_provider,
+                geocoding_tools=mcp_tools,
+            )
         duration_ms = max(
             0,
             round((time.perf_counter() - started) * 1000),
@@ -759,6 +779,7 @@ async def stream_concierge_ag_ui(
             lease_token=prepared.lease_token,
             content=prepared.content,
             assistant_content=assistant_text,
+            assistant_artifact=assistant_artifact,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
             agent_run_id=agent_run.id,

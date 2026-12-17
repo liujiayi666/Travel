@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.agents.planner.models import RequestAssumption, TravelPlan, ValidationIssue
+from app.agents.planner.preview import ItineraryPreviewArtifact
 from app.llm_langchain.usage import LlmUsage
 
 MAX_TEXT_CHARS_PER_MESSAGE = 4000
@@ -75,6 +76,7 @@ class MessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     status: Literal["completed", "cancelled"]
+    artifact: ItineraryPreviewArtifact | None = None
     created_at: datetime
 
 

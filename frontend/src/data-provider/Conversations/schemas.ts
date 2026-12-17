@@ -1,5 +1,7 @@
 import z from "zod";
 
+import { itineraryPreviewArtifactSchema } from "./previewSchemas";
+
 export const conversationCreateRequestSchema = z.object({
   message: z.string(),
 });
@@ -49,6 +51,7 @@ const conversationMessageWireSchema = z.object({
   role: z.union([z.literal("assistant"), z.literal("user")]),
   content: z.string(),
   status: z.union([z.literal("completed"), z.literal("cancelled")]).default("completed"),
+  artifact: itineraryPreviewArtifactSchema.nullable().optional(),
   created_at: z.string(),
 });
 

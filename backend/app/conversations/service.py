@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.context import AgentRuntimeContext
 from app.agents.errors import AgentTokenBudgetExceededError
+from app.agents.planner.preview import ItineraryPreviewArtifact
 from app.agents.tools.errors import ToolError
 from app.agents.trace import AgentRunTrace
 from app.agents.trace_service import (
@@ -206,6 +207,7 @@ async def _persist_exchange(
     lease_token: uuid.UUID,
     content: str,
     assistant_content: str,
+    assistant_artifact: ItineraryPreviewArtifact | None = None,
     user_message_id: uuid.UUID | None = None,
     assistant_message_id: uuid.UUID | None = None,
     agent_run_id: uuid.UUID | None = None,
@@ -250,6 +252,9 @@ async def _persist_exchange(
         role="assistant",
         content=assistant_content,
         status="completed",
+        artifact=(
+            assistant_artifact.model_dump(mode="json") if assistant_artifact is not None else None
+        ),
         created_at=assistant_created_at,
     )
 
@@ -560,6 +565,7 @@ async def persist_exchange(
     lease_token: uuid.UUID,
     content: str,
     assistant_content: str,
+    assistant_artifact: ItineraryPreviewArtifact | None = None,
     user_message_id: uuid.UUID | None = None,
     assistant_message_id: uuid.UUID | None = None,
     agent_run_id: uuid.UUID | None = None,
@@ -573,6 +579,7 @@ async def persist_exchange(
         lease_token=lease_token,
         content=content,
         assistant_content=assistant_content,
+        assistant_artifact=assistant_artifact,
         user_message_id=user_message_id,
         assistant_message_id=assistant_message_id,
         agent_run_id=agent_run_id,

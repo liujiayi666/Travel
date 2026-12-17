@@ -11,7 +11,10 @@ import type {
   ToolCallStartEvent,
 } from "@ag-ui/core";
 
-import type { ConversationMessageResponse } from "@/data-provider/Conversations";
+import {
+  itineraryPreviewArtifactSchema,
+  type ConversationMessageResponse,
+} from "@/data-provider/Conversations";
 
 import type { AgUiEventContext, AgUiEventEffect, ChatToolActivity } from "./chatRunState";
 
@@ -47,6 +50,10 @@ const toConversationMessage = (message: AGUIMessage): ConversationMessageRespons
   const conversationId = metadata.conversationId;
   const createdAt = metadata.createdAt;
   const status = metadata.status === "cancelled" ? "cancelled" : "completed";
+  const artifactResult =
+    metadata.artifact === undefined || metadata.artifact === null
+      ? null
+      : itineraryPreviewArtifactSchema.safeParse(metadata.artifact);
 
   if (typeof conversationId !== "string" || typeof createdAt !== "string") {
     return null;
@@ -58,6 +65,7 @@ const toConversationMessage = (message: AGUIMessage): ConversationMessageRespons
     role: message.role,
     content: message.content,
     status,
+    artifact: artifactResult?.success ? artifactResult.data : null,
     createdAt,
   };
 };

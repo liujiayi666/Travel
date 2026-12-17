@@ -77,6 +77,12 @@ export default defineConfig({
               minSize: 0,
             },
             {
+              name: "vendor-map",
+              test: /node_modules[\\/]maplibre-gl[\\/]/,
+              priority: 18,
+              minSize: 0,
+            },
+            {
               name: "vendor-misc",
               test: /node_modules[\\/]/,
               priority: 10,
