@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, type ReactNode } fr
 
 import type { AuthState } from "@/components/auth";
 import styles from "./Chat.module.css";
+import { ItineraryPreviewCard } from "./ItineraryPreviewCard";
 import { MessageContent } from "./MessageContent";
 import scrollbarStyles from "@/shared/styles/scrollbar.module.css";
 import type { ChatMessage } from "./types";
@@ -288,13 +289,8 @@ export const Conversation = ({
         )}
 
         {!historyError &&
-          messages.map((message, index) => (
-            <article
-              key={message.id ?? `${message.role}-${index}`}
-              className={styles.messageRow}
-              data-role={message.role}
-              aria-label={message.role === "assistant" ? "Assistant message" : "Your message"}
-            >
+          messages.map((message, index) => {
+            const messageBubble = (
               <div
                 className={`${styles.messageBubble} ${
                   message.role === "assistant" ? styles.assistantMessage : styles.userMessage
@@ -303,8 +299,26 @@ export const Conversation = ({
                 <MessageContent role={message.role} content={message.content} />
                 {message.status === "cancelled" && <small>Generation stopped</small>}
               </div>
-            </article>
-          ))}
+            );
+
+            return (
+              <article
+                key={message.id ?? `${message.role}-${index}`}
+                className={styles.messageRow}
+                data-role={message.role}
+                aria-label={message.role === "assistant" ? "Assistant message" : "Your message"}
+              >
+                {message.artifact ? (
+                  <div className={styles.artifactStack}>
+                    {messageBubble}
+                    <ItineraryPreviewCard artifact={message.artifact} />
+                  </div>
+                ) : (
+                  messageBubble
+                )}
+              </article>
+            );
+          })}
 
         {!historyError && interruptPrompt}
 

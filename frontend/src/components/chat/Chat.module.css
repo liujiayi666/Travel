@@ -100,10 +100,7 @@
   width: 100%;
   flex: 1;
   min-height: 0;
-  padding:
-    var(--space-8)
-    var(--chat-inline-padding)
-    var(--space-12);
+  padding: var(--space-8) var(--chat-inline-padding) var(--space-12);
   align-items: stretch;
   flex-direction: column;
   justify-content: flex-start;
@@ -159,6 +156,15 @@
 
 .messageRow[data-role="user"] {
   justify-content: flex-end;
+}
+
+.artifactStack {
+  display: flex;
+  width: min(100%, 760px);
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
 }
 
 .messageRow.welcomeRow {
@@ -359,9 +365,7 @@
   z-index: 1;
   flex: 0 0 auto;
   background: var(--color-canvas);
-  padding:
-    var(--space-2)
-    var(--chat-inline-padding)
+  padding: var(--space-2) var(--chat-inline-padding)
     max(var(--space-6), env(safe-area-inset-bottom));
 }
 
@@ -371,11 +375,7 @@
   height: var(--space-8);
   pointer-events: none;
   content: "";
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    var(--color-canvas)
-  );
+  background: linear-gradient(to bottom, transparent, var(--color-canvas));
 }
 
 .centeredSection .composerArea::before {
@@ -384,9 +384,7 @@
 
 .centeredSection .composerArea {
   margin-bottom: auto;
-  padding:
-    var(--space-7)
-    var(--chat-inline-padding)
+  padding: var(--space-7) var(--chat-inline-padding)
     max(var(--space-6), env(safe-area-inset-bottom));
 }
 
@@ -395,11 +393,7 @@
   width: 100%;
   max-width: var(--chat-composer-max);
   min-height: 56px;
-  padding:
-    var(--space-2)
-    var(--space-2)
-    var(--space-2)
-    var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-2);
   margin: 0 auto;
   box-sizing: border-box;
   grid-template-areas: "start input end";
@@ -495,10 +489,7 @@
 
 @media (max-width: 1199px) {
   .conversation {
-    padding:
-      var(--space-5)
-      var(--chat-inline-padding)
-      var(--space-8);
+    padding: var(--space-5) var(--chat-inline-padding) var(--space-8);
   }
 
   .centeredSection .conversation {
@@ -506,16 +497,12 @@
   }
 
   .composerArea {
-    padding:
-      var(--space-2)
-      var(--chat-inline-padding)
+    padding: var(--space-2) var(--chat-inline-padding)
       max(var(--space-5), env(safe-area-inset-bottom));
   }
 
   .centeredSection .composerArea {
-    padding:
-      var(--space-6)
-      var(--chat-inline-padding)
+    padding: var(--space-6) var(--chat-inline-padding)
       max(var(--space-5), env(safe-area-inset-bottom));
   }
 }
@@ -530,9 +517,7 @@
   }
 
   .header {
-    min-height: calc(
-      var(--app-header-height) + env(safe-area-inset-top, 0px)
-    );
+    min-height: calc(var(--app-header-height) + env(safe-area-inset-top, 0px));
     padding-top: env(safe-area-inset-top, 0px);
     padding-inline: var(--space-4);
   }

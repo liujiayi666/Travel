@@ -46,12 +46,14 @@ class FakeConciergeGraph:
         chunks: tuple[str, ...] = ("推荐九州，", "适合自然风光。"),
         message_nodes: tuple[str, ...] = (),
         updates: tuple[dict[str, dict[str, Any]], ...] = (),
+        values: dict[str, Any] | None = None,
     ) -> None:
         self.error = error
         self.state_error = state_error
         self.chunks = chunks
         self.message_nodes = message_nodes
         self.updates = updates
+        self.values = values
         self.inputs: list[dict[str, Any]] = []
         self.configs: list[dict[str, Any]] = []
         self.contexts: list[Any] = []
@@ -97,6 +99,8 @@ class FakeConciergeGraph:
         del config
         if self.state_error is not None:
             raise self.state_error
+        if self.values is not None:
+            return SimpleNamespace(values=self.values)
         return SimpleNamespace(
             values={
                 "messages": [

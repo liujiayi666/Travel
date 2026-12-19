@@ -1,8 +1,9 @@
 import datetime
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, Uuid, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -63,6 +64,10 @@ class Message(Base):
         default="completed",
         server_default="completed",
     )
+    artifact: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True),
+        nullable=True,
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -76,6 +81,14 @@ class Message(Base):
         CheckConstraint(
             "(role = 'user' AND status = 'completed') OR role = 'assistant'",
             name="role_status_valid",
+        ),
+        CheckConstraint(
+            "artifact IS NULL OR jsonb_typeof(artifact) = 'object'",
+            name="artifact_object",
+        ),
+        CheckConstraint(
+            "role = 'assistant' OR artifact IS NULL",
+            name="user_artifact_null",
         ),
         CheckConstraint("btrim(content) <> ''", name="content_not_empty"),
     )

@@ -12,6 +12,7 @@ from app.core.config import Settings, settings
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 CONCIERGE_MCP_ALLOWED_TOOLS = frozenset(
     {
+        "amap_maps_geo",
         "amap_maps_text_search",
         "amap_maps_search_detail",
     }
